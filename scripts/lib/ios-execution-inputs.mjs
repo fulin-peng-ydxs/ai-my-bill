@@ -228,5 +228,8 @@ export function suiteMeasurement(root, suite) {
     : [...common, 'app/src', 'app/public', 'app/index.html', 'app/ios/App', 'app/native-tests',
       'app/test-support', 'app/vitest.config.ts', 'scripts/fixtures', 'scripts/lib/ios-ci-run.mjs',
       'scripts/verify-ios-resources.mjs', 'scripts/normalize-capacitor-spm.mjs', 'scripts/ios-storage-policy.mjs']
+  // 性能判据只影响规模证据；以后修改阈值不应使无关页面或 SQLite 证据失效。
+  if (suite.kind === 'scenario' && /^scale-\d+$/.test(suite.scenario))
+    inputs.push('config/ios-simulator-performance.json', 'scripts/lib/ios-simulator-performance.mjs')
   return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'))
 }

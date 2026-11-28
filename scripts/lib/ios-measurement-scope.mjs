@@ -59,8 +59,17 @@ export function relevantChange(suite, file, changes) {
     return ciProducerInput(change.before) !== ciProducerInput(change.after)
   if (file === swiftPath) {
     if (suite.kind === 'full' && suite.mode === 'ios-smoke') return false
-    if (suite.kind === 'ui') return selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases
-      .some(id => swiftCaseInput(change.before, id.split('/').at(-1)) !== swiftCaseInput(change.after, id.split('/').at(-1)))
+    if (suite.kind === 'ui') {
+      // 可信基线可能早于 PR 新登记的用例；无法解析时保守保留，不能漏选或误拦合法新增。
+      let cases
+      try {
+        cases = selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases
+      } catch {
+        return true
+      }
+      return cases.some(id => swiftCaseInput(change.before, id.split('/').at(-1)) !==
+        swiftCaseInput(change.after, id.split('/').at(-1)))
+    }
   }
   return true
 }

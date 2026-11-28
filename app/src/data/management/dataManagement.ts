@@ -60,6 +60,7 @@ export interface PreparedRestore {
   manifest: BackupManifest
   targetDatasetId: string
   sha256: string
+  snapshotId?: string
 }
 
 /** 管理操作串行且有界；原生文件接收受管标识，恢复校验与普通启动共用迁移器。 */
@@ -104,40 +105,63 @@ export class DataManagementService {
     })
   }
 
-  prepare(id: string, password: string, signal?: AbortSignal): Promise<PreparedRestore> {
+  async prepare(id: string, password: string, signal?: AbortSignal): Promise<PreparedRestore> {
+    this.password(password)
+    return this.prepareCandidate(id, () => this.transfers.prepareRestore({ id,password }),signal)
+  }
+
+  prepareSnapshot(snapshotId: string, signal?: AbortSignal): Promise<PreparedRestore> {
+    const method = this.transfers.prepareSnapshot
+    if (!method) return Promise.reject(new LocalError('BACKUP_INCOMPATIBLE','当前原生版本不支持内部快照恢复。'))
+    // 能力由原生端生成，不能让快照 ID 充当任意文件路径或操作身份。
+    return this.prepareCandidate(undefined,() => method({id:snapshotId,name:this.database.name}),signal,snapshotId)
+  }
+
+  private prepareCandidate(inputId: string | undefined,
+    decode: () => Promise<{ name: string; id?: string; manifest?: BackupManifest }>,
+    signal?: AbortSignal, snapshotId?: string): Promise<PreparedRestore> {
     return this.exclusive(async () => {
-      this.password(password)
-      const cancel = () => { void this.transfers.cancelTransfer({ id }).catch(() => {}) }
+      let id = inputId
+      const cancel = () => { if (id) void this.transfers.cancelTransfer({ id }).catch(() => {}) }
       signal?.addEventListener('abort',cancel,{ once: true })
       let staged: LedgerDatabase | undefined
       let name: string | undefined
       try {
         throwIfCancelled(signal)
-        const decoded = await this.transfers.prepareRestore({ id,password })
+        const decoded = await decode()
+        id = decoded.id ?? id
         name = decoded.name
         throwIfCancelled(signal)
-        if (!/^restore_[a-f0-9]{32}$/.test(name)) throw new LocalError('BACKUP_INVALID','恢复目标标识无效。')
-        assertBackupManifest(decoded.manifest)
+        if (!id || !/^[a-f0-9-]{36}$/.test(id) || name !== 'restore_'+id.replaceAll('-','').toLowerCase()) {
+          throw new LocalError('BACKUP_INVALID','恢复目标标识无效。')
+        }
+        if (decoded.manifest) assertBackupManifest(decoded.manifest)
+        // build 3 内部快照没有备份 manifest；只在副本里经同一 schema/迁移/跨行校验读取。
         staged = this.manager(name, decoded.manifest)
-        await staged.open()
+        await staged.open(true)
         await staged.read(verifyRestorableContent,signal)
+        const manifest = decoded.manifest ?? await staged.read(describeDatabase,signal)
+        assertBackupManifest(manifest)
         throwIfCancelled(signal)
         const targetDatasetId = crypto.randomUUID()
         await staged.write(async sql => {
-          // 每次恢复有新的运行期数据集身份；内容/来源保留，旧任务不能命中新库中的同名草稿。
-          await sql.run('UPDATE ledger_draft SET dataset_id=? WHERE dataset_id=?',[targetDatasetId,decoded.manifest.datasetId])
+          await sql.run('UPDATE ledger_draft SET dataset_id=? WHERE dataset_id=?',[targetDatasetId,manifest.datasetId])
           await sql.run('UPDATE ledger_meta SET dataset_id=? WHERE singleton=1',[targetDatasetId])
         },signal)
         await staged.close()
         staged = undefined
         const { sha256 } = await this.transfers.hashDatabase({ name })
+        throwIfCancelled(signal)
         await this.transfers.recordDataResult({ result: 'restore-ready' })
-        return { id,name,manifest: decoded.manifest,targetDatasetId,sha256 }
+        return { id,name,manifest,targetDatasetId,sha256,snapshotId }
       } catch (error) {
         const failures = [error]
         try { await staged?.close(); staged = undefined } catch (close) { failures.push(close) }
         if (name && !staged) {
           try { await this.transfers.discardDatabase({ name }) } catch (cleanup) { failures.push(cleanup) }
+        }
+        if (snapshotId) {
+          try { await this.transfers.releaseSnapshot?.({id:snapshotId}) } catch (cleanup) { failures.push(cleanup) }
         }
         if (failures.length > 1) throw new AggregateError(failures, '恢复校验失败且清理未完成。')
         throw error
@@ -145,34 +169,53 @@ export class DataManagementService {
     })
   }
 
-  restore(prepared: PreparedRestore, signal?: AbortSignal) {
+  async discardPrepared(prepared: PreparedRestore) {
+    await this.transfers.discardDatabase({ name:prepared.name })
+    if (prepared.snapshotId) await this.transfers.releaseSnapshot?.({id:prepared.snapshotId})
+  }
+
+  restore(prepared: PreparedRestore, signal?: AbortSignal, unavailable = false) {
     return this.exclusive(async () => {
       throwIfCancelled(signal)
-      if ((await this.database.read(describeDatabase)).datasetId === prepared.targetDatasetId) return
+      let emergency = unavailable
+      try {
+        const current=await this.database.read(describeDatabase)
+        if (current.datasetId === prepared.targetDatasetId) return
+        // 启动也可能仅因偏好读取失败；能健康读取时仍走常规保护快照。
+        emergency=false
+      } catch(error) {
+        if (!unavailable || error instanceof LocalError && error.code === 'DATABASE_BUSY') throw error
+      }
       if (!/^[a-f0-9]{64}$/.test(prepared.sha256) || prepared.name !== 'restore_' + prepared.id.replaceAll('-','').toLowerCase()) {
         throw new LocalError('BACKUP_INVALID','恢复预览已经失效，请重新选择文件。')
       }
       let snapshot: Awaited<ReturnType<LedgerFiles['snapshot']>> | undefined
-      let failure: unknown
+      const failures: unknown[] = []
+      let cancellation = Promise.resolve()
+      const cancel = () => { cancellation = this.transfers.cancelTransfer({id:prepared.id}).catch(error=>{failures.push(error)}) }
+      signal?.addEventListener('abort',cancel,{once:true})
       try {
-        await this.database.withClosed(async () => {
+        const replace = () => this.transfers.replaceLedger({ name: this.database.name,prepared: prepared.name,operationId: prepared.id,clear: false,sha256: prepared.sha256,unavailable:emergency })
+        if (emergency) {
+          await this.database.withRecoveryClosed(async () => { throwIfCancelled(signal);await replace() })
+        } else await this.database.withClosed(async () => {
           snapshot = await this.files.snapshot({ name: this.database.name,reason: 'restore' })
           if (!snapshot.excluded || (!snapshot.protected && !snapshot.simulator) || !snapshot.sha256) throw new LocalError('SNAPSHOT_FAILED','恢复保护快照未完成。')
           throwIfCancelled(signal)
-          await this.transfers.replaceLedger({ name: this.database.name,prepared: prepared.name,operationId: prepared.id,clear: false,sha256: prepared.sha256 })
+          await replace()
         })
-      } catch (error) {
-        failure = error
-        throw error
-      } finally {
+      } catch (error) { failures.unshift(error) }
+      finally {
+        signal?.removeEventListener('abort',cancel)
+        // 等待迟到的取消桥调用再清标记，不删除已校验来源能力；已提交结果由共享重开流程判断。
+        await cancellation
+        try { await this.transfers.clearCancellation?.({id:prepared.id}) } catch(error) {failures.push(error)}
         if (snapshot) {
-          try { await this.files.finishSnapshot?.({ id: snapshot.id }) }
-          catch (cleanup) {
-            if (failure) throw new AggregateError([failure,cleanup], '恢复失败且保护快照收尾失败。')
-            throw cleanup
-          }
+          try { await this.files.finishSnapshot?.({ id: snapshot.id }) } catch(error) {failures.push(error)}
         }
       }
+      if (failures.length>1) throw new AggregateError(failures,'恢复或收尾未完成，请核对账本后重试。')
+      if (failures.length) throw failures[0]
     })
   }
 

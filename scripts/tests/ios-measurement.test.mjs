@@ -19,6 +19,7 @@ import { automaticLocalGate, requiredLocalSuites } from '../lib/ios-local-delive
 import { layerInputs } from '../lib/ios-cache.mjs'
 import { equivalentCaseInputs, equivalentSuiteInputs } from '../lib/ios-equivalent-evidence.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
+import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
 const swiftFile = 'app/ios/App/UITests/DictionaryTouchTests.swift'
@@ -36,7 +37,7 @@ final class DictionaryTouchTests: XCTestCase {
 `
 const ids = ['test08MergeCancel', 'test09MergeConfirm', 'test10RelaunchedMergeCandidates'].map(n => 'DictionaryUITests/DictionaryTouchTests/' + n)
 const suite = { name: 'ui-merge', kind: 'ui', runner: 'macos', scenario: 'merge-cycle', description: 'merge' }
-const environment = { sdk: '27.0', xcode: 'Xcode 27.0', runtime: 'test' }
+const environment = simulatorPerformancePolicy().environment
 function fixture(t, git = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-measurement-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

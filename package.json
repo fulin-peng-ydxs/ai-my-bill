@@ -21,6 +21,7 @@
     "setup:local": "bash scripts/ios-local.sh setup",
     "verify:local": "bash scripts/ios-local.sh verify",
     "status:local": "bash scripts/ios-local.sh status",
-    "push:local": "bash scripts/ios-local.sh push"
+    "push:local": "bash scripts/ios-local.sh push",
+    "release:ios": "bash scripts/ios-release.sh"
   }
 }

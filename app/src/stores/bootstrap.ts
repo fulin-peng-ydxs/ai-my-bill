@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { appDatabase } from '../data/appDatabase'
+import { localOperation } from '../data/localOperation'
 import { normalizeRequestError, type RequestError } from '../api/errors'
 import { usePreferencesStore } from './preferences'
 
@@ -39,7 +40,7 @@ export const useBootstrapStore = defineStore('bootstrap', {
       this.error = undefined
       opening = (async () => {
         try {
-          await appDatabase.open()
+          await localOperation(()=>appDatabase.open())
           this.datasetId = await appDatabase.read(async sql => (await sql.query('SELECT dataset_id FROM ledger_meta'))[0].dataset_id as string)
           await usePreferencesStore().initialize(this.datasetId)
           this.status = 'ready'

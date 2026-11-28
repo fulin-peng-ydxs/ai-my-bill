@@ -83,7 +83,7 @@ export function requiredModePhases(mode) {
     ]
   const rejection = 'case/NativeTests/NativeSqliteTests/testRejectUnownedTestContexts'
   const touchGroups = ['touch', 'touch-paging', 'touch-entry', 'touch-personal',
-    'touch-lifecycle', 'touch-query', 'touch-report', 'touch-dimensions', 'touch-data']
+    'touch-lifecycle', 'touch-query', 'touch-report', 'touch-dimensions', 'touch-data', 'touch-recovery-snapshot', 'touch-recovery-startup']
   return [
     ...native,
     ...testRun('touch-initialize', 'App/Debug'),

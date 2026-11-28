@@ -13,6 +13,7 @@ import { registry,selectSuites } from '../lib/ios-ci-plan.mjs'
 import { runCommand } from '../lib/ios-ci-run.mjs'
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
+import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
 
 const repository = path.resolve(fileURLToPath(new URL('../..',import.meta.url)))
 const temporary = t => {
@@ -158,7 +159,7 @@ test('T15 规模原始报告拒绝缺阶段、少跑、混轮、过时源码及�
   const {validateScenario}=await import('../lib/ios-scenario-evidence.mjs')
   const {readScaleCold}=await import('../lib/ios-scale-run.mjs')
   const root=temporary(t), file=path.join(root,'cold.log')
-  const toolchain='test-environment'
+  const toolchain=JSON.stringify(simulatorPerformancePolicy().environment)
   const {selected,result,logs}=scaleProtocolFixture(repository,toolchain,file)
   const check=p=>validateScenario(repository,'scale-10000',p.result,name=>{if(!p.logs[name])throw Error('missing');return p.logs[name]},name=>{fs.writeFileSync(file,p.logs[name]);return readScaleCold(file)})
   assert.doesNotThrow(()=>check({result,logs}))
@@ -188,6 +189,7 @@ test('T15 规模原始报告拒绝缺阶段、少跑、混轮、过时源码及�
     assert.throws(()=>check(p),/页面缺少指标或时间窗/)
   }
   for(const mutate of [
+    p=>{const r=JSON.parse(p.logs['capacity-report.json']);r.receipt.environment.runtime='foreign';p.logs['capacity-report.json']=JSON.stringify(r)},
     p=>alterCold(p,'deviceId','foreign-device'),p=>alterCold(p,'mode','device'),p=>alterCold(p,'clockDefinition','launch-only'),
     p=>alterMemory(p,m=>m.runId='other'),p=>alterMemory(p,m=>m.deviceId='other'),p=>alterMemory(p,m=>m.datasetId='other'),
     p=>alterMemory(p,m=>delete m.samples[0].at),p=>alterMemory(p,m=>m.samples[0].at=-1),

@@ -24,6 +24,7 @@ export const nativeCases = [
   'testOfflineDimensionReports',
   'testOfflineDataManagement',
   'testDataFileSecurityAndSwitchRecovery',
+  'testLedgerRecoveryFiles',
   'testOfflineCleanupFinalization',
   'testOfflineCleanupForegroundState',
   'testNativeLifecycleDraftWindow',
@@ -86,7 +87,8 @@ export const uiCases = [
   'test42IncomeFrequency',
   'test44DataCsv','test45DataBackupSave','test46DataWrongPassword','test47DataRestorePreviewCancel',
   'test48DataRestoreConfirm','test49DataClearCancelConfirm','test50DataExternalRestore','test45DataBackupCancel',
-  'test51IosKeyboardNavigation','test52IosCandidatesAndDate','test53IosLandscapeCandidates'
+  'test51IosKeyboardNavigation','test52IosCandidatesAndDate','test53IosLandscapeCandidates',
+  'test54InternalSnapshotRecovery','test55StartupSnapshotRecovery'
 ]
 
 export const recoveryPhases = ['snapshot-ready', 'migration-recorded', 'upgrade-committed']
@@ -218,6 +220,8 @@ export function selection(kind, name, nativeScenarios) {
   throw new Error('未知用例或场景；使用 debug list 查看允许项，不接受任意测试过滤器。')
 }
 function uiSelection(indices) {
+  if (indices.every(index => index === 64 || index === 65)) return { scheme:'DictionaryTouch',configuration:'Release',
+    fixture:'data-'+indices.join(','),cases:indices.map(index=>'DictionaryUITests/DictionaryTouchTests/'+uiCases[index]) }
   if (indices.every(index => index >= 61)) return { scheme:'DictionaryTouch',configuration:'Release',
     fixture:'interaction-'+indices.join(','),
     cases:indices.map(index => 'DictionaryUITests/DictionaryTouchTests/'+uiCases[index]) }

@@ -10,6 +10,7 @@ import OSLog
 
 enum LedgerDataError: String, Error {
     case invalidFile = "BACKUP_INVALID"
+    case ledgerUnavailable = "LEDGER_UNAVAILABLE"
     case incompatible = "BACKUP_INCOMPATIBLE"
     case authentication = "BACKUP_AUTHENTICATION_FAILED"
     case cancelled = "OPERATION_CANCELLED"
@@ -314,7 +315,13 @@ final class LedgerDataStore {
         if fm.fileExists(atPath: url.path) { try fm.removeItem(at: transfer(id)) }
     }
 
-    func discardDatabase(_ name: String) throws {
+    func discardDatabase(_ name: String, finishingSwitch: Bool = false) throws {
+        if !finishingSwitch {
+            let switches = try directory(root,"Switches")
+            for file in try fm.contentsOfDirectory(at:switches,includingPropertiesForKeys:nil) where file.pathExtension == "json" {
+                if try json(file)["prepared"] as? String == name { throw LedgerDataError.conflict }
+            }
+        }
         guard name.hasPrefix("restore_") || name.hasPrefix("fresh_") else { throw LedgerDataError.invalidFile }
         let file = try database(name)
         for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -329,39 +336,195 @@ final class LedgerDataStore {
         }
     }
 
+    /// 只读列举；旧版 manifest 缺少版本字段按 legacy 处理，完整校验仅在受管副本进行。
+    func listSnapshots(_ name: String) throws -> [[String: Any]] {
+        _ = try database(name)
+        let base = root.appendingPathComponent("Snapshots", isDirectory: true)
+        guard fm.fileExists(atPath: base.path) else { return [] }
+        guard try base.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw LedgerDataError.invalidFile }
+        return try fm.contentsOfDirectory(at: base,includingPropertiesForKeys: nil).compactMap { folder in
+            guard UUID(uuidString: folder.lastPathComponent) != nil else { return nil }
+            do {
+                guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw LedgerDataError.invalidFile }
+                let info = try json(folder.appendingPathComponent("manifest.json"))
+                guard info["database"] as? String == name else { return nil }
+                let valid = (info["bytes"] as? Int ?? 0) > 0 && info["id"] as? String == folder.lastPathComponent &&
+                    (info["formatVersion"] == nil || info["formatVersion"] as? Int == 1) &&
+                    info["bytes"] as? Int == (try? regularFile(folder.appendingPathComponent("ledger.db"))) &&
+                    (info["sha256"] as? String)?.range(of: "^[a-f0-9]{64}$",options: .regularExpression) != nil &&
+                    ISO8601DateFormatter().date(from: info["createdAt"] as? String ?? "") != nil
+                return ["id":folder.lastPathComponent,"createdAt":info["createdAt"] as? String ?? "",
+                        "bytes":info["bytes"] as? Int ?? 0,"reason":info["reason"] as? String ?? "legacy","valid":valid]
+            } catch {
+                return ["id":folder.lastPathComponent,"createdAt":"","bytes":0,"reason":"unknown","valid":false]
+            }
+        }.sorted { ($0["createdAt"] as! String,$0["id"] as! String) > ($1["createdAt"] as! String,$1["id"] as! String) }
+    }
+
+    func selectedSnapshot() throws -> String? {
+        let file = root.appendingPathComponent("recovery-selection.json")
+        guard fm.fileExists(atPath:file.path) else { return nil }
+        guard let id = try json(file)["snapshotId"] as? String, UUID(uuidString:id) != nil else { throw LedgerDataError.invalidFile }
+        return id
+    }
+
+    func prepareSnapshot(_ id: String, name: String) throws -> (String,String) {
+        guard UUID(uuidString:id) != nil,
+              let row = try listSnapshots(name).first(where: { $0["id"] as? String == id }),row["valid"] as? Bool == true else { throw LedgerDataError.invalidFile }
+        let folder = root.appendingPathComponent("Snapshots").appendingPathComponent(id)
+        let info = try json(folder.appendingPathComponent("manifest.json")), source = folder.appendingPathComponent("ledger.db")
+        guard try hash(source) == info["sha256"] as? String else { throw LedgerDataError.invalidFile }
+        if let selected = try selectedSnapshot(), selected != id { throw LedgerDataError.conflict }
+        try writeJSON(["snapshotId":id],root.appendingPathComponent("recovery-selection.json"))
+        let operation = UUID().uuidString.lowercased(), name = "restore_" + operation.replacingOccurrences(of:"-",with:"")
+        let target = try database(name)
+        do {
+            try requireSpace(Int64(try regularFile(source)) + 16 * 1024 * 1024)
+            try check()
+            try fm.copyItem(at:source,to:target)
+            try protect(target)
+            guard try hash(target) == info["sha256"] as? String else { throw LedgerDataError.invalidFile }
+            let handle = try FileHandle(forWritingTo:target)
+            try handle.synchronize()
+            try handle.close()
+            try syncDirectory(root)
+            return (operation,name)
+        } catch {
+            var cleanupErrors: [Error] = []
+            do { try discardDatabase(name) } catch { cleanupErrors.append(error) }
+            do { try releaseSnapshot(id) } catch { cleanupErrors.append(error) }
+            if !cleanupErrors.isEmpty { throw NSError(domain:"LedgerRecoveryCleanup",code:1,userInfo:[NSUnderlyingErrorKey:error,"cleanupErrors":cleanupErrors]) }
+            throw error
+        }
+    }
+
+    func releaseSnapshot(_ id: String) throws {
+        guard UUID(uuidString:id) != nil else { throw LedgerDataError.invalidFile }
+        if try selectedSnapshot() == id {
+            try fm.removeItem(at:root.appendingPathComponent("recovery-selection.json"))
+            try syncDirectory(root)
+        }
+    }
+
+    func assertAvailable(_ name: String) throws -> Bool {
+        guard name == "ledger" else { return false }
+        let active = try database(name)
+        if fm.fileExists(atPath:active.path) {
+            _ = try regularFile(active)
+            return fm.fileExists(atPath:root.appendingPathComponent("initialized.json").path)
+        }
+        let footprint = root.appendingPathComponent("initialized.json")
+        let hasSnapshots = !(try listSnapshots(name)).isEmpty
+        if fm.fileExists(atPath:footprint.path) || fm.fileExists(atPath:root.appendingPathComponent("data-status.json").path) ||
+            fm.fileExists(atPath:root.appendingPathComponent("RecoveryRescue").path) || hasSnapshots {
+            throw LedgerDataError.ledgerUnavailable
+        }
+        return false
+    }
+
+    /// 仅回收原子发布前的受管救援副本；未知文件、链接或非 UUID 目录保持并拒绝。
+    func discardPendingRescues() throws {
+        for pending in try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil) where pending.lastPathComponent.hasPrefix("rescue-pending-") {
+            guard UUID(uuidString:String(pending.lastPathComponent.dropFirst(15))) != nil,
+                  try pending.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true else { throw LedgerDataError.invalidFile }
+            for file in try fm.contentsOfDirectory(at:pending,includingPropertiesForKeys:nil) {
+                guard ["main.db","main.db-wal","main.db-shm","main.db-journal","manifest.json"].contains(file.lastPathComponent) else { throw LedgerDataError.invalidFile }
+                _ = try regularFile(file)
+            }
+            try fm.removeItem(at:pending)
+        }
+    }
+
+    /// 一份未清理的原始故障组，不属于健康快照，轮换不会移除它。
+    func preserveUnavailable(_ name: String) throws {
+        let active = try database(name), rescue = root.appendingPathComponent("RecoveryRescue",isDirectory:true)
+        var hashes: [String:String] = [:]
+        for suffix in ["","-wal","-shm","-journal"] {
+            let file = URL(fileURLWithPath:active.path+suffix)
+            if fm.fileExists(atPath:file.path) { _ = try regularFile(file)
+            hashes[suffix.isEmpty ? "main.db" : "main.db"+suffix] = try hash(file) }
+        }
+        if fm.fileExists(atPath:rescue.path) {
+            guard try rescue.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true,
+                  let saved = try json(rescue.appendingPathComponent("manifest.json"))["files"] as? [String:String],saved == hashes else { throw LedgerDataError.conflict }
+            for (file,checksum) in saved { guard try hash(rescue.appendingPathComponent(file)) == checksum else { throw LedgerDataError.invalidFile } }
+            try syncDirectory(rescue)
+            try syncDirectory(root)
+            return
+        }
+        let total = try hashes.keys.reduce(Int64(0)) { value,file in value + Int64(try regularFile(URL(fileURLWithPath:active.path+String(file.dropFirst(7))))) }
+        try requireSpace(total + 16 * 1024 * 1024)
+        try discardPendingRescues()
+        let pending = try directory(root,"rescue-pending-"+UUID().uuidString.lowercased())
+        do {
+            for (file,checksum) in hashes {
+                let source = URL(fileURLWithPath:active.path+String(file.dropFirst(7))),target = pending.appendingPathComponent(file)
+                try fm.copyItem(at:source,to:target)
+                try protect(target)
+                guard try hash(target) == checksum else { throw LedgerDataError.invalidFile }
+                let handle = try FileHandle(forWritingTo:target)
+                try handle.synchronize()
+                try handle.close()
+            }
+            try writeJSON(["database":name,"createdAt":ISO8601DateFormatter().string(from:Date()),"files":hashes],pending.appendingPathComponent("manifest.json"))
+            try syncDirectory(pending)
+            guard Darwin.rename(pending.path,rescue.path) == 0 else { throw POSIXError(.EIO) }
+            try syncDirectory(root)
+        } catch { try? fm.removeItem(at:pending)
+        throw error }
+    }
+
+    func discardRescue(_ name: String) throws {
+        guard name == "ledger", !(fm.fileExists(atPath:try marker(name).path)) else { throw LedgerDataError.conflict }
+        let folder = root.appendingPathComponent("RecoveryRescue",isDirectory:true)
+        if fm.fileExists(atPath:folder.path) {
+            guard try folder.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true,
+                  try json(folder.appendingPathComponent("manifest.json"))["database"] as? String == name else { throw LedgerDataError.invalidFile }
+            try fm.removeItem(at:folder)
+            try syncDirectory(root)
+        }
+        // 删除后的重试仍能收敛结果，不能把已完成清理留在 running。
+        try writeJSON(["lastResult":"原始故障保全副本已清除"],root.appendingPathComponent("data-status.json"))
+    }
+
     func marker(_ name: String) throws -> URL { try directory(root, "Switches").appendingPathComponent(name + ".json") }
 
     /// 原库副本和准备库先持久化，标记落盘后才执行同文件系统 rename；恢复按内容摘要判定提交点。
-    func replace(name: String, prepared: String, operationId: String, clear: Bool, expectedSHA256: String) throws {
+    func replace(name: String, prepared: String, operationId: String, clear: Bool, expectedSHA256: String, unavailable: Bool = false) throws {
         guard name != prepared, UUID(uuidString: operationId) != nil,
               prepared.hasPrefix(clear ? "fresh_" : "restore_") else { throw LedgerDataError.invalidFile }
         let active = try database(name), source = try database(prepared), state = try marker(name)
         guard !fm.fileExists(atPath: state.path) else { throw LedgerDataError.conflict }
-        try LedgerFilesPlugin.verifyClosedSidecars(database: active)
+        if unavailable { try preserveUnavailable(name) }
+        else { try LedgerFilesPlugin.verifyClosedSidecars(database: active) }
         try LedgerFilesPlugin.verifyClosedSidecars(database: source)
-        let bytes = try regularFile(active) + regularFile(source)
+        let exists = fm.fileExists(atPath:active.path)
+        guard exists || unavailable else { throw LedgerDataError.invalidFile }
+        let bytes = try (exists ? regularFile(active) : 0) + regularFile(source)
         guard try hash(source) == expectedSHA256 else { throw LedgerDataError.conflict }
         try requireSpace(Int64(bytes + 16 * 1024 * 1024))
         let operations = try directory(root, "Operations"), folder = try directory(operations, operationId.lowercased())
         let old = folder.appendingPathComponent("old.db"), next = folder.appendingPathComponent("next.db")
-        try fm.copyItem(at: active, to: old)
-        try protect(old)
+        if exists { try fm.copyItem(at: active, to: old)
+        try protect(old) }
         try fm.copyItem(at: source, to: next)
         try protect(next)
-        let previous = try hash(active), candidate = try hash(source)
-        guard try hash(old) == previous, try hash(next) == candidate else { throw LedgerDataError.invalidFile }
-        for url in [old,next] {
+        let previous = try exists ? hash(active) : "", candidate = try hash(source)
+        let copyHash = try exists ? hash(old) : ""
+        guard copyHash == previous, try hash(next) == candidate else { throw LedgerDataError.invalidFile }
+        for url in (exists ? [old,next] : [next]) {
             let handle = try FileHandle(forWritingTo: url)
             try handle.synchronize()
             try handle.close()
         }
         try syncDirectory(folder)
-        try check()
         try observe("copies-ready")
+        try check()
         try writeJSON(["name": name,"prepared": prepared,"operationId": operationId.lowercased(),"clear": clear,
-                       "oldSha256": previous,"newSha256": candidate], state)
+                       "oldSha256": previous,"newSha256": candidate,"unavailable":unavailable], state)
         try observe("switch-prepared")
         // 自此取消不再把已提交结果伪装成未执行；下次打开由同一标记收敛。
+        if unavailable { try removeRescuedSidecars(name) }
         guard Darwin.rename(next.path, active.path) == 0 else { throw POSIXError(.EIO) }
         try syncDirectory(root)
         try observe("switch-committed")
@@ -376,17 +539,42 @@ final class LedgerDataStore {
               let old = value["oldSha256"] as? String, let next = value["newSha256"] as? String,
               let prepared = value["prepared"] as? String, prepared.hasPrefix("restore_") || prepared.hasPrefix("fresh_") else { throw LedgerDataError.invalidFile }
         let folder = try directory(root,"Operations").appendingPathComponent(id)
-        if value["phase"] as? String != "cleanup" {
+        if value["phase"] as? String != "cleanup" && !old.isEmpty {
             guard try hash(folder.appendingPathComponent("old.db")) == old else { throw LedgerDataError.invalidFile }
         }
-        let current = try hash(active)
+        guard next.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil,
+              old.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil || (old.isEmpty && value["unavailable"] as? Bool == true) else { throw LedgerDataError.invalidFile }
+        let current = try fm.fileExists(atPath:active.path) ? hash(active) : ""
         guard current == old || current == next else { throw LedgerDataError.conflict }
         return (value, folder)
     }
 
+    func removeRescuedSidecars(_ name: String) throws {
+        let rescue = root.appendingPathComponent("RecoveryRescue")
+        guard let saved = try json(rescue.appendingPathComponent("manifest.json"))["files"] as? [String:String] else { throw LedgerDataError.invalidFile }
+        for suffix in ["-wal","-shm","-journal"] {
+            let file = URL(fileURLWithPath:try database(name).path+suffix)
+            if fm.fileExists(atPath:file.path) {
+                guard let expected = saved["main.db"+suffix],try hash(file) == expected,
+                      try hash(rescue.appendingPathComponent("main.db"+suffix)) == expected else { throw LedgerDataError.conflict }
+                try fm.removeItem(at:file)
+            }
+        }
+        try syncDirectory(root)
+    }
+
     func recover(_ name: String) throws {
-        guard let (state,_) = try switchState(name) else { return }
+        guard let (state,folder) = try switchState(name) else { return }
         let active = try database(name)
+        if state["unavailable"] as? Bool == true && state["phase"] as? String != "cleanup" {
+            try removeRescuedSidecars(name)
+            let current = try fm.fileExists(atPath:active.path) ? hash(active) : ""
+            if current != state["newSha256"] as? String {
+                let next = folder.appendingPathComponent("next.db")
+                guard try hash(next) == state["newSha256"] as? String, Darwin.rename(next.path,active.path) == 0 else { throw LedgerDataError.conflict }
+                try syncDirectory(root)
+            }
+        }
         if try hash(active) == state["newSha256"] as? String {
             // 新主库已原子提交；旧的非热 journal/shm 不能遗留为清空后的内部数据。
             // 此入口总在共享迁移器打开连接前调用，仍拒绝任何热日志。
@@ -417,6 +605,16 @@ final class LedgerDataStore {
                 if !prepared.contains(name) { try discardDatabase(name) }
             }
         }
+        if operations.isEmpty {
+            // 冷启动已回收未登记候选，不再有活跃预览。损坏的运行期选择登记也不能阻断健康主库。
+            let selection = root.appendingPathComponent("recovery-selection.json")
+            if fm.fileExists(atPath:selection.path) {
+                do { _ = try regularFile(selection,maximum:65536)
+                try fm.removeItem(at:selection)
+                try syncDirectory(root) }
+                catch { snapshotWarning(error) }
+            }
+        }
         let base = try directory(root,"Operations")
         for url in try fm.contentsOfDirectory(at: base,includingPropertiesForKeys: nil) where !operations.contains(url.lastPathComponent) {
             guard UUID(uuidString: url.lastPathComponent) != nil,
@@ -437,24 +635,43 @@ final class LedgerDataStore {
     }
 
     /// 只有共享迁移器/完整性及文件策略通过后才回收原库；中断时标记仍指向可判定状态。
+    func releasedSnapshotPins() throws -> Set<String> {
+        let file = root.appendingPathComponent("released-snapshot-pins.json")
+        if !fm.fileExists(atPath:file.path) { return [] }
+        do {
+            guard let ids = try json(file)["ids"] as? [String], ids.count <= 256,
+                  ids.allSatisfy({ UUID(uuidString:$0) != nil }) else { throw LedgerDataError.invalidFile }
+            return Set(ids)
+        } catch {
+            // 解除登记损坏时按仍钉住处理，保留 warning；不把缓存损坏扩大为主库打不开。
+            snapshotWarning(error)
+            return []
+        }
+    }
+
+    func releasePins(_ ids: [String]) throws {
+        var released = try releasedSnapshotPins()
+        released.formUnion(ids)
+        let base = root.appendingPathComponent("Snapshots")
+        released = released.filter { fm.fileExists(atPath:base.appendingPathComponent($0).appendingPathComponent("manifest.json").path) }
+        guard released.count <= 256 else { throw LedgerDataError.conflict }
+        try writeJSON(["ids":released.sorted()],root.appendingPathComponent("released-snapshot-pins.json"))
+    }
+
     func releaseCompletedPins(_ name: String) throws {
         do {
-            for (folder, var info) in try snapshotManifests() where info["database"] as? String == name && info["pinned"] as? Bool == true {
-                info["pinned"] = false
-                try writeJSON(info,folder.appendingPathComponent("manifest.json"))
-            }
-            try rotateSnapshots(database: name)
-        } catch {
-            // 旧快照维护不是主库就绪条件；保留未清完对象和明确提示，不牵连已校验的健康账本。
-            snapshotWarning(error)
-        }
+            // 钉住/解除的运行期状态单独维护，不重写已交付的来源 manifest。
+            let ids = try snapshotManifests().filter { $0.1["database"] as? String == name && $0.1["pinned"] as? Bool == true }.map { $0.0.lastPathComponent }
+            if !ids.isEmpty { try releasePins(ids) }
+            try rotateSnapshots(database:name)
+        } catch { snapshotWarning(error) }
     }
 
     func finishSwitch(_ name: String) throws {
         guard let (state, folder) = try switchState(name) else { try releaseCompletedPins(name); return }
         let committed = try hash(database(name)) == state["newSha256"] as? String
         if committed && state["clear"] as? Bool == true {
-            for leaf in ["Snapshots","Transfers","QuarantinedSnapshots"] {
+            for leaf in ["Snapshots","Transfers","QuarantinedSnapshots","RecoveryRescue"] {
                 let url = root.appendingPathComponent(leaf, isDirectory: true)
                 if fm.fileExists(atPath: url.path) {
                     guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw LedgerDataError.invalidFile }
@@ -462,7 +679,15 @@ final class LedgerDataStore {
                 }
             }
         }
-        try discardDatabase(state["prepared"] as! String)
+        if committed && state["clear"] as? Bool == true {
+            for name in ["recovery-selection.json","released-snapshot-pins.json"] {
+                let file = root.appendingPathComponent(name)
+                if fm.fileExists(atPath:file.path) { _ = try regularFile(file,maximum:65536)
+                try fm.removeItem(at:file) }
+            }
+            try discardPendingRescues()
+        }
+        try discardDatabase(state["prepared"] as! String,finishingSwitch:true)
         try observe("result-ready")
         try writeJSON(["lastResult": committed ? (state["clear"] as? Bool == true ? "本机数据已清空" : "备份已恢复") : "替换未提交，已保留原账本"], root.appendingPathComponent("data-status.json"))
         // 验证通过后持久化 cleanup 阶段，允许已删除旧副本的收尾在重启后继续。
@@ -527,12 +752,14 @@ final class LedgerDataStore {
 
     func snapshotManifests() throws -> [(URL, [String: Any])] {
         let base = try directory(root, "Snapshots")
+        let released = try releasedSnapshotPins()
         try recoverRetiredSnapshots(base)
         return try fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil).compactMap { url in
             guard UUID(uuidString: url.lastPathComponent) != nil else { return nil }
             do {
                 guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw LedgerDataError.invalidFile }
-                let info = try json(url.appendingPathComponent("manifest.json"))
+                var info = try json(url.appendingPathComponent("manifest.json"))
+                if released.contains(url.lastPathComponent) { info["pinned"]=false }
                 guard info["id"] as? String == url.lastPathComponent,
                       let bytes = info["bytes"] as? Int, try regularFile(url.appendingPathComponent("ledger.db")) == bytes,
                       info["sha256"] is String, info["createdAt"] is String else { throw LedgerDataError.invalidFile }
@@ -548,7 +775,8 @@ final class LedgerDataStore {
         // 测试数据库/临时升级库各自作用域，不能轮换正式账本的快照。
         let all = try snapshotManifests().filter { $0.1["database"] as? String == database }
         var excess = all.count - 7
-        for (url, info) in all.reversed() where excess > 0 && info["pinned"] as? Bool != true {
+        let selected = try selectedSnapshot()
+        for (url, info) in all.reversed() where excess > 0 && info["pinned"] as? Bool != true && url.lastPathComponent != selected {
             let retired = url.deletingLastPathComponent().appendingPathComponent("retiring-" + url.lastPathComponent)
             guard !fm.fileExists(atPath: retired.path), Darwin.rename(url.path,retired.path) == 0 else { throw LedgerDataError.conflict }
             try syncDirectory(url.deletingLastPathComponent())
@@ -571,9 +799,8 @@ final class LedgerDataStore {
         guard UUID(uuidString: id) != nil else { throw LedgerDataError.invalidFile }
         let folder = try directory(root,"Snapshots").appendingPathComponent(id)
         if !fm.fileExists(atPath: folder.path) { return } // 已完成并被轮换，重复收尾保持幂等。
-        var info = try json(folder.appendingPathComponent("manifest.json"))
-        info["pinned"] = false
-        try writeJSON(info,folder.appendingPathComponent("manifest.json"))
+        let info = try json(folder.appendingPathComponent("manifest.json"))
+        try releasePins([id])
         guard let database = info["database"] as? String else { throw LedgerDataError.invalidFile }
         try rotateSnapshots(database: database)
     }
@@ -653,6 +880,17 @@ extension LedgerFilesPlugin: UIDocumentPickerDelegate {
         call.resolve()
     }
 
+    @objc func clearCancellation(_ call: CAPPluginCall) {
+        guard let id = call.getString("id"), UUID(uuidString:id) != nil else { call.reject("操作标识无效。")
+        return }
+        dataWork(call) { [self] in
+            cancellationLock.lock()
+            cancelledTransfers.remove(id)
+            cancellationLock.unlock()
+            return [:]
+        }
+    }
+
     @objc func discardTransfer(_ call: CAPPluginCall) {
         dataWork(call) { [self] in
             let id = call.getString("id") ?? ""
@@ -670,10 +908,35 @@ extension LedgerFilesPlugin: UIDocumentPickerDelegate {
 
     @objc func replaceLedger(_ call: CAPPluginCall) {
         dataWork(call) { [self] in
-            try store().replace(name: call.getString("name") ?? "",prepared: call.getString("prepared") ?? "",
-                operationId: call.getString("operationId") ?? "",clear: call.getBool("clear") ?? false,expectedSHA256: call.getString("sha256") ?? "")
+            try store(call.getString("operationId")).replace(name: call.getString("name") ?? "",prepared: call.getString("prepared") ?? "",
+                operationId: call.getString("operationId") ?? "",clear: call.getBool("clear") ?? false,expectedSHA256: call.getString("sha256") ?? "",unavailable:call.getBool("unavailable") ?? false)
             return [:]
         }
+    }
+
+    @objc func listSnapshots(_ call: CAPPluginCall) {
+        dataWork(call) { [self] in
+            let storage = try store()
+            return ["snapshots":try storage.listSnapshots(call.getString("name") ?? ""),
+                    "rescue":storage.fm.fileExists(atPath:storage.root.appendingPathComponent("RecoveryRescue").path)]
+        }
+    }
+    @objc func prepareSnapshot(_ call: CAPPluginCall) {
+        dataWork(call) { [self] in
+            let (id,name) = try store().prepareSnapshot(call.getString("id") ?? "",name:call.getString("name") ?? "")
+            return ["id":id,"name":name]
+        }
+    }
+    @objc func releaseSnapshot(_ call: CAPPluginCall) {
+        dataWork(call) { [self] in try store().releaseSnapshot(call.getString("id") ?? "")
+        return [:] }
+    }
+    @objc func discardRescue(_ call: CAPPluginCall) {
+        dataWork(call) { [self] in try store().discardRescue(call.getString("name") ?? "")
+        return [:] }
+    }
+    @objc func assertAvailable(_ call: CAPPluginCall) {
+        dataWork(call) { [self] in return ["initialized":try store().assertAvailable(call.getString("name") ?? "")] }
     }
 
     @objc func hashDatabase(_ call: CAPPluginCall) {

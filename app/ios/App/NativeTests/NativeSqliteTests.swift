@@ -338,6 +338,98 @@ final class NativeSqliteTests: XCTestCase {
         print("OFFLINE_DATA_MANAGEMENT_EVIDENCE " + String(decoding: try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys]), as: UTF8.self))
     }
 
+    func testLedgerRecoveryFiles() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent("recovery-"+UUID().uuidString)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? fm.removeItem(at:root) }
+        let hash: (URL) throws -> String = { SHA256.hash(data:try Data(contentsOf:$0)).map { String(format:"%02x",$0) }.joined() }
+        var stopped: String?
+        let store = LedgerDataStore(root:root,protect:LedgerFilesPlugin().protectURL,hash:hash,observe:{ stage in
+            if stage == stopped { stopped=nil
+            throw LedgerDataError.cancelled }
+        })
+        XCTAssertNoThrow(try store.assertAvailable("ledger"))
+        try store.writeJSON(["initialized":true],root.appendingPathComponent("initialized.json"))
+        XCTAssertThrowsError(try store.assertAvailable("ledger")) { XCTAssertEqual($0 as? LedgerDataError,.ledgerUnavailable) }
+        let active = try store.database("ledger"), original = Data("damaged-original".utf8), hot = Data("hot-transaction".utf8)
+        try original.write(to:active)
+        let wal = URL(fileURLWithPath:active.path+"-wal")
+        try hot.write(to:wal)
+        let snapshots = try store.directory(root,"Snapshots")
+        var ids: [String] = []
+        for index in 1...8 {
+            let id = UUID().uuidString.lowercased(), folder = try store.directory(snapshots,id), data = Data("snapshot-\(index)".utf8)
+            ids.append(id)
+            try data.write(to:folder.appendingPathComponent("ledger.db"))
+            try store.writeJSON(["id":id,"database":"ledger","createdAt":String(format:"2026-11-%02dT00:00:00Z",index),
+                                 "bytes":data.count,"sha256":hash(folder.appendingPathComponent("ledger.db")),"pinned":index == 1],folder.appendingPathComponent("manifest.json"))
+        }
+        let source = snapshots.appendingPathComponent(ids[0]), manifest = try Data(contentsOf:source.appendingPathComponent("manifest.json"))
+        let before = try store.listSnapshots("ledger")
+        XCTAssertEqual(before.count,8)
+        let (_,prepared) = try store.prepareSnapshot(ids[0],name:"ledger")
+        try store.rotateSnapshots(database:"ledger")
+        XCTAssertTrue(fm.fileExists(atPath:source.path),"选中来源不会被轮换删除")
+        XCTAssertEqual(try Data(contentsOf:source.appendingPathComponent("manifest.json")),manifest,"不改写旧 manifest")
+        let replacement = try Data(contentsOf:store.database(prepared)), checksum = try hash(store.database(prepared))
+        stopped="switch-prepared"
+        XCTAssertThrowsError(try store.replace(name:"ledger",prepared:prepared,operationId:UUID().uuidString,clear:false,expectedSHA256:checksum,unavailable:true))
+        XCTAssertEqual(try Data(contentsOf:active),original)
+        XCTAssertEqual(try Data(contentsOf:wal),hot)
+        try store.recover("ledger")
+        XCTAssertEqual(try Data(contentsOf:active),replacement)
+        XCTAssertFalse(fm.fileExists(atPath:wal.path))
+        let rescue = root.appendingPathComponent("RecoveryRescue")
+        XCTAssertEqual(try Data(contentsOf:rescue.appendingPathComponent("main.db")),original)
+        XCTAssertEqual(try Data(contentsOf:rescue.appendingPathComponent("main.db-wal")),hot)
+        try store.finishSwitch("ledger")
+        XCTAssertEqual(try Data(contentsOf:source.appendingPathComponent("manifest.json")),manifest)
+        try store.releaseSnapshot(ids[0])
+        // 不同故障不能覆盖唯一原始保全组；明确清理后才可开始下一次。
+        XCTAssertThrowsError(try store.preserveUnavailable("ledger"))
+        try store.discardRescue("ledger")
+        XCTAssertEqual(try store.json(root.appendingPathComponent("data-status.json"))["lastResult"] as? String,"原始故障保全副本已清除")
+        try store.discardRescue("ledger")
+        try fm.removeItem(at:active)
+        let (_,missingPrepared) = try store.prepareSnapshot(ids.last!,name:"ledger")
+        try store.replace(name:"ledger",prepared:missingPrepared,operationId:UUID().uuidString,clear:false,
+                          expectedSHA256:hash(store.database(missingPrepared)),unavailable:true)
+        try store.recover("ledger")
+        try store.finishSwitch("ledger")
+        XCTAssertTrue(fm.fileExists(atPath:active.path))
+        XCTAssertEqual((try store.json(rescue.appendingPathComponent("manifest.json"))["files"] as? [String:String])?.count,0)
+        try store.releaseSnapshot(ids.last!)
+        // 列举损坏项不隔离/删除来源，路径逃逸和摘要不符在副本创建之前拒绝。
+        let bad = snapshots.appendingPathComponent(ids[2]).appendingPathComponent("ledger.db")
+        try Data("tampered".utf8).write(to:bad)
+        XCTAssertThrowsError(try store.prepareSnapshot(ids[2],name:"ledger"))
+        XCTAssertThrowsError(try store.prepareSnapshot("../outside",name:"ledger"))
+        let noSpace = LedgerDataStore(root:root,protect:LedgerFilesPlugin().protectURL,hash:hash,availableBytes:{0})
+        XCTAssertThrowsError(try noSpace.prepareSnapshot(ids.last!,name:"ledger"))
+        let fresh = "fresh_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+        try Data("cleaned-dataset".utf8).write(to:store.database(fresh))
+        try store.replace(name:"ledger",prepared:fresh,operationId:UUID().uuidString,clear:true,expectedSHA256:hash(store.database(fresh)))
+        try store.finishSwitch("ledger")
+        XCTAssertFalse(fm.fileExists(atPath:rescue.path),"清空包括原始故障保全，不留下内部旧数据")
+        XCTAssertTrue(try store.listSnapshots("ledger").isEmpty)
+        var cancelledBeforeMarker=false
+        let cancelledStore=LedgerDataStore(root:root,protect:LedgerFilesPlugin().protectURL,hash:hash,
+            check:{if cancelledBeforeMarker {throw LedgerDataError.cancelled}},
+            observe:{stage in if stage == "copies-ready" {cancelledBeforeMarker=true}})
+        let retry = "restore_"+UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
+        try Data("cancelled-replacement".utf8).write(to:store.database(retry))
+        let current=try hash(active)
+        XCTAssertThrowsError(try cancelledStore.replace(name:"ledger",prepared:retry,operationId:UUID().uuidString,clear:false,expectedSHA256:hash(store.database(retry))))
+        XCTAssertEqual(try hash(active),current)
+        XCTAssertFalse(fm.fileExists(atPath:try store.marker("ledger").path))
+        XCTAssertFalse(fm.fileExists(atPath:root.appendingPathComponent("recovery-selection.json").path))
+        try Data("bad-selection".utf8).write(to:root.appendingPathComponent("recovery-selection.json"))
+        try Data("bad-pin-cache".utf8).write(to:root.appendingPathComponent("released-snapshot-pins.json"))
+        XCTAssertNoThrow(try store.cleanupOrphans())
+        XCTAssertNoThrow(try store.finishSwitch("ledger"))
+        XCTAssertEqual(try hash(active),current)
+    }
+
     func testDataFileSecurityAndSwitchRecovery() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("data-files-" + UUID().uuidString, isDirectory: true)

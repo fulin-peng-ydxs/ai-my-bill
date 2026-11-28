@@ -15,7 +15,7 @@ final class DictionaryTouchTests: XCTestCase {
         executionTimeAllowance = 60
         if app.state != .runningForeground {
             app.launch()
-            if !name.contains("test00PrepareReportApp") && !name.contains("test00PrepareDimensionReport") {
+            if !name.contains("test00PrepareReportApp") && !name.contains("test00PrepareDimensionReport") && !name.contains("test55StartupSnapshotRecovery") {
                 activateWebContent()
                 appears("记一笔", timeout: 20)
             }
@@ -1427,6 +1427,38 @@ final class DictionaryTouchTests: XCTestCase {
         tap("知道了")
         print("REPORT_TOUCH_INCOMPLETE_HISTORY_REASON")
     }
+
+    private func recoverInternalSnapshot(startup: Bool) {
+        if startup {
+            appears("账本暂不可用")
+            tap("恢复账本")
+        } else {
+            dataAction("最近数据管理结果")
+            tap("恢复内部快照")
+        }
+        let source = app.buttons.matching(NSPredicate(format:"label CONTAINS %@",startup ? "2026/11/02" : "2026/11/01")).firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout:10),"必须显示夹具的历史快照")
+        XCTAssertTrue(source.isEnabled)
+        source.tap()
+        XCTAssertTrue(app.staticTexts["账目 3 笔，调整 1 笔，草稿 2 份。"].waitForExistence(timeout:10))
+        let preview = XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        preview.name = startup ? "startup-recovery-preview" : "snapshot-recovery-preview"
+        preview.lifetime = .keepAlways
+        add(preview)
+        tap("确认恢复范围")
+        appears("用备份替换当前账本？")
+        tap("取消")
+        appears("确认恢复范围")
+        tap("确认恢复范围")
+        tap("确认恢复")
+        appears("记一笔")
+        dataAction("最近数据管理结果")
+        dataStatusText("备份已恢复")
+        tap("关闭")
+        print(startup ? "STARTUP_SNAPSHOT_RECOVERY_VERIFIED" : "INTERNAL_SNAPSHOT_RECOVERY_VERIFIED")
+    }
+    func test54InternalSnapshotRecovery() { recoverInternalSnapshot(startup:false) }
+    func test55StartupSnapshotRecovery() { recoverInternalSnapshot(startup:true) }
 
     private static let dataFileStem = "T12-backup-" + UUID().uuidString.prefix(8)
     private static let csvFileStem = "T12-csv-" + UUID().uuidString.prefix(8)

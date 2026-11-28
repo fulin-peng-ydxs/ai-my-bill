@@ -83,7 +83,7 @@ def check(connection, receipt, cases, folder, defaults=None):
                 with sqlite3.connect(f'file:{manifest.parent / "ledger.db"}?mode=ro',uri=True) as db:
                     assert db.execute('SELECT dataset_id FROM ledger_meta').fetchone()[0] == current
     else:
-        restored = any(case in cases for case in [57,59])
+        restored = any(case in cases for case in [57,59,64,65])
         assert (current != source['dataset']) == restored
         actual = snapshot(connection)
         if 56 in cases and not restored:
@@ -111,4 +111,36 @@ def check(connection, receipt, cases, folder, defaults=None):
         csv = list((folder/'Documents').glob('T12-csv-*.csv'))
         assert csv and csv[-1].read_bytes().startswith(b'\xef\xbb\xbf')
         assert '备份苹果' in csv[-1].read_text(encoding='utf-8-sig')
+    if any(case in cases for case in [64,65]):
+        import hashlib
+        assert current != source['recoveryBeforeDataset'], '页面没有实际换库'
+        original = source['recoverySnapshot']
+        selected = folder/'Library/OfflineLedger/Snapshots'/original['id']
+        assert hashlib.sha256((selected/'ledger.db').read_bytes()).hexdigest() == original['sha256']
+        assert hashlib.sha256((selected/'manifest.json').read_bytes()).hexdigest() == original['manifestHash']
+        if 65 in cases:
+            assert (folder/'Library/OfflineLedger/RecoveryRescue/main.db').read_bytes() == b'TEST-OWNED-RECOVERY-CORRUPTION'
     print('DATA_MANAGEMENT_SQLITE_FILES_VERIFIED cases='+','.join(map(str,cases)))
+
+
+def prepare_recovery_snapshot(connection, receipt, folder, startup=False):
+    """只准备恢复来源，不写恢复终态；真实页面必须选择、校验并确认。"""
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+    root = folder / 'Library/OfflineLedger'
+    identifier = str(uuid.uuid4())
+    directory = root/'Snapshots'/identifier
+    directory.mkdir(parents=True,mode=0o700)
+    source = directory/'ledger.db'
+    with closing(sqlite3.connect(source)) as target:
+        connection.backup(target)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    info = {'id':identifier,'database':'ledger','createdAt':'2026-11-02T00:00:00Z' if startup else '2026-11-01T00:00:00Z','bytes':source.stat().st_size,
+            'sha256':digest,'reason':'restore','pinned':False}
+    manifest = directory/'manifest.json'
+    manifest.write_text(json.dumps(info,sort_keys=True))
+    original = json.loads(receipt.read_text())
+    original['recoveryBeforeDataset'] = connection.execute('SELECT dataset_id FROM ledger_meta').fetchone()[0]
+    original['recoverySnapshot'] = {'id':identifier,'sha256':digest,'manifestHash':hashlib.sha256(manifest.read_bytes()).hexdigest()}
+    receipt.write_text(json.dumps(original,ensure_ascii=False))

@@ -8,6 +8,8 @@ import CachedPageView from './components/CachedPageView.vue'
 import AppStateBlock from './components/AppStateBlock.vue'
 import UnsavedChangesDialog from './components/UnsavedChangesDialog.vue'
 import AppToast from './components/AppToast.vue'
+import LedgerRecoveryDialog from './components/LedgerRecoveryDialog.vue'
+import { openRecovery } from './platform/recoveryState'
 import { cleanupNotice } from './platform/cleanupLifecycle'
 import { pageCacheKey, pageCacheLimit } from './app/pageCache'
 import { useBootstrapStore } from './stores/bootstrap'
@@ -26,12 +28,14 @@ void bootstrap.initialize()
   <main v-if="bootstrap.status !== 'ready'" class="app-bootstrap-state">
     <AppStateBlock v-if="bootstrap.status === 'loading'" kind="loading" title="正在打开账本" />
     <AppStateBlock v-else kind="error" title="账本暂不可用" :message="bootstrap.error?.message" :action-label="bootstrap.error?.retryable ? '重试' : undefined" @action="bootstrap.initialize()" />
+    <button v-if="bootstrap.status === 'error'" type="button" class="secondary-button" @click="openRecovery('all',true)">恢复账本</button>
   </main>
   <AppShell v-else>
     <RouterView v-slot="{ Component, route }"><KeepAlive :key="bootstrap.datasetId" :max="pageCacheLimit">
       <CachedPageView v-if="Component" :key="pageCacheKey(route)" :component="Component" :route="route" :motion="pageMotion" />
     </KeepAlive></RouterView>
   </AppShell>
+  <LedgerRecoveryDialog />
   <UnsavedChangesDialog />
   <AppToast v-model:open="cleanupNotice.open" :message="cleanupNotice.message" kind="error" />
 </template>

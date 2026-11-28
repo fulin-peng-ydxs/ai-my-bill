@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { hashPaths,capacityColdCases } from './ios-debug.mjs'
 import { assertOwnedContainer,contentHash } from './ios-cache.mjs'
 import { scaleAppId,capacityReport } from './ios-capacity.mjs'
+import { simulatorHardware, simulatorPerformance } from './ios-simulator-performance.mjs'
 import { runCommand } from './ios-ci-run.mjs'
 
 export function readScaleEvent(file,label) {
@@ -332,12 +333,15 @@ export async function runScaleSimulator({ root,run,session,selected,toolchain,co
     }
     const receipt = { ...context,appId:scaleAppId,configuration:'Release',debugger:false,
       workingTree:execFileSync('git',['status','--porcelain=v1','--untracked-files=normal'],{ cwd:root,encoding:'utf8' }).trim().length > 0,
-      commit:execFileSync('git',['rev-parse','HEAD'],{ cwd:root,encoding:'utf8' }).trim(),environment:JSON.parse(toolchain) }
+      commit:execFileSync('git',['rev-parse','HEAD'],{ cwd:root,encoding:'utf8' }).trim(),environment:JSON.parse(toolchain),
+      ...(phase === 'all' ? { hardware: simulatorHardware() } : {}) }
     const report = { ...(native ? capacityReport(receipt,native) : { schema:1,status:'observed-partial',deviceAcceptance:'not-verified',receipt }),
       phase,pages,cold,memory,fixtureReceipt:fixture,
       ...(selected.capacityColdIndices ? { memoryScope:'not-measured-single-cold-debug' } : {}),
       missingDeviceEvidence:['physical-device','full-window-combined-memory','hardware-accessibility'] }
+    if (phase === 'all') report.performance = simulatorPerformance(report)
     fs.writeFileSync(path.join(run,'capacity-report.json'),JSON.stringify(report,null,2)+'\n',{ flag:'wx',mode:0o600 })
+    if (report.performance?.status === 'failed') throw new Error('1 万条模拟器性能超过已登记回归上界，保留实际报告。')
     return { sourceHash:build.sourceHash,cacheHit:build.cacheHit,buildLayers:build.buildLayers,capacityReport:path.join(run,'capacity-report.json') }
   } catch (error) { failure = error; throw error }
   finally {

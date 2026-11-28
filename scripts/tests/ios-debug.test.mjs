@@ -1422,3 +1422,30 @@ test('容量冷启动自动化失败保留同一设备恢复需求，成功冷�
     assert.equal(needsSimulatorRecovery(root),status !== 'passed')
   }
 })
+
+test('恢复入口两例独立选测，无键盘前置，真实换库及来源完整性回读不能省略', t => {
+  for(const [name,index] of [['test54InternalSnapshotRecovery',64],['test55StartupSnapshotRecovery',65]]) {
+    const selected=selection('--case','DictionaryUITests/DictionaryTouchTests/'+name,[])
+    assert.equal(selected.fixture,'data-'+index)
+    assert.deepEqual(selected.cases,['DictionaryUITests/DictionaryTouchTests/'+name])
+    const {file,receipt,execute}=touchFixture(temporary(t))
+    const init=new DatabaseSync(file)
+    init.prepare('INSERT INTO ledger_meta VALUES(1,8,?,1,1,?,?)').run(randomUUID(),'2026-11-21T01:00:00Z','2026-11-21T01:00:00Z');init.close()
+    const prepared=execute('debug-data-'+index)
+    assert.equal(prepared.status,0,prepared.stderr)
+    assert.notEqual(execute('debug-check-data-'+index).status,0,'未通过页面换库不能冒充恢复成功')
+    const source=JSON.parse(fs.readFileSync(receipt)),folder=path.dirname(path.dirname(path.dirname(file)))
+    const snapshot=path.join(folder,'Library/OfflineLedger/Snapshots',source.recoverySnapshot.id)
+    const changed=new DatabaseSync(file),dataset=randomUUID()
+    changed.prepare('UPDATE ledger_meta SET dataset_id=?').run(dataset)
+    changed.prepare('UPDATE ledger_draft SET dataset_id=?').run(dataset);changed.close()
+    if(index===65) {
+      assert.notEqual(execute('debug-check-data-'+index).status,0,'缺少真实原始保全文件必须拒绝')
+      fs.mkdirSync(path.join(folder,'Library/OfflineLedger/RecoveryRescue'),{recursive:true})
+      fs.writeFileSync(path.join(folder,'Library/OfflineLedger/RecoveryRescue/main.db'),'TEST-OWNED-RECOVERY-CORRUPTION')
+    }
+    assert.equal(execute('debug-check-data-'+index).status,0)
+    fs.appendFileSync(path.join(snapshot,'manifest.json'),' ')
+    assert.notEqual(execute('debug-check-data-'+index).status,0,'来源 manifest 漂移必须拒绝')
+  }
+})

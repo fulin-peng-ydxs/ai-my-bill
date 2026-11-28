@@ -1,5 +1,7 @@
 import { selection,sourceHash } from './ios-debug.mjs'
 import { capacityReport,scaleAppId } from './ios-capacity.mjs'
+import { requireSimulatorPerformance } from './ios-simulator-performance.mjs'
+import { isDeepStrictEqual } from 'node:util'
 
 const fail = message => { throw new Error('专项报告无效：'+message) }
 /** 本机及跨 runner 对账消费相同原始日志，不把部分规模输出记为完整观测。 */
@@ -20,6 +22,10 @@ export function validateScenario(root,scenario,result,raw,readCold) {
       receipt.configuration !== 'Release' || receipt.debugger !== false ||
       receipt.sourceHash !== sourceHash(root,result.environment) || result.sourceHash !== receipt.sourceHash ||
       receipt.deviceId !== result.simulatorId) fail('环境、源码或规模不符')
+  let environment
+  try { environment = typeof result.environment === 'string' ? JSON.parse(result.environment) : result.environment }
+  catch { fail('执行环境格式无效') }
+  if (!isDeepStrictEqual(receipt.environment, environment)) fail('报告环境与实际执行环境不符')
   const event = (file,label) => {
     const log = raw(file), matches = [...log.matchAll(new RegExp('^'+label+' (\\{[^\\r\\n]*\\})$','gm'))]
     if (!/\*\* TEST (?:EXECUTE )?SUCCEEDED \*\*/.test(log) || matches.length !== 1 || /Test Case .* failed/.test(log)) fail('原始执行未通过')
@@ -78,4 +84,5 @@ export function validateScenario(root,scenario,result,raw,readCold) {
       x.end <= x.start || i && x.start < all[i-1].end)) fail('冷启动时间窗不符')
   for (const id of selected.cases) if (!result.coverage?.includes('case/'+id) ||
       !result.timings.some(p=>p.coverage?.includes('case/'+id))) fail('缺少必需阶段')
+  requireSimulatorPerformance(report)
 }
