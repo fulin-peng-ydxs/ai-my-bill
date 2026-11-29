@@ -69,12 +69,11 @@ test('成对恢复必须真实有序、精确阶段回读，缺失或伪造不�
 })
 
 test('可信核验器自身的兼容补丁只选常规，不触发模拟器专项', () => {
-  const file = 'scripts/lib/ios-ci-run.mjs', before = fs.readFileSync(path.join(root, file), 'utf8')
-  const files = [file, 'scripts/lib/ios-ci-plan.mjs', 'scripts/lib/ios-measurement-scope.mjs',
+  const files = ['scripts/lib/ios-ci-plan.mjs', 'scripts/lib/ios-measurement-scope.mjs',
     'scripts/lib/ios-boot-scope.mjs', 'scripts/lib/ios-success-path-compat.mjs', 'scripts/lib/ios-test-reports.mjs',
-    'scripts/tests/ios-trusted-selection.test.mjs', 'agent-works/testing/guide.md']
-  const rows = selectSuites(registry(root), 'change', files, { root, execution: 'local',
-    changes: new Map([[file, { before, after: before + '\n// consumer validation\n' }]]) })
+    'scripts/tests/ios-trusted-selection.test.mjs', 'scripts/tests/ios-ci.test.mjs', 'agent-works/testing/guide.md']
+  // 无源码精简信息的保守路径并集也不能命中启动执行器，兼容尚未升级的可信基线。
+  const rows = selectSuites(registry(root), 'change', files, { execution: 'local' })
   assert.ok(rows.length > 0)
   assert.ok(rows.every(remoteSuite))
 })

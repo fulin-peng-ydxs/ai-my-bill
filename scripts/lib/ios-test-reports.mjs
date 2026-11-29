@@ -113,6 +113,7 @@ export function assertModePhases(mode, phases, raw) {
         throw new Error('原生构建缺少实际成功记录：' + coverage)
     }
   }
+  if (mode === 'ios-smoke') assertPairedRecovery(phases, raw)
 }
 
 /** Consolidation may reuse ios-smoke only when each interrupted transaction has a later
