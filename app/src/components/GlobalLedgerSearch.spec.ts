@@ -68,6 +68,27 @@ const ledgerItem = (id: string): LedgerItem => ({ id, entryType: 'INCOME', title
   adjustmentType: null, originalExpenseId: null, effectiveAdjustmentAmount: null, netExpenseAmount: null,
   fullyAdjusted: false, linkedAdjustmentCount: 0 })
 const busy = () => new LocalError('DATABASE_BUSY', '受控读取失败', { retryable: true })
+
+it('真实缓存明细在隐藏期间新增收入后返回刷新，保留原支出和筛选', async () => {
+  const expense: LedgerItem = { ...ledgerItem('已存支出'), entryType: 'EXPENSE', amount: '15.00' }
+  list.mockResolvedValue({ items: [expense], hasMore: false })
+  const { host, router } = await mountLedger()
+  expect(host.textContent).toContain('已存支出')
+  await router.push('/me')
+  await settle()
+  const calls = list.mock.calls.length
+  list.mockResolvedValue({ items: [ledgerItem('新存收入'), expense], hasMore: false })
+  window.dispatchEvent(new Event(LEDGER_CHANGED_EVENT))
+  await settle()
+  expect(list).toHaveBeenCalledTimes(calls)
+  await router.push('/ledger?type=ALL&range=THIS_MONTH')
+  await settle()
+  expect(list).toHaveBeenCalledTimes(calls + 1)
+  expect(host.textContent).toContain('新存收入')
+  expect(host.textContent).toContain('已存支出')
+  expect(router.currentRoute.value.query).toEqual({ type: 'ALL', range: 'THIS_MONTH' })
+})
+
 function button(host: HTMLElement, label: string) {
   const found = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label)
   expect(found).toBeTruthy()

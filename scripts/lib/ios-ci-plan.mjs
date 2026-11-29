@@ -224,7 +224,7 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
       )
       if (hits.length)
         for (const name of rule.suites) {
-          const relevant = remoteSuite(r.suites[name]) ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes))
+          const relevant = remoteSuite(r.suites[name]) ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root))
           if (!relevant.length) continue
           chosen.add(name)
           reasons[name] = [...new Set([...(reasons[name] ?? []), ...relevant])]
@@ -237,7 +237,7 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
         rule.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(rule.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
       if (!known && fallback.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(fallback.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
         for (const name of fallback.suites) {
-          if (!remoteSuite(r.suites[name]) && (retired.has(file) || !relevantChange(r.suites[name], file, changes))) continue
+          if (!remoteSuite(r.suites[name]) && (retired.has(file) || !relevantChange(r.suites[name], file, changes, root))) continue
           chosen.add(name);reasons[name]=[...(reasons[name] ?? []),'unknown:'+file]
         }
     }
@@ -247,9 +247,18 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
   if (profile==='pull-request' || execution==='remote')
     for (const name of chosen) if(!remoteSuite(r.suites[name]))chosen.delete(name)
   for (const name of chosen) for (const covered of r.supersedes[name] ?? []) chosen.delete(covered)
-  return Object.keys(r.suites)
+  return consolidateRecovery(Object.keys(r.suites)
     .filter((name) => chosen.has(name))
-    .map((name) => ({ name, ...r.suites[name], reasons: reasons[name] }))
+    .map((name) => ({ name, ...r.suites[name], reasons: reasons[name] })))
+}
+
+/** Fixed semantic coverage, not a registry waiver: ios-smoke requires all three paired recovery stages.
+ * Applied after the base/head union as well, so neither policy can erase an uncovered requirement.
+ */
+export function consolidateRecovery(suites) {
+  const native = suites.find(s => s.name === 'native-sqlite' && s.kind === 'full' && s.mode === 'ios-smoke' && s.runner === 'macos')
+  if (!native) return suites
+  return suites.filter(s => !(s.name === 'recovery' && s.kind === 'scenario' && s.scenario === 'interruption-all' && s.runner === native.runner))
 }
 
 /** Keep both policy requirements during a PR; an unmerged registry cannot waive its base's local checks. */
@@ -266,7 +275,7 @@ export function requiredLocalFromPolicies(baseRegistry, headRegistry, files, cha
       selected.set(suite.name, suite)
     }
   }
-  return [...selected.values()]
+  return consolidateRecovery([...selected.values()])
 }
 
 /** Read blobs as data only; the trusted base verifier never imports or executes PR code. */
@@ -275,7 +284,8 @@ export function changeContents(root, files, base, head) {
     try { return git(root, 'show', revision + ':' + file).toString() }
     catch { return null }
   }
-  return new Map(files.filter(file => /\.(?:ts|css|json)$/.test(file) || file === 'app/ios/App/UITests/DictionaryTouchTests.swift')
+  return new Map(files.filter(file => /\.(?:ts|css|json)$/.test(file) ||
+    ['scripts/ios-app.mjs', 'scripts/lib/ios-ci-run.mjs', 'app/ios/App/UITests/DictionaryTouchTests.swift'].includes(file))
     .map(file => {
       const absolute = path.join(root, file)
       const after = head ? read(head, file) : fs.existsSync(absolute) && fs.lstatSync(absolute).isFile() &&

@@ -452,9 +452,10 @@
         "app/src/views/LedgerView*",
         "app/src/components/Filter*",
         "app/src/components/*Search*",
-        "app/src/components/Ledger*.vue",
         "app/src/components/GlobalLedgerSearch.vue",
-        "app/src/api/ledgerEntries.ts"
+        "app/src/api/ledgerEntries.ts",
+        "app/src/components/LedgerContextActions.vue",
+        "app/src/components/LedgerListItem.vue"
       ],
       "suites": [
         "ui-query",

@@ -6,6 +6,8 @@ import { generated } from './ios-cache.mjs'
 import { selection } from './ios-debug.mjs'
 import { compatibilityProducerPinsDigest } from './ios-execution-compat-policy.mjs'
 import { scopedSource, interactionCase, legacyProducerSource, isolatedInteraction } from './ios-scenario-dependencies.mjs'
+import { capacityModules, capacityModuleInput, capacityExecutionIsolated } from './ios-capacity-scope.mjs'
+import { bootProgramInput } from './ios-boot-scope.mjs'
 
 const scopedPolicySha = 'd9836315f57faecc7aa4bcfb677aa71a1b3ed11751390c73d60a185df18d54c2'
 const scopedPolicyPath = 'scripts/lib/ios-scenario-dependencies.mjs'
@@ -168,9 +170,10 @@ function trustedScopePolicy(root) {
   return fs.existsSync(file) && createHash('sha256').update(bytes(file)).digest('hex') === scopedPolicySha
 }
 
-function filesInput(root, inputs, omit = () => false, interaction = false) {
+function filesInput(root, inputs, omit = () => false, interaction = false, capacity = false, boot = false) {
   const trusted = trustedScopePolicy(root), isolated = trusted && isolatedInteraction(root)
   const projection = legacyProjection(root, inputs), rows = []
+  const isolatedCapacity = !projection && !capacity && capacityExecutionIsolated(root)
   const visit = relative => {
     if (generated(relative) || relative.split('/').includes('__pycache__') || omit(relative)) return
     if (isolated && !interaction && relative === 'scripts/fixtures/ios_interaction.py') return
@@ -186,11 +189,16 @@ function filesInput(root, inputs, omit = () => false, interaction = false) {
     else if (stat.isFile()) {
       const raw = projection?.[relative] ? Buffer.from(projection[relative].content) : relative === ciProducerPath ? ciProducerBytes(root)
         : relative === verificationPath ? Buffer.from(verificationProducerInput(fs.readFileSync(file, 'utf8'))) : fs.readFileSync(file)
-      rows.push([relative, stat.mode & 0o111, (trusted ? scopedSource(relative, raw, interaction) : raw).toString('base64')])
+      let scoped = trusted ? scopedSource(relative, raw, interaction) : raw
+      if (isolatedCapacity && capacityModules.includes(relative))
+        scoped = capacityModuleInput(root, relative, new Set(common.filter(file => !capacityModules.includes(file))))
+      if (!projection && boot && relative === 'scripts/ios-app.mjs') scoped = Buffer.from(bootProgramInput(raw.toString('utf8')) ?? raw)
+      rows.push([relative, stat.mode & 0o111, scoped.toString('base64')])
     }
     else throw new Error('测量输入不是普通文件：' + relative)
   }
-  const selected = projection ? inputs : [...inputs.filter(file => !consumerAliases.includes(file)), ...producerPaths, compatibilityPath, scopedPolicyPath]
+  const selected = projection ? inputs : [...inputs.filter(file => !consumerAliases.includes(file)), ...producerPaths, compatibilityPath, scopedPolicyPath,
+    'scripts/lib/ios-capacity-scope.mjs', 'scripts/lib/ios-boot-scope.mjs']
   ;[...new Set(selected)].sort().forEach(visit)
   return projection ? hash(rows) : hash([2, rows])
 }
@@ -223,13 +231,17 @@ export function caseMeasurements(root, ids) {
 export function suiteMeasurement(root, suite) {
   if (suite.kind === 'ui') return hash([1, suite.case ?? suite.scenario,
     caseMeasurements(root, selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases)])
-  const inputs = suite.kind === 'environment'
-    ? [...common, 'scripts/lib/ios-boot-proof.mjs']
+  const boot = suite.kind === 'environment'
+  const program = path.join(root, 'scripts/ios-app.mjs')
+  const isolatedBoot = boot && fs.existsSync(program) && bootProgramInput(fs.readFileSync(program, 'utf8')) !== undefined
+  const inputs = boot
+    ? [...common.filter(file => !(isolatedBoot && file === 'scripts/lib/ios-app-full.sh')), 'scripts/lib/ios-boot-proof.mjs']
     : [...common, 'app/src', 'app/public', 'app/index.html', 'app/ios/App', 'app/native-tests',
       'app/test-support', 'app/vitest.config.ts', 'scripts/fixtures', 'scripts/lib/ios-ci-run.mjs',
       'scripts/verify-ios-resources.mjs', 'scripts/normalize-capacitor-spm.mjs', 'scripts/ios-storage-policy.mjs']
   // 性能判据只影响规模证据；以后修改阈值不应使无关页面或 SQLite 证据失效。
-  if (suite.kind === 'scenario' && /^scale-\d+$/.test(suite.scenario))
+  const capacity = suite.kind === 'scenario' && /^scale-\d+$/.test(suite.scenario)
+  if (capacity)
     inputs.push('config/ios-simulator-performance.json', 'scripts/lib/ios-simulator-performance.mjs')
-  return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'))
+  return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'), false, capacity, boot)
 }

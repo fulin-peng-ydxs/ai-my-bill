@@ -36,6 +36,7 @@ import { checkDefinition } from '../lib/ios-checks.mjs'
 import { partialMeasurement, partialSeal } from '../lib/ios-local-measurement.mjs'
 import { uiReadbackMarkers } from '../lib/ios-ui-readback.mjs'
 import { commandScope } from '../lib/ios-process-scope.mjs'
+import { standaloneCompilerProofs } from '../lib/ios-local-gate.mjs'
 const environment = JSON.stringify({
   sdk: '27.0',
   xcode: 'Xcode 27.0\n',
@@ -652,6 +653,83 @@ test('各阶段超时与没有进入测试的启动超时明确分类，阶段�
   w.poll()
   fs.appendFileSync(log, 'iled (1 seconds).\n')
   assert.throws(() => w.poll(), /立即停止/)
+})
+
+test('runner 明确拒绝且尚未进入用例时只登记启动故障，不扩散为共享键盘或业务失败', t => {
+  const p = project(t), run = fs.mkdtempSync(path.join(p.base, 'ios-full-'))
+  const log = path.join(run, 'test.log')
+  const keyboard = ui('test00DebugKeyboardReady'), coverage = [caseKey(keyboard), caseKey(target)]
+  startPhase(run, { stage: 'test', coverage, log })
+  const denied = 'Simulator device failed to launch com.mybill.offline.DictionaryUITests.xctrunner.\nApplication failed preflight checks\n'
+  fs.writeFileSync(log, denied)
+  assert.deepEqual(failureDetails({ run, root:p.root }), {
+    stage:'startup', required:['native-startup/DictionaryTouch/Release']
+  })
+  for (const suffix of [
+    `Test Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' started.\n`,
+    `Test Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' passed (1 seconds).\n`
+  ]) {
+    fs.writeFileSync(log, denied + suffix)
+    assert.deepEqual(failureDetails({run,root:p.root}).required, coverage, '已执行用例不能重分类为启动故障')
+  }
+  fs.writeFileSync(log, denied + `Test Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' failed (1 seconds).\n`)
+  assert.deepEqual(failureDetails({run,root:p.root},[target]).required,[caseKey(target)])
+  for (const text of ['', 'unknown exit', denied.replace('.xctrunner','.other')]) {
+    fs.writeFileSync(log,text)
+    assert.deepEqual(failureDetails({run,root:p.root}).required,coverage,'无明确启动拒绝证据时保持保守失败')
+  }
+  fs.unlinkSync(log)
+  assert.deepEqual(failureDetails({run,root:p.root}).required,coverage)
+})
+
+test('启动超时与用例交接超时分开归属，原阶段和单例预算不变', t => {
+  const p=project(t), run=fs.mkdtempSync(path.join(p.base,'ios-full-')), log=path.join(run,'test.log')
+  const coverage=[caseKey(ui('test00DebugKeyboardReady')),caseKey(target)]
+  let time=Date.now()
+  t.mock.method(Date,'now',()=>time)
+  fs.writeFileSync(log,'')
+  startPhase(run,{stage:'test',coverage,log})
+  const observer=observeFull({run,evidenceRoot:p.base},{now:()=>time})
+  observer.poll();time+=budgets.startup+1
+  assert.throws(()=>observer.poll(),/测试启动阶段超时/)
+  assert.deepEqual(failureDetails({run,root:p.root}).required,['native-startup/DictionaryTouch/Release'])
+  startPhase(run,{stage:'test',coverage,log})
+  fs.writeFileSync(log,`Test Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' started.\nTest Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' passed (1 seconds).\n`)
+  const handoff=observeFull({run,evidenceRoot:p.base},{now:()=>time})
+  handoff.poll();time+=budgets.startup+1
+  assert.throws(()=>handoff.poll(),/用例交接超时/)
+  assert.deepEqual(failureDetails({run,root:p.root}).required,coverage)
+  startPhase(run,{stage:'test',coverage,log})
+  fs.writeFileSync(log,'')
+  const diskFailure=observeFull({run,evidenceRoot:p.base},{now:()=>time})
+  diskFailure.poll();time+=budgets.startup+1
+  const write=fs.writeFileSync
+  t.mock.method(fs,'writeFileSync',function(file,...args) {
+    if(String(file).includes('observation.json'))throw new Error('controlled observation write failure')
+    return write.call(this,file,...args)
+  })
+  assert.throws(()=>diskFailure.poll(),error=>error instanceof AggregateError &&
+    error.errors[0].message.includes('测试启动阶段超时') && error.errors[1].message.includes('controlled observation'))
+})
+
+test('真实 debug check 构建入口关联成功外层终态，可消费且不启动 Apple 工具', t => {
+  const p=project(t)
+  p.write('bin/xcrun','#!/bin/sh\necho unexpected-apple-tool >&2\nexit 99\n')
+  p.write('bin/xcodebuild','#!/bin/sh\necho unexpected-apple-tool >&2\nexit 99\n')
+  const executed=p.run(['debug','check','--check','app-build'])
+  assert.equal(executed.status,0,executed.stderr)
+  const run=executed.stdout.match(/^EVIDENCE=(.+)$/m)?.[1]
+  assert.ok(run,executed.stdout)
+  const result=JSON.parse(fs.readFileSync(path.join(run,'result.json')))
+  assert.ok(result.invocation)
+  assert.ok(result.ownerPid>1)
+  const proofs=standaloneCompilerProofs(p.root,inputHash(p.root))
+  assert.equal(proofs.length,1)
+  assert.equal(proofs[0].run,path.relative(p.root,run))
+  assert.ok(proofs[0].stages['check/app-build']>=result.startedAt)
+  const terminal=path.join(p.root,result.invocation), old=fs.readFileSync(terminal,'utf8')
+  fs.writeFileSync(terminal,JSON.stringify({...JSON.parse(old),status:'failed'}))
+  assert.deepEqual(standaloneCompilerProofs(p.root,inputHash(p.root)),[])
 })
 
 test('Vitest、资源及编译失败保留所属层次，不降级成原生入口绿色；检查命令拒绝任意路径', (t) => {

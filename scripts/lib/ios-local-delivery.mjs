@@ -80,6 +80,16 @@ export function automaticLocalGate(root, base, options = {}) {
       if (entries.length) barriers[suite.name] = entries[0].completedAt ?? entries[0].startedAt
     }
     else directories.add(entries[0].directory)
+    // Recovery remains mandatory inside ios-smoke. Its formal failure ledger cannot disappear
+    // merely because the duplicated standalone execution has been consolidated.
+    if (suite.name === 'native-sqlite' && suite.kind === 'full' && suite.mode === 'ios-smoke') {
+      const recovery = rows.filter(r => r.suite === 'recovery' && r.status !== 'passed')
+      const times = recovery.map(r => r.completedAt ?? r.startedAt)
+      if (times.some((time, index) => !Number.isSafeInteger(time) || time <= 0 || time > Date.now() ||
+        !Number.isSafeInteger(recovery[index].startedAt) || recovery[index].startedAt <= 0 || recovery[index].startedAt > time))
+        throw new Error('恢复失败登记时间无效，不能忽略历史屏障。')
+      if (times.length) barriers[suite.name] = Math.max(barriers[suite.name] ?? 0, ...times)
+    }
   }
   writeJson(path.join(directory, 'inputs.json'), [...directories])
   const result = localGate(root, directory, path.join(directory, 'inputs.json'), { reuse: true, ...options, barriers })

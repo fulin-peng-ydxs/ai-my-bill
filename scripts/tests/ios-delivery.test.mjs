@@ -11,11 +11,51 @@ import { coverageReport } from '../lib/ios-coverage.mjs'
 import { installationGate } from '../lib/ios-install-gate.mjs'
 import { registry,selectSuites } from '../lib/ios-ci-plan.mjs'
 import { runCommand } from '../lib/ios-ci-run.mjs'
+import { measuredStageProofs, compilerStageRepairs } from '../lib/ios-local-gate.mjs'
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
 
 const repository = path.resolve(fileURLToPath(new URL('../..',import.meta.url)))
+
+test('已校验正式结果只共享当前全输入的类型/资源阶段，不共享安装、数据或旧成功', () => {
+  const input='a'.repeat(64), target='check/app-build'
+  const failure={failureTimes:{[target]:100,'native-install/DictionaryTouch/Release/app':100,
+    'native-readback/DictionaryTouch/Release':100,'case/test':100},repairs:[],errors:[]}
+  const proof={status:'passed',input,stages:{[target]:200,'native-install/DictionaryTouch/Release/app':200,
+    'native-readback/DictionaryTouch/Release':200,'case/test':200},run:'owned',completedAt:300,reportHash:'b'.repeat(64)}
+  const repaired=compilerStageRepairs(failure,[proof],input)
+  assert.equal(repaired.failureTimes[target],undefined)
+  for(const key of Object.keys(failure.failureTimes).filter(k=>k!==target))assert.equal(repaired.failureTimes[key],100)
+  assert.equal(repaired.repairs[0].reportHash,proof.reportHash)
+  assert.equal(failure.failureTimes[target],100,'不修改原失败记录')
+  for(const p of [{...proof,status:'failed'},{...proof,input:'c'.repeat(64)},
+    {...proof,stages:{[target]:100}},{...proof,stages:{[target]:301}}])
+    assert.equal(compilerStageRepairs(failure,[p],input).failureTimes[target],100)
+  assert.equal(compilerStageRepairs({...failure,failureTimes:{[target]:250}},[proof],input).failureTimes[target],250)
+})
+
+test('完整原生阶段不要求局部扁平覆盖字段，安装只证明 hosted App；局部仍取覆盖交集', () => {
+  const suite = { kind: 'full', mode: 'ios-smoke' }
+  const original = { mode: 'ios-smoke', status: 'passed', timings: [
+    { stage: 'install', status: 'passed', startedAt: 100, coverage: ['native-install/App/Debug'] },
+    { stage: 'initialize', status: 'passed', startedAt: 120, coverage: ['native-initialize/App/Debug'] },
+    { stage: 'test', status: 'failed', startedAt: 130, coverage: ['native-startup/App/Debug'] },
+  ] }
+  assert.deepEqual(measuredStageProofs(suite, original), {
+    'native-install/App/Debug': 100, 'native-install/App/Debug/app': 100, 'native-initialize/App/Debug': 120,
+  })
+  for (const value of [measuredStageProofs(suite, original),
+    measuredStageProofs({kind:'ui'}, {...original, coverage:['native-initialize/App/Debug']})]) {
+    assert.equal(value['native-install/App/Debug/runner'], undefined)
+    assert.equal(value['native-install/DictionaryTouch/Release/app'], undefined)
+    assert.equal(value['native-startup/App/Debug'], undefined)
+  }
+  assert.deepEqual(measuredStageProofs({kind:'ui'}, {...original, coverage:['native-initialize/App/Debug']}),
+    {'native-initialize/App/Debug':120})
+  assert.deepEqual(measuredStageProofs(suite, {...original,status:'failed'}), {})
+  assert.deepEqual(measuredStageProofs(suite, {...original,mode:'ios-touch'}), {})
+})
 const temporary = t => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ios-delivery-')))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
@@ -101,7 +141,11 @@ test('T15 schema/seed/查询/恢复/锁与未知数据路径选择规模专项�
     for (const name of ['scale-10000','scale-100000']) assert.ok(selected.includes(name),file+'/'+name)
     assert.ok(!selected.includes('install-gate'))
   }
-  assert.ok(selectSuites(r,'change',['app/src/data/seed/new.ts']).some(x=>x.name==='recovery'))
+  const migration=selectSuites(r,'change',['app/src/data/seed/new.ts'])
+  assert.ok(migration.some(x=>x.name==='native-sqlite' && x.kind==='full' && x.mode==='ios-smoke'),
+    'seed 修改仍须完整原生集成，包含三阶段成对恢复')
+  assert.ok(!migration.some(x=>x.name==='recovery'),'已由完整原生严格覆盖，不重复运行独立恢复')
+  assert.ok(selectSuites(r,'recovery').some(x=>x.name==='recovery'),'显式独立恢复入口仍可执行')
   for(const file of ['app/src/data/new.spec.ts','app/src/composables/useReportData.spec.ts','app/src/components/ExpenseEntryForm.spec.ts','app/src/api/types.d.ts'])
     assert.deepEqual(selectSuites(r,'change',[file]).map(x=>x.name),['secrets','app-common','workflow-quality'])
   assert.ok(!selectSuites(r,'change',['app/src/views/me/dictionaries/DictionaryDetailView.vue']).some(x=>x.name.startsWith('scale-')))

@@ -312,6 +312,7 @@ export async function executeGroup(root, directory, group, { command = runComman
 }
 
 // CI_CONSUMER_BOUNDARY: result validation below does not change executed native commands.
+import { assertPairedRecovery } from './ios-test-reports.mjs'
 import { assertUiReadback } from './ios-ui-readback.mjs'
 import { validateLocalPartial } from './ios-local-partials.mjs'
 
@@ -478,6 +479,7 @@ function validateReports(root, directory, suite, receipt,plan) {
     if (JSON.stringify(checked) !== JSON.stringify(JSON.parse(phaseRaw(coverage.report))))
       throw new Error('覆盖率原报告与回执不符。')
     if (suite.mode === 'ios-smoke') {
+      assertPairedRecovery(result.timings, phaseRaw)
       const native = result.timings.find((p) => p.stage === 'test' && p.log?.endsWith('/test.log'))
       const log = phaseRaw(native?.log)
       if (

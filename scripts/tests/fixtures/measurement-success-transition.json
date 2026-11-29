@@ -1,0 +1,80 @@
+[
+  {
+    "path": "scripts/ios-app.mjs",
+    "blob": "2137e1f559c75feb0931e79bdc234a7c14dcf114",
+    "edits": [
+      {
+        "before": "",
+        "after": "  if (invocation) invocation.check = { run: path.relative(root, run), name, inputHash: inputs }\n",
+        "line": 269
+      },
+      {
+        "before": "",
+        "after": "    invocation: invocation && path.relative(root, path.join(invocation.run, 'result.json')),\n    ownerPid: invocation?.ownerPid,\n",
+        "line": 276
+      },
+      {
+        "before": "    if (selected.capacity) {\n",
+        "after": "    if (selected.scheme === 'Capacity' && selected.capacity) {\n",
+        "line": 471
+      }
+    ]
+  },
+  {
+    "path": "scripts/lib/ios-verification.mjs",
+    "blob": "905580459b27be5fad029ff2640305a24e2ecfbe",
+    "edits": [
+      {
+        "before": "",
+        "after": "  let observed\n",
+        "line": 161
+      },
+      {
+        "before": "    const observed = readJson(observedFile)\n",
+        "after": "    observed = readJson(observedFile)\n",
+        "line": 162
+      },
+      {
+        "before": "",
+        "after": "  // Only a positively identified pre-test failure belongs to the runner. Unknown exits,\n  // interrupted cases and missing/corrupt logs retain the conservative original targets.\n  if (phase?.stage === 'test' && !phase.expectedFailure && !phase.scenario) {\n    const startup = phase.coverage?.filter(key => /^native-startup\\/(?:App\\/Debug|DictionaryTouch\\/Release)$/.test(key)) ?? []\n    const target = startup.length === 1 ? startup[0] : phase.coverage?.length &&\n      phase.coverage.every(key => key.startsWith('case/DictionaryUITests/DictionaryTouchTests/'))\n      ? 'native-startup/DictionaryTouch/Release' : undefined\n    const boundary = attempt.evidenceRoot ?? (attempt.root && evidenceRoot(attempt.root))\n    if (target && boundary && path.isAbsolute(phase.log ?? '') && phase.log.startsWith(boundary + path.sep) &&\n        fs.existsSync(phase.log) && fs.realpathSync(phase.log) === phase.log &&\n        fs.lstatSync(phase.log).isFile() && fs.statSync(phase.log).size <= 16 * 1024 * 1024) {\n      const log = fs.readFileSync(phase.log, 'utf8')\n      const entered = /Test Case '-\\[[^\\r\\n]+\\]' (?:started|passed|failed|exceeded execution time allowance)/.test(log)\n      const timedOut = observed?.phaseStartedAt === phase.startedAt && observed?.phaseLog === phase.log &&\n        observed.startupFailed === true && observed.anyStarted === false\n      const denied = /Simulator device failed to launch [^\\r\\n]*\\.xctrunner/.test(log) &&\n        /Application failed preflight checks|Failed to install or launch the test runner/.test(log)\n      if (!entered && (timedOut || denied)) return { stage: 'startup', required: [target] }\n    }\n  }\n",
+        "line": 185
+      },
+      {
+        "before": "  const remember = () =>\n",
+        "after": "  const remember = (startupFailed = false) =>\n",
+        "line": 631
+      },
+      {
+        "before": "",
+        "after": "      anyStarted,\n      startupFailed,\n",
+        "line": 635
+      },
+      {
+        "before": "      else if (!active && now() - lastActivity > limits.startup)\n        throw new Error(\n",
+        "after": "      else if (!active && now() - lastActivity > limits.startup) {\n        const failure = new Error(\n",
+        "line": 728
+      },
+      {
+        "before": "",
+        "after": "        try { remember(!anyStarted) }\n        catch (error) { throw new AggregateError([failure, error], '测试超时且启动观察落盘失败。') }\n        throw failure\n      }\n",
+        "line": 732
+      }
+    ]
+  },
+  {
+    "path": "scripts/lib/ios-debug.mjs",
+    "blob": "7e73dbf7c307ab9524d3d945eba1fe6d74127398",
+    "edits": [
+      {
+        "before": "  const previous = fs.readdirSync(directory)\n",
+        "after": "  const runs = fs.readdirSync(directory)\n",
+        "line": 135
+      },
+      {
+        "before": "    .findLast(name => {\n",
+        "after": "  // A verified reboot already cleared older automation. If preparation stopped before\n  // launching either App or XCTest, keep that recovered device instead of cold-booting again.\n  const latest = runs.at(-1)\n  if (latest) {\n    const run = path.join(directory, latest), resultFile = path.join(run, 'result.json')\n    try {\n      const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'))\n      const context = JSON.parse(fs.readFileSync(path.join(directory, 'test-context.json'), 'utf8'))\n      const boot = result.timings?.find(t => t.stage === 'boot')\n      const regular = file => fs.realpathSync(file) === file && fs.lstatSync(file).isFile()\n      const beforeLaunch = ['test.log', 'capacity-cold.log', 'initialize-launch.log', 'ui-launch.log', 'baseline-restore.log']\n        .every(file => !fs.existsSync(path.join(run, file)))\n      if (result.status === 'failed' && result.cancelled === false && result.recoveredDevice === true &&\n          result.runId === context.runId && result.simulatorId === context.simulatorId &&\n          result.configuration === 'Release' && result.executedCases?.length &&\n          result.executedCases.every(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/')) &&\n          result.failure?.stage === 'initialize' && beforeLaunch && fs.existsSync(path.join(run, 'stop-reset.log')) &&\n          fs.existsSync(path.join(run, 'recover-device.log')) && boot?.status === 'passed' &&\n          boot.coverage?.includes('native-boot') && Number.isSafeInteger(boot.startedAt) &&\n          Number.isSafeInteger(boot.finishedAt) && Number.isSafeInteger(result.completedAt) &&\n          boot.startedAt > 0 && boot.finishedAt > boot.startedAt && result.completedAt >= boot.finishedAt &&\n          result.completedAt <= Date.now() && boot.log === path.join(run, 'boot.log') &&\n          [resultFile, boot.log, path.join(run, 'recover-device.log'), path.join(run, 'stop-reset.log')].every(regular)) {\n        const text = fs.readFileSync(boot.log, 'utf8').trim()\n        if (/isTerminal=YES/.test(text) && /\\bFinished\\s*$/.test(text)) return false\n      }\n    } catch { /* Missing or inconsistent recovery evidence cannot suppress older failures. */ }\n  }\n  const previous = runs.findLast(name => {\n",
+        "line": 138
+      }
+    ]
+  }
+]

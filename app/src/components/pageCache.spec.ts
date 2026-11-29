@@ -5,13 +5,22 @@ import { describe, expect, it, vi } from 'vitest'
 import CachedPageView from './CachedPageView.vue'
 import { usePageActivity } from '../composables/usePageActivity'
 import { useDelayedLoading } from '../composables/useDelayedLoading'
+import { useRefreshOnReturn } from '../composables/useRefreshOnReturn'
 
 describe('真实缓存页路由生命周期', () => {
   it('隐藏页停用加载计时器并保留自己的路由、输入；返回重启等待而非重建', async () => {
-    const states = new Map<string, { active: ReturnType<typeof usePageActivity>; route: ReturnType<typeof useRoute>; draft: ReturnType<typeof ref<string>>; visible: ReturnType<typeof useDelayedLoading> }>()
+    const states = new Map<string, {
+      active: ReturnType<typeof usePageActivity>
+      route: ReturnType<typeof useRoute>
+      draft: ReturnType<typeof ref<string>>
+      visible: ReturnType<typeof useDelayedLoading>
+      refresh: ReturnType<typeof vi.fn>
+    }>()
     const page = (name: string) => defineComponent({ setup() {
       const draft = ref('')
-      const state = { active: usePageActivity(), route: useRoute(), draft, visible: useDelayedLoading(true) }
+      const refresh = vi.fn()
+      useRefreshOnReturn(refresh)
+      const state = { active: usePageActivity(), route: useRoute(), draft, visible: useDelayedLoading(true), refresh }
       states.set(name, state)
       return () => h('div', { 'data-page-scroll': '' }, draft.value)
     } })
@@ -33,6 +42,7 @@ describe('真实缓存页路由生命周期', () => {
       app.mount(host)
       await nextTick()
       const first = states.get('one')!
+      expect(first.refresh).not.toHaveBeenCalled()
       first.draft.value = '保留输入'
       await vi.advanceTimersByTimeAsync(500)
       expect(first.visible.value).toBe(true)
@@ -48,6 +58,7 @@ describe('真实缓存页路由生命周期', () => {
       expect(states.get('one')).toBe(first)
       expect(first.draft.value).toBe('保留输入')
       expect(first.active.value).toBe(true)
+      expect(first.refresh).toHaveBeenCalledOnce()
       expect(first.visible.value).toBe(false)
       await vi.advanceTimersByTimeAsync(500)
       expect(first.visible.value).toBe(true)

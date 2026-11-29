@@ -2,11 +2,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { measurementHost } from './ios-evidence-inputs.mjs'
-import { suiteMeasurement } from './ios-execution-inputs.mjs'
+import { suiteMeasurement, swiftCaseInput } from './ios-execution-inputs.mjs'
 import { assertMeasurement, partialSeal } from './ios-local-measurement.mjs'
 export { partialSeal, finishPartialMeasurement } from './ios-local-measurement.mjs'
 export { partialMeasurement, registerPartial } from './ios-capacity-registration.mjs'
-import { selection, readSession } from './ios-debug.mjs'
+import { selection, readSession, sourceHash } from './ios-debug.mjs'
 import { assertUiReadback, assertUiInteractionLog } from './ios-ui-readback.mjs'
 import { readEvidenceResult, readState, evidenceRoot, inputHash } from './ios-verification.mjs'
 import { equivalentCaseInputs } from './ios-equivalent-evidence.mjs'
@@ -20,12 +20,82 @@ const read = file => {
 }
 
 /** The durable terminal record wins over a missing, truncated or altered result file. */
-function failedAttempt(row, result) {
+function failedAttempt(root, row, result) {
   const { measurement: m } = row
-  const required = row.recordedRequired ?? result?.failure?.required
+  let required = row.recordedRequired ?? result?.failure?.required
+  // Older producers can time out before opening test.log. Keep the failed attempt,
+  // but consume the matching startup observation as a runner barrier, not a case failure.
+  if (prelaunchTimeout(root, row, result, required)) required = ['native-startup/DictionaryTouch/Release']
   const validTime = time => Number.isSafeInteger(time) && time > 0 && time <= Date.now()
   const time = [row.recordedAt, result?.completedAt, m.startedAt].find(validTime)
   return { required, time }
+}
+
+/** Only the stopped-before-restore path is dataset independent; missing baseline alone is insufficient. */
+function beforeBaselineStop(row, result) {
+  const m = row.measurement
+  if (row.error || !row.registered || row.recordedStatus !== 'failed' || row.recordedCancelled ||
+      m.schema !== 2 || m.baseline !== undefined || result?.cancelled || result?.failure?.stage !== 'initialize' ||
+      row.recordedAt !== result?.completedAt || result?.runId !== m.runId || result?.simulatorId !== m.simulatorId)
+    return false
+  try {
+    const stop = path.join(row.run, 'stop-reset.log')
+    if (fs.realpathSync(stop) !== stop || !fs.lstatSync(stop).isFile()) return false
+    return ['baseline-restore.log', 'baseline-capture.log', 'fixture.log', 'fixture.json', 'test.log', 'ui-launch.log']
+      .every(name => {
+        try { fs.lstatSync(path.join(row.run, name)); return false }
+        catch (error) { if (error.code === 'ENOENT') return true; throw error }
+      })
+  } catch { return false }
+}
+
+function prelaunchTimeout(root, row, result, required) {
+  const m = row.measurement, log = path.join(row.run, 'test.log')
+  if (row.error || !row.registered || row.recordedStatus !== 'failed' || row.recordedCancelled ||
+      result?.status !== 'failed' || result.cancelled || row.recordedAt !== result.completedAt ||
+      !Number.isSafeInteger(result.completedAt) || result.completedAt > Date.now() ||
+      result.error !== '测试启动阶段超时；构建和安装时间不计入该阶段。' ||
+      (m.scheme ?? 'DictionaryTouch') !== 'DictionaryTouch' || result.configuration !== 'Release' ||
+      result.runId !== m.runId || result.simulatorId !== m.simulatorId ||
+      result.environment !== m.environment || !Array.isArray(required) || !required.length ||
+      !Array.isArray(result.failure?.required) || !Array.isArray(result.executedCases) ||
+      hash(required) !== hash(result.failure?.required) || required.some(key =>
+        typeof key !== 'string' || !key.startsWith('case/DictionaryUITests/DictionaryTouchTests/') ||
+        !Object.hasOwn(m.cases, key.slice(5))) ||
+      hash(result.executedCases) !== hash(Object.keys(m.cases))) return false
+  try {
+    try { fs.lstatSync(log); return false } catch (error) { if (error.code !== 'ENOENT') return false }
+    const bounded = name => {
+      const file = path.join(row.run, name)
+      if (fs.lstatSync(file).size > 65536) throw new Error('启动观察超过上限。')
+      return read(file)
+    }
+    const phase = bounded('progress.json'), observed = bounded('observation.json')
+    const timing = result.timings?.at(-1)
+    if (!/^\.local\/ios\/tmp\/ai-agent\/ios-invocation-[A-Za-z0-9]+\/result.json$/.test(m.invocation ?? '')) return false
+    const outerFile = path.join(root, m.invocation)
+    if (fs.lstatSync(outerFile).size > 65536) return false
+    const outer = read(outerFile), command = outer.command
+    if (outer.scope !== 'invocation' || outer.run !== path.dirname(outerFile) ||
+        !Number.isSafeInteger(outer.ownerPid) || outer.ownerPid <= 1 ||
+        outer.mode !== 'debug run' || outer.phase !== 'execution' ||
+        outer.status !== 'failed' || outer.cancelled || outer.error !== result.error ||
+        !Number.isSafeInteger(outer.startedAt) || outer.startedAt > m.startedAt ||
+        !Number.isSafeInteger(outer.finishedAt) || outer.finishedAt < result.completedAt || outer.finishedAt > Date.now() ||
+        typeof command?.program !== 'string' || !command.program.endsWith('/CoreSimulator.framework/Versions/A/Resources/bin/simctl') ||
+        !Number.isSafeInteger(command.pid) || command.pid <= 1 || command.pid === outer.ownerPid ||
+        command.status !== 'exited' || command.exit !== 143 || !Number.isSafeInteger(command.startedAt) ||
+        command.startedAt < phase.startedAt || !Number.isSafeInteger(command.completedAt) ||
+        command.completedAt < command.startedAt || command.completedAt > result.completedAt) return false
+    return phase.stage === 'test' && !phase.expectedFailure && !phase.scenario && phase.log === log &&
+      hash(phase.coverage) === hash(required) && Number.isSafeInteger(phase.startedAt) &&
+      phase.startedAt >= m.startedAt && phase.startedAt < result.completedAt &&
+      timing?.stage === 'test' && timing.status === 'failed' && timing.log === log &&
+      timing.startedAt === phase.startedAt && timing.finishedAt === result.completedAt &&
+      observed.phaseStartedAt === phase.startedAt && observed.phaseLog === log &&
+      observed.startupFailed === true && observed.anyStarted === false && !observed.active &&
+      Array.isArray(observed.failedCases) && observed.failedCases.length === 0
+  } catch { return false }
 }
 
 export function partialRuns(root) {
@@ -128,6 +198,41 @@ export function validateLocalPartial(root, run) {
   return checkedPartial(root, run, m, read(path.join(run, 'result.json')), row)
 }
 
+const compilerPhase = target => /^(?:check\/(?:app-build|probe-build|resources\/source)|native-build\/DictionaryTouch\/Release)$/.test(target)
+const startupPhase = target => target === 'native-startup/DictionaryTouch/Release'
+const initializePhase = target => target === 'native-initialize/DictionaryTouch/Release'
+const nonCasePhase = target => compilerPhase(target) || startupPhase(target) ||
+  /^native-(?:boot$|(?:install|initialize|readback)\/DictionaryTouch\/Release(?:\/(?:app|runner))?$)/.test(target)
+
+/** Checked current runs can prove shared preparation without certifying another business case.
+ * Compilation additionally binds the full compiled source; skipped phases cannot repair a failure.
+ */
+function currentPreparationProofs(root, environment, snapshot) {
+  let compiled
+  try { compiled = sourceHash(root, JSON.stringify(environment)) } catch { return [] }
+  return snapshot.rows.flatMap(row => {
+    const m = row.measurement
+    if (row.error || m.schema !== 2 || m.host !== measurementHost() || m.environment !== JSON.stringify(environment)) return []
+    const ids = Object.keys(m.cases ?? {}), current = snapshot.caseInputs ?? equivalentCaseInputs(root, ids)
+    if (!ids.length || ids.some(id => !current[id]?.includes(m.cases[id]))) return []
+    try {
+      const result = read(path.join(row.run, 'result.json'))
+      const buildOnly = result.sourceHash === compiled &&
+        result.timings?.some(t => t.status === 'passed' && t.coverage?.some(compilerPhase))
+      const startupOnly = ids.every(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/')) &&
+        result.coverage?.includes('native-startup/DictionaryTouch/Release') && result.timings?.some(t =>
+          t.stage === 'test' && t.status === 'passed' && t.coverage?.some(key => key.startsWith('case/') && ids.includes(key.slice(5))))
+      // stop-initialize always executes, even when the existing database initialization is cached.
+      // This proves stopping the App only, not a fresh database initialization.
+      const resetOnly = ids.every(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/')) && result.timings?.some(t =>
+          t.stage === 'initialize' && t.status === 'passed' && t.coverage?.includes('native-initialize/DictionaryTouch/Release'))
+      if (!buildOnly && !startupOnly && !resetOnly) return []
+      checkedPartial(root, row.run, m, result, row)
+      return [{ run: row.run, m, result, buildOnly, startupOnly, resetOnly }]
+    } catch { return [] }
+  })
+}
+
 /** One failure authority for native and UI. A local native repair never replaces the full SQLite suite. */
 export function partialFailureStatus(root, suite, environment, snapshot) {
   const ui = suite.kind === 'ui', native = suite.kind === 'full' && suite.mode === 'ios-smoke'
@@ -156,7 +261,7 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
         const targetIds = target.startsWith('case/') ? [target.slice(5)] : negativeIds
         if (m.scenario && target === 'case/NativeTests/NativeSqliteTests/testOfflineDictionaryScenario') target = 'scenario/' + m.scenario
         failures.push({ target, time: Number.isSafeInteger(time) && time > 0 && time <= Date.now() ? time : m.startedAt,
-          m, ids: targetIds, unproven: targetIds.some(id => !matching.includes(id)) })
+          m, ids: targetIds, unproven: targetIds.some(id => !matching.includes(id)), beforeBaselineStop: beforeBaselineStop(row, result) })
       }
     }
     try {
@@ -171,7 +276,7 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
         continue
       }
       if (!result || result.status !== 'passed') {
-        const failure = failedAttempt(row, result)
+        const failure = failedAttempt(root, row, result)
         addFailure(failure.required, failure.time)
         continue
       }
@@ -179,7 +284,7 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
       successes.push({ run: row.run, m, result })
     } catch (error) {
       errors.push({ run: row.run, error: error.message })
-      const failure = failedAttempt(row, result)
+      const failure = failedAttempt(root, row, result)
       addFailure(failure.required, failure.time)
     }
   }
@@ -188,13 +293,39 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
     for (const target of f.required ?? []) {
       const applicable = target.startsWith('case/') ? relevant(target.slice(5)) : native
         ? /^(scenario\/|recovery\/|native-.*\/App\/Debug)/.test(target)
-        : /native-.*\/DictionaryTouch\/Release/.test(target)
-      if (applicable) failures.push({ target, time: f.completedAt, legacy: f })
+        : /native-.*\/DictionaryTouch\/Release/.test(target) || /^check\/(?:app-build|probe-build|resources\/source)$/.test(target)
+      if (applicable) {
+        const row = snapshot.rows.find(row => row.run === f.run && row.registered && row.recordedAt === f.completedAt && Array.isArray(row.recordedRequired) &&
+          hash(row.recordedRequired) === hash(f.required) && row.measurement.environment === f.environment)
+        let stoppedBeforeBaseline = false
+        try { if (row) stoppedBeforeBaseline = beforeBaselineStop(row, read(path.join(row.run, 'result.json'))) } catch { /* Keep the original barrier. */ }
+        failures.push({ target, time: f.completedAt, legacy: f,
+          ...(stoppedBeforeBaseline ? { m: row.measurement, beforeBaselineStop: true } : {}) })
+      }
     }
   }
   const failureTimes = {}, repairs = []
+  if (ui && failures.some(f => compilerPhase(f.target) || startupPhase(f.target) ||
+      (initializePhase(f.target) && f.beforeBaselineStop)))
+    successes.push(...currentPreparationProofs(root, environment, snapshot))
   for (const f of failures) {
     const repaired = successes.find(proof => {
+      // Prove only the blocked stop operation. A reused database is not a fresh initialization.
+      if (proof.resetOnly && initializePhase(f.target) && f.beforeBaselineStop)
+        return proof.m.startedAt > f.time && proof.m.runId === f.m.runId && proof.m.simulatorId === f.m.simulatorId &&
+          proof.result.timings.some(t => t.stage === 'initialize' && t.status === 'passed' &&
+            t.coverage?.includes(f.target) && Number.isSafeInteger(t.startedAt) &&
+            t.startedAt > f.time && t.startedAt <= proof.result.completedAt)
+      // Runner startup does not consume a ledger baseline. A later, fully checked UI run
+      // on the same owned device repairs startup only, never a case or data/readback failure.
+      if (proof.startupOnly && startupPhase(f.target)) return proof.m.startedAt > f.time &&
+        proof.m.runId === f.m?.runId && proof.m.simulatorId === f.m?.simulatorId &&
+        proof.result.timings.some(t => t.stage === 'test' && t.status === 'passed' &&
+          Number.isSafeInteger(t.startedAt) && t.startedAt > f.time && t.startedAt <= proof.result.completedAt)
+      if (proof.buildOnly) return compilerPhase(f.target) && proof.m.startedAt > f.time &&
+        proof.m.runId === f.m?.runId && proof.m.simulatorId === f.m?.simulatorId &&
+        proof.result.coverage.includes(f.target) && proof.result.timings.some(t => t.status === 'passed' &&
+          Number.isSafeInteger(t.startedAt) && t.startedAt > f.time && t.coverage?.includes(f.target))
       if (f.unproven && f.target.startsWith('case/')) return false
       if (proof.m.startedAt <= f.time || !proof.result.coverage.includes(f.target)) return false
       if (f.legacy) {
@@ -215,6 +346,7 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
       return true
     })
     if (repaired) repairs.push({ target: f.target, run: repaired.run, completedAt: repaired.result.completedAt,
+      ...(f.beforeBaselineStop ? { recoveredSubphase: 'stop-before-baseline' } : {}),
       ...(f.unproven ? {reverifiedCurrentTarget:true} : {}),
       reportHash: hash([read(path.join(repaired.run, 'result.json')), repaired.m]) })
     else failureTimes[f.target] = Math.max(failureTimes[f.target] ?? 0, f.time)
@@ -228,6 +360,15 @@ export function aggregatePartials(root, suite, environment, rows, barrier = 0, c
   const expected = selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases
   const inputs = caseInputs ?? equivalentCaseInputs(root, expected)
   const candidates = new Map(), failures = new Map(), errors = []
+  const keyboard = 'DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady'
+  const prerequisites = new Map()
+  let neutralKeyboard = false
+  try {
+    // Exact reviewed no-write implementation and all its shared Swift dependencies.
+    // Any new typing, save action or helper change disables cross-baseline prerequisite reuse.
+    neutralKeyboard = swiftCaseInput(fs.readFileSync(path.join(root,'app/ios/App/UITests/DictionaryTouchTests.swift'),'utf8'),
+      'test00DebugKeyboardReady') === 'b07652a7828f03bf1f9b07e77612d09654f83cdf08b9cf8b086ec9d4d19507a8'
+  } catch { /* Unknown prerequisite remains bound to its business baseline. */ }
   for (const row of rows) {
     const { run, measurement: m } = row
     const relevant = expected.filter(id => inputs[id]?.includes(m.cases?.[id]))
@@ -238,10 +379,13 @@ export function aggregatePartials(root, suite, environment, rows, barrier = 0, c
     if (m.host !== measurementHost() || m.environment !== JSON.stringify(environment)) continue
     let result
     const rememberFailure = () => {
-      const failure = failedAttempt(row, result)
+      const failure = failedAttempt(root, row, result)
       const targeted = Array.isArray(failure.required) ? failure.required.map(key =>
         typeof key === 'string' && key.startsWith('case/') ? key.slice(5) : undefined) : []
-      const known = targeted.length && targeted.every(id => id && Object.hasOwn(m.cases, id))
+      // A recorded non-case failure remains a phase barrier in partialFailureStatus;
+      // it is not evidence that any of the not-yet-executed business cases failed.
+      const known = targeted.length && failure.required.every((key, i) => typeof key === 'string' &&
+        (targeted[i] ? Object.hasOwn(m.cases, targeted[i]) : nonCasePhase(key)))
       for (const id of negativeIds.filter(id => !known || targeted.includes(id)))
         failures.set(id, Math.max(failures.get(id) ?? 0, failure.time))
     }
@@ -263,10 +407,14 @@ export function aggregatePartials(root, suite, environment, rows, barrier = 0, c
       if (!candidates.has(group)) candidates.set(group, new Map())
       for (const id of relevant) {
         const prior = candidates.get(group).get(id)
-        if (!prior || prior.completedAt < result.completedAt)
-          candidates.get(group).set(id, { run, completedAt: result.completedAt, startedAt: m.startedAt,
+        const proof = { run, completedAt: result.completedAt, startedAt: m.startedAt,
+            runId:m.runId, simulatorId:m.simulatorId, baseline:m.baseline,
             reportHash: hash([fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(run, 'test.log'), 'utf8'),
-              fs.readFileSync(path.join(run, 'readback.log'), 'utf8'), m]) })
+              fs.readFileSync(path.join(run, 'readback.log'), 'utf8'), m]) }
+        if (!prior || prior.completedAt < result.completedAt) candidates.get(group).set(id, proof)
+        const owner = hash([m.runId,m.simulatorId,m.environment])
+        if (neutralKeyboard && id === keyboard && (!prerequisites.has(owner) || prerequisites.get(owner).completedAt < result.completedAt))
+          prerequisites.set(owner,{...proof,prerequisite:true})
       }
     } catch (error) {
       errors.push({ run, error: error.message })
@@ -277,6 +425,10 @@ export function aggregatePartials(root, suite, environment, rows, barrier = 0, c
   let best = new Map()
   for (const group of candidates.values()) {
     const valid = new Map([...group].filter(([id, proof]) => proof.startedAt > Math.max(barrier, failures.get(id) ?? 0)))
+    const first = group.values().next().value
+    const prerequisite = first && prerequisites.get(hash([first.runId,first.simulatorId,JSON.stringify(environment)]))
+    if (prerequisite && prerequisite.startedAt > Math.max(barrier, failures.get(keyboard) ?? 0))
+      valid.set(keyboard,prerequisite)
     if (valid.size > best.size) best = valid
   }
   const proofs = [...best].map(([id, proof]) => ({ id, ...proof }))

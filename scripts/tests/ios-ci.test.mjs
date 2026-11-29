@@ -22,7 +22,7 @@ import { resultsDirectory, executeGroup, reconcile, runCommand } from '../lib/io
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
 import { audit, auditDependencies, swiftLock } from '../lib/ios-audit.mjs'
 import { assertScriptReport, assertModePhases, requiredModePhases } from '../lib/ios-test-reports.mjs'
-import { checkDefinition } from '../lib/ios-checks.mjs'
+import { checkDefinition, scriptTestFiles } from '../lib/ios-checks.mjs'
 import { requireEvidence, inputHash, controlInputs } from '../lib/ios-verification.mjs'
 import { processCleanup, finishCleanup, descendantGroups } from '../lib/ios-processes.mjs'
 import { commandScope } from '../lib/ios-process-scope.mjs'
@@ -798,6 +798,20 @@ test('CI 工作流 PR 自动、通用门禁始终对账，手动结果隔离且�
       .readFileSync(path.join(repository, 'scripts/lib/ios-verification.mjs'), 'utf8')
       .includes('scriptTestFiles(root)')
   )
+})
+
+test('启动归属和构建消费回归由常规 CI 自动发现，远端仍不选择模拟器', t => {
+  const r=registry(repository)
+  const files=scriptTestFiles(repository)
+  for(const file of ['scripts/tests/ios-verification.test.mjs','scripts/tests/ios-measurement.test.mjs'])
+    assert.ok(files.includes(file),file)
+  for(const name of ['scripts','scripts-macos']) {
+    assert.equal(r.suites[name].kind,'check')
+    assert.equal(r.suites[name].check,'script-tests')
+  }
+  const selected=selectSuites(r,'pull-request',['scripts/lib/ios-verification.mjs','scripts/lib/ios-local-gate.mjs'])
+  for(const name of ['scripts','scripts-macos'])assert.ok(selected.some(s=>s.name===name))
+  assert.ok(!selected.some(s=>s.kind==='ui'||s.kind==='scenario'||s.kind==='environment'||s.kind==='full'))
 })
 
 test('远端规划、执行与对账先准备同一锁定解析器，审计各触发入口仍不安装依赖', t => {

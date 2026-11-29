@@ -5,6 +5,8 @@ import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { selection } from './ios-debug.mjs'
 import { assertNpmSources } from './ios-ci.mjs'
 import { swiftCaseInput, ciProducerInput } from './ios-execution-inputs.mjs'
+import { bootProgramInput } from './ios-boot-scope.mjs'
+import { cliWithoutCheckMetadata, failureOnlyVerificationChange } from './ios-success-path-compat.mjs'
 export { swiftCaseInput, caseMeasurement, caseMeasurements, suiteMeasurement } from './ios-execution-inputs.mjs'
 
 const swiftPath = 'app/ios/App/UITests/DictionaryTouchTests.swift'
@@ -51,9 +53,24 @@ export function runtimeEquivalent(file, before, after) {
 }
 
 /** Refine path matches, never remove common checks; unavailable source falls back to all matches. */
-export function relevantChange(suite, file, changes) {
+export function relevantChange(suite, file, changes, root) {
+  if (suite.kind === 'environment' && file === 'scripts/lib/ios-app-full.sh') {
+    const program = root && path.join(root, 'scripts/ios-app.mjs')
+    const source = changes?.get('scripts/ios-app.mjs')?.after ??
+      (program && fs.existsSync(program) && fs.readFileSync(program, 'utf8'))
+    if (source && bootProgramInput(source) !== undefined) return false
+  }
   const change = changes?.get(file)
   if (!change || change.before === null || change.after === null) return true
+  if (suite.kind === 'environment' && file === 'scripts/ios-app.mjs') {
+    const originalBefore = bootProgramInput(change.before), originalAfter = bootProgramInput(change.after)
+    if (originalBefore !== undefined && originalAfter !== undefined && originalBefore === originalAfter) return false
+    const before = bootProgramInput(cliWithoutCheckMetadata(change.before))
+    const after = bootProgramInput(cliWithoutCheckMetadata(change.after))
+    if (before !== undefined && after !== undefined) return before !== after
+  }
+  if (suite.kind === 'environment' && file === 'scripts/lib/ios-verification.mjs' &&
+      failureOnlyVerificationChange(change.before, change.after)) return false
   if (runtimeEquivalent(file, change.before, change.after)) return false
   if (file === 'scripts/lib/ios-ci-run.mjs' && suite.kind === 'environment')
     return ciProducerInput(change.before) !== ciProducerInput(change.after)

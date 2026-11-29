@@ -7,7 +7,7 @@ import { hashPaths,capacityColdCases } from './ios-debug.mjs'
 import { assertOwnedContainer,contentHash } from './ios-cache.mjs'
 import { scaleAppId,capacityReport } from './ios-capacity.mjs'
 import { simulatorHardware, simulatorPerformance } from './ios-simulator-performance.mjs'
-import { runCommand } from './ios-ci-run.mjs'
+import { runCommand } from './ios-processes.mjs'
 
 export function readScaleEvent(file,label) {
   const lines = [...fs.readFileSync(file,'utf8').matchAll(new RegExp('^'+label+' (\\{[^\\r\\n]*\\})$','gm'))]

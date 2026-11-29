@@ -267,6 +267,7 @@ async function runCheck(args) {
     throw error
   }
   const inputs = inputHash(root)
+  if (invocation) invocation.check = { run: path.relative(root, run), name, inputHash: inputs }
   let environment
   const result = {
     scope: 'partial',
@@ -274,6 +275,8 @@ async function runCheck(args) {
     status: 'failed',
     inputHash: inputs,
     options: checkOptions,
+    invocation: invocation && path.relative(root, path.join(invocation.run, 'result.json')),
+    ownerPid: invocation?.ownerPid,
     coverage: selected.coverage,
     startedAt: Date.now()
   }
@@ -469,7 +472,7 @@ async function runPartial(session, selected, toolchain, requested) {
       result.recoveredDevice = true
     }
     await command('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], { log: path.join(run, 'boot.log') })
-    if (selected.capacity) {
+    if (selected.scheme === 'Capacity' && selected.capacity) {
       const { runScaleSimulator,readScaleCold } = await import('./lib/ios-scale-run.mjs')
       const scale = await runScaleSimulator({ root,run,session,selected,toolchain,command,tracked,prepareBuild })
       if (interrupted) throw new Error(`已取消：${interrupted}`)
