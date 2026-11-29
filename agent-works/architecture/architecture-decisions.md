@@ -95,7 +95,7 @@ CleanupService 在启动/回到前台执行一次有界轮次，最多 5 批，�
 
 ## 版本与恢复兼容
 
-[版本配置](../../config/ios-release.json)分别维护 App version/build、schemaVersion 和 backupFormatVersion；`release:ios prepare` 在提交前同步 App package/lock 与 Xcode 两个配置，`check` 在随包构建前拒绝漂移。已交付 0.1.0/build3/schema9/备份格式1 的源码摘要由[冻结基线](../../config/ios-release-baseline.json)锁定；迁移 SQL、结构契约和版本化回填算法只追加新版本，不修改已交付定义。存量升级仍由 LedgerDatabase 单事务校验、迁移和记履历，失败保留原库，不自动降级或删库重建；将来的不兼容 schema/备份需要显式迁移与旧夹具回归，不能仅改版本数字。新增默认字典只影响新数据集，升级不覆盖用户修改。
+[版本配置](../../config/ios-release.json)分别维护 App version/build、schemaVersion 和 backupFormatVersion。显式发布准备由发布者选择 patch/minor，统一脚本计算版本与递增 build，记录本轮 preparation；同轮重试复用，下一轮显式匹配当前基准，完整操作见 [README](../../README.md#版本与候选出包)。无参数 prepare 仅同步，测试和构建不分配号码。准备与出包共用占号校验，在版本写入前核对本机候选和正式归档；新分配不接管旧号码，同轮仅复用相同版本/build 及当前源码提交，更高占号或任一目录冲突均拒绝。版本消费方完整预检后逐文件原子替换，权威配置最后提交，并用互斥锁拒绝并发写入；中断造成的漂移由 check 拒绝，准备重试按原权威版本收敛。已交付 0.1.0/build3/schema9/备份格式1 的源码摘要由[冻结基线](../../config/ios-release-baseline.json)锁定；迁移 SQL、结构契约和版本化回填算法只追加新版本，不修改已交付定义。存量升级仍由 LedgerDatabase 单事务校验、迁移和记履历，失败保留原库，不自动降级或删库重建；将来的不兼容 schema/备份需要显式迁移与旧夹具回归，不能仅改版本数字。新增默认字典只影响新数据集，升级不覆盖用户修改。
 
 内部快照和外部加密备份共用 DataManagementService.prepareCandidate、LedgerDatabase 的结构/履历/外键及跨行业务校验。内部列表只读列举元信息，显示“待校验”或不可用，不移动损坏副本；选中后原生先验证字节数/SHA-256，在受管 restore_UUID 副本里升级和预览，再 remap 数据集身份。build3 无格式版本的内部 manifest 作为 legacy 格式读取，新建 manifest 明确版本1；未知版本拒绝。来源副本和 manifest 不因预览而改写，选中来源另用恢复选择登记保护，避免被七份轮换删除。确认后整库替换，不合并恢复点之后的数据。页面由全局 LedgerRecoveryDialog 承接正常设置与启动失败两种入口，位于业务缓存之外，切库不会提前销毁操作持有者。
 

@@ -53,7 +53,22 @@ iOS 集中复核可在同一受管会话选择 `ios-review`、`ios-interaction` 
 
 ## 版本与候选出包
 
-当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，下个候选为 0.2.0/build4；已交付基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。App 版本、构建号、数据库和备份格式分别演进，规则及异常恢复见[架构说明](agent-works/architecture/architecture-decisions.md#版本与恢复兼容)。准备版本时修改配置，再执行 `npm run release:ios -- prepare` 并提交生成的 package/Xcode 版本；构建只核验版本，不修改版本号。新的源码使用新的 build，修复版本通常递增 patch，新功能递增 minor，稳定交付从 1.0.0 开始。
+当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，已分配的下个候选为 0.2.0/build4；已交付基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。App 版本、构建号、数据库和备份格式分别演进，规则及异常恢复见[架构说明](agent-works/architecture/architecture-decisions.md#版本与恢复兼容)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。稳定交付从 1.0.0 开始，该跨主版本决定不由修复/功能命令自动执行。
+
+在仓库根目录准备新一轮发布，然后提交配置与自动同步的 package/lock/Xcode 版本：
+
+```bash
+# 首次使用递增入口，基于当前已分配版本；例如 0.2.0/build4 → 0.2.1/build5：
+npm run release:ios -- prepare --type patch
+# 功能更新改选 --type minor：中间位 +1，末位归零；build 同样 +1。
+# 已存在 preparation 记录时，不带 --from 会复用本轮号码。
+# 开启下一轮须指定当前 VERSION/BUILD；例如当前为 0.2.1/build5：
+npm run release:ios -- prepare --type minor --from 0.2.1/5
+```
+
+版本计算以配置中的已分配版本为基准，避免复用尚未交付候选的 build；`preparation` 保存本轮类型和原基准，重复同一命令只同步，不连续递增。切换本轮类型、过时基准或非法值会拒绝；新源码若已经占用旧 build，须明确开启下一轮。无参数 `prepare` 兼容已有手工准备的版本，仅修复同步；普通测试、`check`、重复 `candidate`、重签和 `promote` 不递增。中断后先确认原进程已退出，按错误提示核对本机命令锁/版本锁，再重试同一命令；不要手工改号绕过准备记录或构建号冲突。各消费文件先完成校验再写入，版本源最后提交，未完成同步由 `check` 拒绝，重试不跳号。
+
+递增准备与无参数同步在写入任何版本文件前，共用出包入口的占号校验，核对本机 `.local/ios/candidates/` 和 `.local/ios/releases/`。新一轮不能接管已占号码；递增入口的同轮重试须有 preparation，且版本/build、当前源码提交均匹配。无参数同步兼容没有 preparation 的旧版配置，但只能复用当前已配置版本与同源码制品，不能分配新号码。另一目录中的冲突不能被合法记录遮蔽，已存在更高 build 时也拒绝，所有版本文件保持调用前内容。pending 或失败目录仍保留占号；遇冲突应核对并同步正确的最新已分配版本，再明确准备下一轮，不自动跳号或删除旧制品腾号。普通 `check` 仍只读，不分配号码。
 
 App 生产内容变化时，在推送前准备并安装验收候选；用户反馈通过后登记结果，再推送 PR。参数取自 Xcode Team、目标设备和本轮私有文件，不保存凭据：
 

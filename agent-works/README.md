@@ -8,8 +8,6 @@
 | [总体架构](architecture/architecture-decisions.md) | 原生入口、SQLite 生命周期、本地业务/文件闭环及契约 |
 | [环境配置](architecture/environment-configuration.md) | 工具链、测试配置、私密材料与证据位置 |
 | [开发验证规范](testing/guide.md) | 选测、CI、失败锁、模拟器与真机边界 |
-| [前置开发技术指引](offline-ios-app/pre-development-technical-guide.md) | 原样保存的改造评估；决定和实际状态以开发计划为准 |
-| [离线 App 开发计划](offline-ios-app/plan.md) | 已确认范围、17 项任务、验证、交付结果及后续未验证范围 |
 
 ## 技术架构
 
@@ -21,6 +19,8 @@
 
 | 资料 | 保存内容 |
 | --- | --- |
+| [离线 App 开发计划](offline-ios-app/plan.md) | 原 T1—T17 改造与 0.1.0/build3 免费功能版交付；已归档，延期专项及必要历史保持原未验证状态 |
+| [前置开发技术指引](offline-ios-app/pre-development-technical-guide.md) | 原样保存的改造评估；历史决定和执行状态由归档开发计划承接，不追加后续任务 |
 | [初始开发资料](initial-development/README.md) | 历史需求、闭环、原型及验证原文 |
 | [退役前源码与文档基线](https://github.com/fulin-peng-ydxs/ai-my-bill/tree/d152ea615d3c5e25df6dfbd250b342ef4ab790ed/) | 旧 Web、Java/PG、OpenAPI、部署案例、日志治理记录和归档相对链接的完整上下文；按此固定版本追溯，勿恢复当前服务 |
 
