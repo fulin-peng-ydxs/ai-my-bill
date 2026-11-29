@@ -100,7 +100,10 @@ test('T15 schema/seed/查询/恢复/锁与未知数据路径选择规模专项�
     for (const name of ['scale-10000','scale-100000']) assert.ok(selected.includes(name),file+'/'+name)
     assert.ok(!selected.includes('install-gate'))
   }
-  assert.ok(selectSuites(r,'change',['app/src/data/seed/new.ts']).some(x=>x.name==='recovery'))
+  const migration=selectSuites(r,'change',['app/src/data/seed/new.ts'])
+  assert.ok(migration.some(x=>x.name==='native-sqlite' && x.kind==='full' && x.mode==='ios-smoke'))
+  assert.ok(!migration.some(x=>x.name==='recovery'),'完整原生已严格覆盖成对恢复，不重复执行')
+  assert.ok(selectSuites(r,'recovery').some(x=>x.name==='recovery'),'显式恢复入口仍保留')
   for(const file of ['app/src/data/new.spec.ts','app/src/composables/useReportData.spec.ts','app/src/components/ExpenseEntryForm.spec.ts','app/src/api/types.d.ts'])
     assert.deepEqual(selectSuites(r,'change',[file]).map(x=>x.name),['secrets','app-common','workflow-quality'])
   assert.ok(!selectSuites(r,'change',['app/src/views/me/dictionaries/DictionaryDetailView.vue']).some(x=>x.name.startsWith('scale-')))

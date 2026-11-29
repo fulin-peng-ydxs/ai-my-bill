@@ -113,4 +113,28 @@ export function assertModePhases(mode, phases, raw) {
         throw new Error('原生构建缺少实际成功记录：' + coverage)
     }
   }
+  if (mode === 'ios-smoke') assertPairedRecovery(phases, raw)
+}
+
+/** Consolidation may reuse ios-smoke only when each interrupted transaction has a later
+ * successful recovery with its own real XCTest result and exact stage readback.
+ */
+export function assertPairedRecovery(phases, raw) {
+  for (const name of ['snapshot-ready', 'migration-recorded', 'upgrade-committed']) {
+    const phase = basename => phases.filter(p => p.stage === 'test' && p.status === 'passed' &&
+      p.coverage?.includes('recovery/' + name) && path.basename(p.log ?? '') === basename)
+    const interrupted = phase('interruption-' + name + '.log'), recovered = phase('recovery-' + name + '.log')
+    if (interrupted.length !== 1 || recovered.length !== 1 || interrupted[0].expectedFailure !== true ||
+      recovered[0].expectedFailure !== false || !Number.isSafeInteger(interrupted[0].finishedAt) ||
+      !Number.isSafeInteger(recovered[0].startedAt) || recovered[0].startedAt < interrupted[0].finishedAt)
+      throw new Error('原生中断恢复缺少成对、有序的实际阶段：' + name)
+    raw(interrupted[0].log)
+    const log = raw(recovered[0].log)
+    const stages = [...log.matchAll(/^LEDGER_PROCESS_INTERRUPTION_RECOVERED ([^\r\n]+)\r?$/gm)].map(match => match[1])
+    if (stages.length !== 1 || stages[0] !== name ||
+      !log.includes(" testRecoverProcessInterruption]' passed") ||
+      !/Executed 1 test, with 0 failures/.test(log) || !/\*\* TEST (?:EXECUTE )?SUCCEEDED \*\*/.test(log) ||
+      /Test Case .* failed/.test(log))
+      throw new Error('原生中断恢复缺少真实成功及阶段回读：' + name)
+  }
 }
