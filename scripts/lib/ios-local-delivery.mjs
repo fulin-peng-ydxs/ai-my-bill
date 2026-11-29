@@ -7,6 +7,9 @@ import { localGate } from './ios-local-gate.mjs'
 import { resultsDirectory, executeGroup } from './ios-ci-run.mjs'
 import { writeJson } from './ios-verification.mjs'
 import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
+import { verifyManualAcceptance, manualRequirement, readManualAcceptance } from './ios-manual-acceptance.mjs'
+import { errorMessage } from './ios-errors.mjs'
+import { leaseArtifact, finishArtifact, registerResultBundles } from './ios-artifacts.mjs'
 
 export const notesRef = 'refs/notes/ios-local-evidence'
 const read = file => {
@@ -26,6 +29,10 @@ const catalogEntries = root => {
   return names.flatMap(name => read(path.join(directory, name)).entries)
 }
 const definition = suite => { const { name, reasons, ...value } = suite; return digest(value) }
+function diagnosticLease(root, directory) {
+  if (process.env.GITHUB_ACTIONS === 'true' || !fs.existsSync(path.join(root, 'config/ios-artifacts.json'))) return
+  return leaseArtifact(root, path.relative(root, directory))
+}
 
 /** Record every finished attempt, including failures. Never replace the latest failure with an older success. */
 export function rememberLocalResult(root, directory) {
@@ -52,6 +59,7 @@ export function rememberLocalResult(root, directory) {
 
 /** Publish an unfinished attempt before launch, preserve both execution and bookkeeping failures on exit. */
 export async function executeLocalGroup(root, directory, group, options) {
+  const artifact = diagnosticLease(root, directory)
   let primary
   try {
     rememberLocalResult(root, directory)
@@ -60,6 +68,12 @@ export async function executeLocalGroup(root, directory, group, options) {
   finally {
     try { rememberLocalResult(root, directory) }
     catch (error) { primary = primary ? new AggregateError([primary, error], '执行失败且本地证据登记失败') : error }
+    if (artifact) {
+      try { registerResultBundles(root, path.relative(root, directory), Boolean(primary)) }
+      catch (error) { primary = primary ? new AggregateError([primary, error], '执行失败且附件登记失败') : error }
+      try { finishArtifact(root, artifact, { failed: Boolean(primary) }) }
+      catch (error) { primary = primary ? new AggregateError([primary, error], '执行失败且产物收尾失败') : error }
+    }
   }
   if (primary) throw primary
 }
@@ -68,38 +82,54 @@ export async function executeLocalGroup(root, directory, group, options) {
 export function automaticLocalGate(root, base, options = {}) {
   const plan = createPlan(root, 'pull-request', { base })
   const directory = resultsDirectory(root, '.local/ios/tmp/ai-agent/ios-ci-gate-' + randomUUID(), true)
-  writeJson(path.join(directory, 'ci-plan.json'), plan)
-  const rows = plan.localRequired.length ? catalogEntries(root) : []
-  const directories = new Set(), missing = [], barriers = {}
-  for (const suite of plan.localRequired) {
-    const accepted = equivalentSuiteInputs(root,suite)
-    const entries = rows.filter(r => r.suite === suite.name &&
-      (r.status !== 'passed' || (r.scopeInput ? accepted.includes(r.scopeInput) : r.input === plan.measurementInput)))
-      .sort((a, b) => b.startedAt - a.startedAt || b.completedAt - a.completedAt || (BigInt(b.order) > BigInt(a.order) ? 1 : -1))
-    if (entries[0]?.status !== 'passed') {
-      if (entries.length) barriers[suite.name] = entries[0].completedAt ?? entries[0].startedAt
+  const artifact = diagnosticLease(root, directory)
+  let primary, result
+  try {
+    writeJson(path.join(directory, 'ci-plan.json'), plan)
+    const rows = plan.localRequired.length ? catalogEntries(root) : []
+    const directories = new Set(), missing = [], barriers = {}
+    for (const suite of plan.localRequired) {
+      const accepted = equivalentSuiteInputs(root,suite)
+      const entries = rows.filter(r => r.suite === suite.name &&
+        (r.status !== 'passed' || (r.scopeInput ? accepted.includes(r.scopeInput) : r.input === plan.measurementInput)))
+        .sort((a, b) => b.startedAt - a.startedAt || b.completedAt - a.completedAt || (BigInt(b.order) > BigInt(a.order) ? 1 : -1))
+      if (entries[0]?.status !== 'passed') {
+        if (entries.length) barriers[suite.name] = entries[0].completedAt ?? entries[0].startedAt
+      }
+      else directories.add(entries[0].directory)
+      // Recovery remains mandatory inside ios-smoke. Its formal failure ledger cannot disappear
+      // merely because the duplicated standalone execution has been consolidated.
+      if (suite.name === 'native-sqlite' && suite.kind === 'full' && suite.mode === 'ios-smoke') {
+        const recovery = rows.filter(r => r.suite === 'recovery' && r.status !== 'passed')
+        const times = recovery.map(r => r.completedAt ?? r.startedAt)
+        if (times.some((time, index) => !Number.isSafeInteger(time) || time <= 0 || time > Date.now() ||
+          !Number.isSafeInteger(recovery[index].startedAt) || recovery[index].startedAt <= 0 || recovery[index].startedAt > time))
+          throw new Error('恢复失败登记时间无效，不能忽略历史屏障。')
+        if (times.length) barriers[suite.name] = Math.max(barriers[suite.name] ?? 0, ...times)
+      }
     }
-    else directories.add(entries[0].directory)
-    // Recovery remains mandatory inside ios-smoke. Its formal failure ledger cannot disappear
-    // merely because the duplicated standalone execution has been consolidated.
-    if (suite.name === 'native-sqlite' && suite.kind === 'full' && suite.mode === 'ios-smoke') {
-      const recovery = rows.filter(r => r.suite === 'recovery' && r.status !== 'passed')
-      const times = recovery.map(r => r.completedAt ?? r.startedAt)
-      if (times.some((time, index) => !Number.isSafeInteger(time) || time <= 0 || time > Date.now() ||
-        !Number.isSafeInteger(recovery[index].startedAt) || recovery[index].startedAt <= 0 || recovery[index].startedAt > time))
-        throw new Error('恢复失败登记时间无效，不能忽略历史屏障。')
-      if (times.length) barriers[suite.name] = Math.max(barriers[suite.name] ?? 0, ...times)
+    writeJson(path.join(directory, 'inputs.json'), [...directories])
+    result = localGate(root, directory, path.join(directory, 'inputs.json'), { reuse: true, ...options, barriers })
+    for (const row of result.suites.filter(s => s.status !== 'passed')) if (!missing.includes(row.suite)) missing.push(row.suite)
+    if (missing.length) {
+      result.status = 'incomplete'
+      result.error = '必需本地专项缺失或最近尝试失败：' + missing.join(', ')
+      writeJson(path.join(directory, 'local-readiness.json'), result)
+    }
+    return { directory, plan, result, missing }
+  } catch (error) {
+    primary = error
+    throw error
+  } finally {
+    // Registration starts before any plan/index I/O. Ordinary failures must release
+    // the active lease while preserving the primary error and the failed diagnostic.
+    if (artifact) {
+      try { finishArtifact(root, artifact, { failed: Boolean(primary) || result?.status !== 'passed' }) }
+      catch (error) {
+        throw primary ? new AggregateError([primary, error], '本地门禁和产物收尾均失败') : error
+      }
     }
   }
-  writeJson(path.join(directory, 'inputs.json'), [...directories])
-  const result = localGate(root, directory, path.join(directory, 'inputs.json'), { reuse: true, ...options, barriers })
-  for (const row of result.suites.filter(s => s.status !== 'passed')) if (!missing.includes(row.suite)) missing.push(row.suite)
-  if (missing.length) {
-    result.status = 'incomplete'
-    result.error = '必需本地专项缺失或最近尝试失败：' + missing.join(', ')
-    writeJson(path.join(directory, 'local-readiness.json'), result)
-  }
-  return { directory, plan, result, missing }
 }
 
 /** Signed delivery metadata is separate from immutable measurements; neither reports nor commits are rewritten. */
@@ -107,11 +137,18 @@ export function sealEvidence(root, base, repository, keyId, privateKey, now = Da
   if (git(root, 'status', '--porcelain', '--untracked-files=normal')) throw new Error('发布回执要求干净提交；未提交修改不能绑定为 HEAD 成功。')
   const gate = automaticLocalGate(root, base, gateOptions)
   if (gate.result.status !== 'passed' && !gateOptions.publishFailure) throw new Error(gate.result.error)
+  const requirement = manualRequirement(root, base)
+  let manualAcceptance, manualError = gateOptions.manualError
+  try {
+    manualAcceptance = readManualAcceptance(root, requirement, { [keyId]: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }) })
+  } catch (error) { manualError = errorMessage(error) }
+  if (manualError && !gateOptions.publishFailure) throw new Error(manualError)
   const payload = {
     schema: 1, repository, head: gate.plan.source.commit, base,
     tree: git(root, 'rev-parse', 'HEAD^{tree}'), keyId, issuedAt: now,
     previousNotesSha: gateOptions.previousNotesSha ?? null,
-    status: gate.result.status, completeCandidate: false,
+    status: manualError ? 'incomplete' : gate.result.status, completeCandidate: false,
+    ...(manualAcceptance ? { manualAcceptance } : {}),
     suites: gate.result.suites.map(row => ({ name: row.suite, status: row.status,
       definition: definition(gate.plan.localRequired.find(s => s.name === row.suite)),
       input: row.measurementInput, reportHash: row.reportHash, host: row.host,
@@ -129,8 +166,8 @@ export function requiredLocalSuites(root, base, head) {
   return requiredLocalFromPolicies(baseRegistry, headRegistry, files, changeContents(root, files, mergeBase, head), root)
 }
 
-export function verifyEnvelope(envelope, { repository, head, base, tree, required, signers, previousNotesSha, now = Date.now() }) {
-  if (!required.length) return { status: 'passed', applicable: false, suites: [] }
+export function verifyEnvelope(envelope, { repository, head, base, tree, required, signers, previousNotesSha, manual, now = Date.now() }) {
+  if (!required.length && !manual?.required) return { status: 'passed', applicable: false, suites: [] }
   const p = envelope?.payload
   const publicKey = p && signers[p.keyId]
   if (!publicKey || !verify(null, Buffer.from(JSON.stringify(p)), createPublicKey(publicKey),
@@ -149,7 +186,8 @@ export function verifyEnvelope(envelope, { repository, head, base, tree, require
         !/^[a-f0-9]{64}$/.test(row.environmentHash ?? '') || !Number.isSafeInteger(row.completedAt) || row.completedAt <= 0 || row.completedAt > p.issuedAt)
       throw new Error('必需本地专项未验证或定义不符：' + suite.name)
   }
-  return { status: 'passed', applicable: true, suites: required.map(s => s.name) }
+  if (manual?.required) verifyManualAcceptance(p.manualAcceptance, { input: manual.input, signers, now })
+  return { status: 'passed', applicable: true, suites: required.map(s => s.name), manualAcceptance: manual?.required ? 'passed' : 'not-required' }
 }
 
 /** Git notes keep receipts outside the App tree. Normal fast-forward publication preserves previous note history. */

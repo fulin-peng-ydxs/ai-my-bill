@@ -25,7 +25,21 @@ fi
 node scripts/lib/ios-verification.mjs permit "${MODE}" "${MYBILL_FULL_ATTEMPT}"
 
 mkdir -p .local/ios/tmp/ai-agent .local/ios/SourcePackages
-RUN_DIRECTORY="$(mktemp -d "${PROJECT_ROOT}/.local/ios/tmp/ai-agent/native-XXXXXX")"
+if [[ -n "${MYBILL_NATIVE_ARTIFACT:-}" ]]; then
+  RUN_DIRECTORY="${MYBILL_NATIVE_ARTIFACT}"
+  node --input-type=module - "$RUN_DIRECTORY" <<'JS'
+import fs from 'node:fs'
+import path from 'node:path'
+import { assertRegisteredArtifact } from './scripts/lib/ios-artifacts.mjs'
+const root = process.cwd(), relative = path.relative(root, process.argv[2])
+if (!/^\.local\/ios\/tmp\/ai-agent\/native-[A-Za-z0-9]+$/.test(relative)) throw new Error('完整流程产物目录无效。')
+const owner = JSON.parse(fs.readFileSync('.local/ios/tmp/ai-agent/ios-command.lock/owner.json'))
+assertRegisteredArtifact(root, relative, owner.pid)
+JS
+else
+  # Remote ephemeral jobs and legacy fixtures do not run local retention.
+  RUN_DIRECTORY="$(mktemp -d "${PROJECT_ROOT}/.local/ios/tmp/ai-agent/native-XXXXXX")"
+fi
 SIMULATOR_ID=''
 SIMULATOR_BORROWED=0
 CRASH_TEST_PID=''

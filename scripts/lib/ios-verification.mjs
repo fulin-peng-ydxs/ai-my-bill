@@ -11,6 +11,7 @@ import { assertScriptReport } from './ios-test-reports.mjs'
 import { errorMessage } from './ios-errors.mjs'
 
 export const controlInputs = [
+  'config/ios-artifacts.json',
   'scripts/ios-app.sh',
   'scripts/ios-app.mjs',
   'scripts/ios-capacity-report.mjs',

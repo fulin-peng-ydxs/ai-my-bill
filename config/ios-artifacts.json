@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "cache": { "limitGiB": 12, "targetGiB": 8, "idleDays": 14 },
+  "session": { "limitGiB": 4, "maxCount": 2, "idleDays": 7 },
+  "log": { "limitGiB": 1, "idleDays": 7, "resolvedFailureDays": 30 },
+  "xcresult": { "limitGiB": 3, "idleDays": 7, "resolvedFailureDays": 30 },
+  "candidate": { "idleDays": 14, "failedDays": 7 },
+  "evidenceWarningGiB": 8,
+  "releaseWarningGiB": 10,
+  "releaseStopGiB": 15,
+  "lowSpaceGiB": 20,
+  "minimumFreeGiB": 10,
+  "reserveGiB": 5
+}

@@ -25,9 +25,9 @@ iOS 集中复核可在同一受管会话选择 `ios-review`、`ios-interaction` 
 
 依赖由 app/package-lock.json 固定。`check:app` 在同次测试中采集覆盖率并完成类型、随包构建和资源门禁；`build:ios-app` 生成未签名 iPhone Release。所有入口及证据边界见[开发验证规范](agent-works/testing/guide.md#工程检查)，不启动旧 Web/PG。
 
-日常本地优先，模拟器只按变更命中的专项执行；`npm run setup:local -- --base codex/offline-ios-app` 安装本仓库 hook，`verify:local` 只补缺失本地专项，`push:local` 核验证据并发布签名回执。提交与推送不会自行启动模拟器。PR 自动执行固定基础及命中的常规检查，以 `CI common result` 和 `Local evidence result` 作为合并门禁；远端不启动模拟器。定时仅审计 App npm/Swift 锁定依赖，最终候选集中完成本地验证，再由 AI 安装到指定 iPhone 并确认打开就绪，用户完成人工业务验收。套件登记、生成文档、回执与失败处理的唯一操作说明见[统一验证策略](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)。旧 Web、Java/PG、OpenAPI 和服务器发布入口已退役。
+日常本地优先，模拟器只按变更命中的专项执行；`npm run setup:local -- --base codex/offline-ios-app` 安装本仓库 hook，`verify:local` 只补缺失本地专项，`push:local` 核验证据并发布签名回执。提交与推送不会自行启动模拟器。PR 自动执行固定基础及命中的常规检查，以 `CI common result` 和 `Local evidence result` 作为合并门禁；远端不启动模拟器。定时仅审计 App npm/Swift 锁定依赖，App 生产改动在推送前由 AI 安装候选并确认打开就绪，用户完成人工业务验收；远端可信门禁核验签名记录。套件登记、生成文档、回执与失败处理的唯一操作说明见[统一验证策略](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)。旧 Web、Java/PG、OpenAPI 和服务器发布入口已退役。
 
-每轮原生日志位于 .local/ios/tmp/ai-agent/native-*，分阶段耗时 timings.json 位于对应的 ios-full-*、调试会话 run-* 或 common/ios-build 的 ios-command-*，分别记录构建、安装和测试；失败先查对应阶段，诊断结束后可删除不再需要的日志，工作区验证状态须保留。`ios-invocation-*` 记录包含工具链前置检查的总预算和耗时，阶段修复后的缓存恢复不解除完整失败锁；详见[局部调试流程](agent-works/testing/guide.md#原生局部调试与完整验收)。增量构建与依赖缓存在 .local/ios/DerivedData、.local/ios/SourcePackages。脚本只为本次命令选择完整 Xcode，不修改全局 xcode-select；非默认安装位置可设置 DEVELOPER_DIR。不要把凭据、真实账本或 Web 本地配置复制到这些测试目录。
+每轮原生日志位于 .local/ios/tmp/ai-agent/native-*，分阶段耗时 timings.json 位于对应的 ios-full-*、调试会话 run-* 或 common/ios-build 的 ios-command-*，分别记录构建、安装和测试；失败先查对应阶段，诊断结束后按[产物保留规则](agent-works/testing/guide.md#本地产物保留与自动清理)回收无引用材料，工作区验证状态须保留。`ios-invocation-*` 记录包含工具链前置检查的总预算和耗时，阶段修复后的缓存恢复不解除完整失败锁；详见[局部调试流程](agent-works/testing/guide.md#原生局部调试与完整验收)。增量构建与依赖缓存在 .local/ios/DerivedData、.local/ios/SourcePackages。脚本只为本次命令选择完整 Xcode，不修改全局 xcode-select；非默认安装位置可设置 DEVELOPER_DIR。不要把凭据、真实账本或 Web 本地配置复制到这些测试目录。
 
 签名安装及到期维护见下方[首次使用](#签名安装与首次使用)。当前 Release 0.1.0/build3 已安装于 iPhone 14 Pro Max / iOS 27.2.1，并经用户确认真机功能验收通过；保留制品的签名及摘要已核对，该制品保留其原始源码归属；当前源码的恢复增强属于 0.2.0/build4 新候选，不能继承 build3 的真机验收结论。当前可以调试四个原页面入口、主题、缓存草稿，以及“我的 → 选项管理”中的八类字典与商品合并；这些字典修改跨重启保留，默认清单只写入新账本。支出/收入可保存、连续录入、从原明细入口编辑并撤销适用的本次保存，账目和历史名称快照跨重启保留；明细支持本地组合筛选、快照搜索及每批 20 笔的分组加载，编辑返回保留当前查询和位置。支出/收入草稿按本地数据集分别保存在 SQLite，250ms 合并输入，切后台落盘并跨重启恢复，默认保留 7 天；偏好和主题跨重启恢复，恢复默认不会清除草稿或账目。有效收支可保存为日常模板，同名更新、选择仅回填且清空备注并使用当前时间，失效字段提示后重新选择，移除不删除来源。退款/报销、回收站及有界到期清理已接通；收支总览和日/周/月/季/年时间趋势使用本地统计，支持补零、累计、比较原因及原页面下钻返回；五种粒度及九类支出、五类收入多维报表已在独立模拟器通过对应局部验收，包含价格/频次分析、只读质量线索和原页面下钻返回；数据导出、完整备份、整库恢复和本机清空通过下述本地入口使用；人工业务验收不补标其他未测范围；当前[设备选择与完成判据](agent-works/testing/guide.md#离线-app-设备选择)区分日常开发完成、模拟器专项与手机交付。原生装配机制见[总体架构](agent-works/architecture/architecture-decisions.md#离线-ios-原生入口)。
 
@@ -55,17 +55,26 @@ iOS 集中复核可在同一受管会话选择 `ios-review`、`ios-interaction` 
 
 当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，下个候选为 0.2.0/build4；已交付基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。App 版本、构建号、数据库和备份格式分别演进，规则及异常恢复见[架构说明](agent-works/architecture/architecture-decisions.md#版本与恢复兼容)。准备版本时修改配置，再执行 `npm run release:ios -- prepare` 并提交生成的 package/Xcode 版本；构建只核验版本，不修改版本号。新的源码使用新的 build，修复版本通常递增 patch，新功能递增 minor，稳定交付从 1.0.0 开始。
 
-出包前先通过功能分支和 PR 完成双门禁，再在该 PR 已通过的干净提交或其合并提交执行以下命令。参数取自当前 PR、Xcode Team 和目标设备，不在脚本中保存凭据：
+App 生产内容变化时，在推送前准备并安装验收候选；用户反馈通过后登记结果，再推送 PR。参数取自 Xcode Team、目标设备和本轮私有文件，不保存凭据：
 
 ```bash
 npm run release:ios -- check
-npm run release:ios -- archive --pr "$RELEASE_PR" --team "$APPLE_TEAM" --device "$IPHONE_UDID" --signing personal
+npm run release:ios -- candidate --team "$APPLE_TEAM" --device "$IPHONE_UDID" --signing personal
+npm run release:ios -- install "$REVIEW_DIRECTORY"
+npm run release:ios -- accept "$REVIEW_DIRECTORY" "$HUMAN_FEEDBACK_JSON" "$INSTALLATION_JSON"
+# 本地必需检查及人工验收通过后，沿正常功能分支/PR 流程推送。
+# 对应 PR 双门禁成功后归档已经验收的同一包：
+npm run release:ios -- promote "$REVIEW_DIRECTORY" "$RELEASE_PR"
 npm run release:ios -- verify "$RELEASE_DIRECTORY"
 ```
 
-`archive` 只在本机签名和归档，不连接设备安装，不启动模拟器或重跑完整验收。执行预算为 20 分钟，超时或取消的进程清理另有最多 10 秒宽限；资源构建、archive、付费导出分别有上限，失败保留 `.pending-*` 诊断且不会发布成功归档。`personal` 保存签名 App/xcarchive；未来付费账号可选择 `development` 或 `ad-hoc`，由 Xcode 实际导出后再验证 IPA 内 App 的签名；付费导出尚未经本机真实账号验证。
+`candidate` 输出 `.local/ios/candidates/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`，在干净提交上核验版本、资源及真实签名，不等待 PR、不自动安装或启动模拟器。构建预算 20 分钟，取消清理另有最多 10 秒宽限；失败保留 pending 诊断。`personal` 保存签名 App/xcarchive；付费路径由 Xcode 实际导出 IPA 并核验，付费账号真实出包仍待实测。
 
-成功制品按 `.local/ios/releases/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/` 保存，含安装说明、App/xcarchive、实际导出的 IPA（若有）、签名核验及 `release.json` 的逐文件摘要、工具链和未验证项。重签创建新制品目录，禁止覆盖已交付包或改写原回执；不自动上传公开 Release。归档只证明出包成功；AI 负责实际签名安装与打开就绪，用户对该候选反馈业务验收结果，性能容量默认使用带明确退化上界的模拟器专项。日常功能完成、手机交付与可选严格真机汇总的判据见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。归档中未验证清单保留生成时事实，不等于当前交付必需清单；历史 build3 的验收不转移给新候选。
+`install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，把用户实际反馈写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
+
+`promote`（别名 `archive`，参数同为候选目录和 PR 编号）核验当前生产内容、人工结果与真实双门禁，直接归档同一制品，不重新编译或重签。旧的 `archive --pr ... --team ...` 构建方式已由 candidate→install→accept→promote 取代。正式制品保存在 `.local/ios/releases/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`；原始候选清单和字节不改写，另在 `.local/ios/deliveries/` 保存门禁及人工验收关联。重签产生新制品，不覆盖已交付包；不自动上传公开 Release。
+
+纯测试、文档和开发工具改动不触发手机业务验收；生产内容未变时复用有效结论。准确分流与失败处理见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。产物保留参数在 [ios-artifacts.json](config/ios-artifacts.json)，可先用 `npm run artifacts:ios -- plan` 查看，只在明确执行 `gc` 或后续开发命令的受管维护中回收符合策略的对象；历史未登记数据保持保护，详见[保留与清理规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
 
 ## 代码入口与文档导航
 

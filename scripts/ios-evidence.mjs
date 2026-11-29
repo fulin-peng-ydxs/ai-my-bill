@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { git, notesRef, readEnvelope, requiredLocalSuites, verifyEnvelope, noteParent } from './lib/ios-local-delivery.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
 import { prepareTrustedParser } from './lib/ios-measurement-scope.mjs'
+import { manualRequirement, productionIdentity } from './lib/ios-manual-acceptance.mjs'
 
 const root = fs.realpathSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'))
 const repository = process.env.GITHUB_REPOSITORY, number = process.env.IOS_EVIDENCE_PR
@@ -33,14 +34,16 @@ try {
     head = pull.head.sha; base = pull.base.sha
   } else { head = process.env.IOS_EVIDENCE_HEAD; base = process.env.IOS_EVIDENCE_BASE }
   if (![head, base].every(value => /^[a-f0-9]{40}$/.test(value ?? ''))) throw new Error('回执 head/base 必须为完整 SHA。')
-  if (publish) status('pending', '正在核验本地必需专项；不启动模拟器')
+  if (publish) status('pending', '正在核验本地专项与必要人工验收；不连接设备')
   if (publish) prepareTrustedParser(root)
   git(root, 'fetch', '--no-tags', 'origin', head, base)
   const required = requiredLocalSuites(root, base, head)
+  const manual = manualRequirement(root, base, head)
+  const needsReceipt = required.length > 0 || manual.required
   let envelope, observed
   const ref = 'refs/notes/ios-local-read-' + randomUUID()
   try {
-    if (required.length) {
+    if (needsReceipt) {
       observed = git(root, 'ls-remote', 'origin', notesRef).split(/\s/)[0]
       if (!observed) throw new Error('缺少本地必需专项的已签名回执。')
       git(root, 'fetch', '--no-tags', 'origin', notesRef + ':' + ref)
@@ -49,15 +52,20 @@ try {
     }
     const result = verifyEnvelope(envelope, { repository, head, base,
       tree: git(root, 'rev-parse', head + '^{tree}'), required,
-      previousNotesSha: required.length ? noteParent(root, ref, head) : undefined,
+      previousNotesSha: needsReceipt ? noteParent(root, ref, head) : undefined, manual,
       signers: JSON.parse(process.env.IOS_LOCAL_EVIDENCE_SIGNERS || '{}') })
+    if (manual.required) {
+      const measured = envelope.payload.manualAcceptance.payload.source
+      git(root, 'merge-base', '--is-ancestor', measured, head)
+      if (productionIdentity(root, measured).input !== manual.input) throw new Error('人工验收源码与 PR 生产内容不一致。')
+    }
     if (publish) {
       const current = api(`repos/${repository}/pulls/${number}`)
       if (current.state !== 'open' || current.head.sha !== head || current.base.sha !== base)
         throw new Error('PR 已更新，本轮不得发布旧成功。')
-      if (required.length && git(root, 'ls-remote', 'origin', notesRef).split(/\s/)[0] !== observed)
+      if (needsReceipt && git(root, 'ls-remote', 'origin', notesRef).split(/\s/)[0] !== observed)
         throw new Error('本地回执已更新，本轮不得发布旧成功。')
-      status('success', required.length ? '本地必需专项回执齐全且签名有效' : '本次变更无必需本地专项')
+      status('success', manual.required ? '本地专项及当前 App 人工真机验收均通过' : required.length ? '本地必需专项回执齐全且签名有效' : '本次变更无必需本地专项或人工真机验收')
     }
     console.log(JSON.stringify({ ...result, head, base, completeCandidate: false }))
   } finally { git(root, 'update-ref', '-d', ref) }
@@ -66,7 +74,7 @@ try {
     try {
       const current = api(`repos/${repository}/pulls/${number}`)
       if (current.state === 'open' && current.head.sha === head && current.base.sha === base)
-        status('failure', '本地必需专项缺失、失败或回执失效；查看本轮日志')
+        status('failure', '本地专项或人工验收缺失、失败或失效；查看本轮日志')
     }
     catch (publication) { console.error('门禁失败状态发布失败：' + errorMessage(publication)) }
   }

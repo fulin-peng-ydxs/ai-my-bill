@@ -15,6 +15,7 @@ App 配置位于 app/capacitor.config.ts，资源来自本包 dist，不配置�
 | `IOS_NATIVE_EVIDENCE`、`IOS_TOUCH_EVIDENCE` | 对应局部运行产生的 EVIDENCE 路径；完整验收仍核对来源、范围、时序及失败锁，不能以环境变量代替授权或成功证据 |
 | `config/ios-release.json` | 当前 App version/build、schema/备份格式配置；提交前 prepare，同步产物及已交付冻结校验见[版本机制](architecture-decisions.md#版本与恢复兼容) |
 | `config/ios-simulator-performance.json` | 模拟器性能参考环境、分规模基线及回归上界；判据与失效规则见[容量复核](../testing/guide.md#ios-交互与容量复核) |
+| `config/ios-artifacts.json` | 本地缓存、会话、日志、候选及归档的保留参数；只管理已登记归属，操作与保护规则见[本地产物保留](../testing/guide.md#本地产物保留与自动清理) |
 | `.local/ios/` | App 缓存、合成测试数据与证据；不与旧 Web 私密资料共用 |
 
 `VITEST_MAX_WORKERS` 由锁定的 Vitest 读取，仅控制本次 App 单测并行数；未设置时沿工具默认，常规覆盖率命令显式使用两 worker。本机资源受限的局部检查可显式设为 `2`，不加载到 App，也不改变测试/原生阶段时限。
@@ -41,3 +42,5 @@ CI 规划消费 GITHUB_EVENT_PATH、GITHUB_EVENT_NAME、GITHUB_RUN_ID、GITHUB_R
 | `MYBILL_CAPACITY_CONTEXT` | 每次容量运行生成 JSON，经临时 xctestrun 传入：runId、mode、deviceId、count、sourceHash、artifactHash，页面/冷启动另绑定 datasetId | 最大 4096 字节，规模仅 10000/100000；测试核对 Bundle、环境和模拟器 UDID。device 模式仅供连接目标手机的可信 Mac；报告继续核对 Release、签名及完整采样，不接受模拟器代跑 |
 
 测试上下文配置不进入 Run/Archive 环境或正式 App 资源；App 身份/显示名构建设置除外，也不读取 `.local/web`。失败锁、证据与阶段预算、分层缓存、安装/沙盒迁移及会话清理的完整规则统一见[原生局部调试与完整验收](../testing/guide.md#原生局部调试与完整验收)；清单缺失负例及实际数据未写入判据见[工程检查](../testing/guide.md#工程检查)。
+
+本地维护登记在 `.local/ios/maintenance/`，人工反馈及签名安装记录在 `.local/ios/acceptance/`，验收候选在 `.local/ios/candidates/`，正式交付关联在 `.local/ios/deliveries/`；均不入 Git 或 App。远端 `Local evidence result` 消费经签名的最小验收元数据，不上传反馈原文、设备 UDID 或安装包。

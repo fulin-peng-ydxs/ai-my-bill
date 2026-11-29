@@ -16,6 +16,7 @@ import { coverageReport } from './ios-coverage.mjs'
 import { runCommand } from './ios-processes.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { assertBootStatus } from './ios-boot-proof.mjs'
+import { registerArtifact } from './ios-artifacts.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
 
@@ -36,6 +37,10 @@ export function resultsDirectory(root, input, create = false) {
   if (create) fs.mkdirSync(absolute, { mode: 0o700 })
   if (fs.realpathSync(base) !== base || fs.realpathSync(absolute) !== absolute)
     throw new Error('CI 结果目录不能经符号链接。')
+  // Only the creator registers a fresh directory. Reads never adopt historical data.
+  if (create && path.basename(absolute) !== 'ios-ci-local-index' && process.env.GITHUB_ACTIONS !== 'true' &&
+      fs.existsSync(path.join(root, 'config/ios-artifacts.json')))
+    registerArtifact(root, path.relative(root, absolute), { kind: 'log' })
   return absolute
 }
 

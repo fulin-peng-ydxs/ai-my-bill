@@ -1,5 +1,6 @@
 import { localGate } from '../lib/ios-local-gate.mjs'
 import { automaticLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef } from '../lib/ios-local-delivery.mjs'
+import { manualRequirement } from '../lib/ios-manual-acceptance.mjs'
 import { registryBlock, registryDocumentation } from '../lib/ios-ci-docs.mjs'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { installLocalHooks } from '../lib/ios-local-hooks.mjs'
@@ -409,6 +410,10 @@ function processFixture(t) {
   fs.mkdirSync(path.join(p.root,'app/node_modules'),{recursive:true})
   fs.symlinkSync(fs.realpathSync(path.join(repository,'app/node_modules/typescript')),
     path.join(p.root,'app/node_modules/typescript'),'dir')
+  fs.mkdirSync(path.join(p.root, 'app/node_modules/@vue'), { recursive: true })
+  for (const name of ['compiler-sfc', 'compiler-dom'])
+    fs.symlinkSync(fs.realpathSync(path.join(repository, 'app/node_modules/@vue', name)),
+      path.join(p.root, 'app/node_modules/@vue', name), 'dir')
   return p
 }
 
@@ -2262,6 +2267,56 @@ test('自动本地门禁：无关文档、脚本及纯单测不读取原生环�
   assert.deepEqual(requiredLocalSuites(p.root, base, p.git('rev-parse', 'HEAD')).map(s => s.name), ['ui-entry'])
 })
 
+test('自动本地门禁：计划写入及索引读取异常也结束活动登记，保留失败原因和旧失败屏障', t => {
+  const previous = process.env.GITHUB_ACTIONS
+  process.env.GITHUB_ACTIONS = 'false'
+  try {
+    for (const failure of ['plan-write', 'catalog-read', 'plan-and-finish']) {
+      const p = processFixture(t)
+      p.write('config/ios-artifacts.json', fs.readFileSync(path.join(repository, 'config/ios-artifacts.json'), 'utf8'))
+      const base = p.commit()
+      p.write('app/src/components/AmountField.vue', '<template>changed</template>')
+      p.commit()
+      const historical = p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', JSON.stringify({ history: [{ status: 'failed', error: 'original failure' }] }))
+      const original = fs.readFileSync(historical)
+      const catalog = p.write('.local/ios/tmp/ai-agent/ios-ci-local-index/attempt-11111111-1111-4111-8111-111111111111.json', 'invalid catalog')
+      const write = fs.writeFileSync
+      let rejectedPlan = false, caught
+      try {
+        if (failure !== 'catalog-read') fs.writeFileSync = function (file, ...args) {
+          if (String(file).includes('ios-ci-gate-') && String(file).includes('ci-plan.json')) {
+            rejectedPlan = true
+            throw new Error('CONTROLLED_PLAN_WRITE_FAILURE')
+          }
+          if (failure === 'plan-and-finish' && rejectedPlan && String(file).includes('artifacts.json'))
+            throw new Error('CONTROLLED_FINISH_WRITE_FAILURE')
+          return write.call(this, file, ...args)
+        }
+        assert.throws(() => automaticLocalGate(p.root, base), error => {
+          caught = error
+          return failure === 'catalog-read' ? /JSON|Unexpected/.test(error.message) :
+            failure === 'plan-and-finish' ? error instanceof AggregateError : /CONTROLLED_PLAN_WRITE_FAILURE/.test(error.message)
+        })
+      } finally { fs.writeFileSync = write }
+      const records = JSON.parse(fs.readFileSync(path.join(p.root, '.local/ios/maintenance/artifacts.json'))).records
+      assert.equal(records.length, 1)
+      if (failure === 'plan-and-finish') {
+        assert.deepEqual(caught.errors.map(error => error.message), ['CONTROLLED_PLAN_WRITE_FAILURE', 'CONTROLLED_FINISH_WRITE_FAILURE'])
+        assert.equal(records[0].state, 'active', '持久化本身失败时保守保留占用，不能伪造成功收尾')
+      } else {
+        assert.equal(records[0].state, 'ready')
+        assert.equal(records[0].completed, true)
+        assert.equal(records[0].failed, true)
+      }
+      assert.deepEqual(fs.readFileSync(historical), original)
+      assert.equal(fs.readFileSync(catalog, 'utf8'), 'invalid catalog')
+    }
+  } finally {
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = previous
+  }
+})
+
 test('自动本地门禁：有效证据跨提交与文档变化复用，原报告不改写，输入/环境变化及最近失败拒绝', async t => {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
   Object.defineProperty(process, 'platform', { value: 'darwin' })
@@ -2483,10 +2538,23 @@ test('自动本地门禁：真实远端回执入口拦截漏验和错误签名�
     keyId: 'controlled', issuedAt: now, previousNotesSha: null, status: 'passed', completeCandidate: false,
     suites: [{ name, status: 'passed', definition: digest(suite), input: 'a'.repeat(64), reportHash: 'b'.repeat(64),
       host: 'c'.repeat(64), environmentHash: 'd'.repeat(64), completedAt: now - 1 }] }
+  const manualPayload = { schema: 1, keyId: 'controlled', result: 'passed', productionInput: manualRequirement(p.root, base, head).input,
+    source: head, artifactHash: 'a'.repeat(64), feedbackHash: 'b'.repeat(64), installationHash: 'c'.repeat(64),
+    deviceHash: 'd'.repeat(64), version: '0.2.0', build: '4', model: 'iPhone 14 Pro Max', os: '27.2.1',
+    scope: ['实际业务反馈测试替身'], installedAt: now - 2, acceptedAt: now - 1 }
+  payload.manualAcceptance = { payload: manualPayload,
+    signature: sign(null, Buffer.from(JSON.stringify(manualPayload)), pair.privateKey).toString('base64') }
+  const signers = { controlled: pair.publicKey.export({ type: 'spki', format: 'pem' }) }
+  const withoutManual = { ...payload, manualAcceptance: undefined }
+  publishEnvelope(p.root, 'origin', { payload: withoutManual,
+    signature: sign(null, Buffer.from(JSON.stringify(withoutManual)), pair.privateKey).toString('base64') })
+  const manualMissing = invoke(head, signers)
+  assert.equal(manualMissing.status, 1);
+  assert.match(manualMissing.stderr, /人工真机验收/)
+  payload.previousNotesSha = p.git('ls-remote', 'origin', notesRef).split(/\s/)[0]
   const envelope = { payload, signature: sign(null, Buffer.from(JSON.stringify(payload)), pair.privateKey).toString('base64') }
   publishEnvelope(p.root, 'origin', envelope)
   assert.equal(invoke(head).status, 1, '未登记签名者拒绝')
-  const signers = { controlled: pair.publicKey.export({ type: 'spki', format: 'pem' }) }
   const accepted = invoke(head, signers)
   assert.equal(accepted.status, 0, accepted.stderr)
   assert.deepEqual(JSON.parse(accepted.stdout).suites, ['ui-entry'])
@@ -2495,6 +2563,46 @@ test('自动本地门禁：真实远端回执入口拦截漏验和错误签名�
       encoding: 'utf8', env: { ...process.env, IOS_CI_PLAN_STATUS: 'success', IOS_CI_CHECKS_STATUS: 'success',
         IOS_CI_IS_PR: 'true', IOS_CI_LOCAL_STATUS: status } })
     assert.equal(run.status, status === 'success' ? 0 : 1, String(status))
+  }
+})
+
+test('自动本地门禁：随包测试名资源和源码说明文档在本地登记与真实远端入口使用同一人工验收判定', t => {
+  const p = processFixture(t)
+  for (const file of ['scripts/ios-local.mjs', 'scripts/ios-evidence.mjs'])
+    p.write(file, fs.readFileSync(path.join(repository, file), 'utf8'))
+  p.write('app/src/Help.vue', `<template><p v-for="URL of URLs">{{URL}}</p><p v-for="item of [import('./help/actual.md?raw')]">{{item}}</p></template>`)
+  p.write('app/src/help/actual.md', 'bundled loop resource')
+  p.git('branch', '-M', 'main')
+  const base = p.commit(), remote = path.join(p.root, '.local/classifier-remote.git')
+  p.git('init', '--bare', '-q', remote)
+  p.git('remote', 'add', 'origin', remote)
+  p.git('push', '-q', 'origin', 'main')
+  p.git('switch', '-qc', 'feature')
+  const pair = generateKeyPairSync('ed25519'), keyId = 'classification'
+  const publicKey = pair.publicKey.export({ type: 'spki', format: 'pem' })
+  p.write('.git/codex/local-gate.json', { schema: 1, base: 'main', remote: 'origin', remoteUrl: remote,
+    repository: 'example/bill', previousHooks: null, signer: { keyId, publicKey } })
+  for (const [file, expected] of [['app/src/domain/README.md', false], ['app/src/help/actual.md', true], ['app/public/rules.test.json', true]]) {
+    p.write(file, file.endsWith('.md') ? 'developer documentation' : '{"business":true}')
+    const head = p.commit()
+    const local = spawnSync(process.execPath, ['scripts/ios-local.mjs', 'post-commit'], {
+      cwd: p.root, encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'false' } })
+    assert.equal(local.status, 0, local.stderr)
+    const candidate = JSON.parse(fs.readFileSync(path.join(p.root, '.git/codex/local-candidate.json')))
+    assert.equal(candidate.manual.required, expected, file)
+    p.git('push', '-q', 'origin', 'HEAD:refs/heads/feature')
+    const required = requiredLocalSuites(p.root, base, head), now = Date.now()
+    const payload = { schema: 1, repository: 'example/bill', head, base, tree: p.git('rev-parse', 'HEAD^{tree}'),
+      keyId, issuedAt: now, previousNotesSha: p.git('ls-remote', 'origin', notesRef).split(/\s/)[0] || null,
+      status: 'passed', completeCandidate: false,
+      suites: required.map(({ name, reasons, ...suite }) => ({ name, status: 'passed', definition: digest(suite),
+        input: 'a'.repeat(64), reportHash: 'b'.repeat(64), host: 'c'.repeat(64), environmentHash: 'd'.repeat(64), completedAt: now - 1 })) }
+    publishEnvelope(p.root, 'origin', { payload, signature: sign(null, Buffer.from(JSON.stringify(payload)), pair.privateKey).toString('base64') })
+    const result = spawnSync(process.execPath, ['scripts/ios-evidence.mjs'], { cwd: p.root, encoding: 'utf8',
+      env: { ...process.env, GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'example/bill', IOS_EVIDENCE_HEAD: head,
+        IOS_EVIDENCE_BASE: base, IOS_EVIDENCE_PUBLISH: 'false', IOS_LOCAL_EVIDENCE_SIGNERS: JSON.stringify({ [keyId]: publicKey }) } })
+    assert.equal(result.status, expected ? 1 : 0, result.stderr)
+    if (expected) assert.match(result.stderr, /人工真机验收/)
   }
 })
 

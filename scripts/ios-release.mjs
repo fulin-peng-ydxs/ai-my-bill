@@ -2,10 +2,44 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { synchronizeVersion } from './lib/ios-release.mjs'
 import { verifyReleaseArchive } from './lib/ios-release.mjs'
+import fs from 'node:fs'
+import { installReviewCandidate, recordManualAcceptance, readInstallation } from './lib/ios-manual-acceptance.mjs'
+import { loadSigner } from './lib/ios-local-signing.mjs'
+import { execFileSync } from 'node:child_process'
+import { maintainArtifacts, leaseArtifact, leaseArtifactInputs, registerArtifact, releaseArtifact } from './lib/ios-artifacts.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const signer = () => {
+  const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root, encoding: 'utf8', timeout: 10000 }).trim()
+  return JSON.parse(fs.readFileSync(path.join(common, 'codex/local-gate.json'), 'utf8')).signer
+}
+let commandLock, ownsLock = false
+const cacheLeases = []
 try {
   const command = process.argv[2]
+  if (['archive', 'candidate', 'install', 'accept', 'promote'].includes(command)) {
+    if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不执行本机签名、安装、人工登记或发布归档。')
+    commandLock = path.join(root, '.local/ios/tmp/ai-agent/ios-command.lock')
+    fs.mkdirSync(path.dirname(commandLock), { recursive: true, mode: 0o700 })
+    fs.mkdirSync(commandLock)
+    ownsLock = true
+    fs.writeFileSync(path.join(commandLock, 'owner.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 })
+    if (command === 'candidate') for (const relative of ['.local/ios/DerivedData', '.local/ios/SourcePackages']) {
+      if (!fs.existsSync(path.join(root, relative))) {
+        fs.mkdirSync(path.join(root, relative), { recursive: true })
+        cacheLeases.push(registerArtifact(root, relative, { kind: 'cache' }))
+      } else {
+        const id = leaseArtifact(root, relative)
+        if (id) cacheLeases.push(id)
+      }
+    }
+    // Install/accept/promote must protect their exact input before daily/low-space gc.
+    // Formal releases and legacy candidates are not adopted into the registry.
+    if (['install', 'accept', 'promote', 'archive'].includes(command) && process.argv[3])
+      cacheLeases.push(...leaseArtifactInputs(root, [path.relative(root, path.resolve(process.argv[3]))]))
+    try { await maintainArtifacts(root) }
+    catch (error) { console.error('产物维护未完成，保护对象保留：' + error.message) }
+  }
   if (['prepare', 'check'].includes(command) && process.argv.length === 3)
     console.log(JSON.stringify(synchronizeVersion(root, command === 'prepare')))
   else if (command === 'verify' && process.argv.length === 4) {
@@ -14,17 +48,36 @@ try {
       status: 'integrity-verified', artifactId: manifest.artifactId, version: manifest.version, build: manifest.build,
       profileExpiresAt: manifest.profileExpiresAt, signatureExpired: Date.parse(manifest.profileExpiresAt) <= Date.now(), finalDelivery: manifest.finalDelivery
     }))
-  } else if (command === 'archive') {
+  } else if (command === 'candidate') {
     const args = process.argv.slice(3), options = {}
     for (let index = 0;index < args.length;index += 2) {
       const name = args[index].replace(/^--/, '')
-      if (!['pr', 'team', 'device', 'signing'].includes(name) || options[name] || !args[index + 1]) throw new Error('archive 参数无效或重复。')
+      if (!['team', 'device', 'signing'].includes(name) || options[name] || !args[index + 1]) throw new Error('candidate 参数无效或重复。')
       options[name] = args[index + 1]
     }
     const { buildRelease } = await import('./lib/ios-release-build.mjs')
-    console.log(await buildRelease(root, options))
-  } else throw new Error('用法：release:ios -- prepare|check|verify DIRECTORY|archive --pr NUMBER --team TEAM --device UDID --signing personal|development|ad-hoc')
+    console.log(await buildRelease(root, { ...options, stage: command }))
+  } else if (command === 'install' && process.argv.length === 4) {
+    const s = signer()
+    console.log(await installReviewCandidate(root, path.resolve(process.argv[3]), s, loadSigner(s)))
+  } else if (command === 'accept' && process.argv.length === 6) {
+    const s = signer(), installation = readInstallation(path.resolve(process.argv[5]), { [s.keyId]: s.publicKey })
+    const feedback = JSON.parse(fs.readFileSync(path.resolve(process.argv[4]), 'utf8'))
+    console.log(recordManualAcceptance(root, path.resolve(process.argv[3]), feedback, installation, s, loadSigner(s)).payload.result)
+  } else if (['promote', 'archive'].includes(command) && process.argv.length === 5 && /^[1-9]\d*$/.test(process.argv[4])) {
+    const s = signer(), { promoteCandidate } = await import('./lib/ios-release-build.mjs')
+    console.log(promoteCandidate(root, path.resolve(process.argv[3]), process.argv[4], { [s.keyId]: s.publicKey }))
+  } else throw new Error('用法：release:ios -- prepare|check|verify DIRECTORY|candidate --team TEAM --device UDID --signing personal|development|ad-hoc|install DIRECTORY|accept DIRECTORY FEEDBACK_JSON INSTALLATION_JSON|promote DIRECTORY PR_NUMBER（archive 为 promote 别名，不再重新签名构建）')
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1
+} finally {
+  for (const id of new Set(cacheLeases)) {
+    try { releaseArtifact(root, id) }
+    catch (error) {
+      console.error('构建缓存登记收尾失败：' + error.message)
+      process.exitCode ||= 1
+    }
+  }
+  if (ownsLock) fs.rmSync(commandLock, { recursive: true })
 }

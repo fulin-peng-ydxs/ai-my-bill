@@ -1,6 +1,10 @@
 name: offline-ios
 
-# PR 常规始终含固定 actionlint/Gitleaks；模拟器及 local-gate 只在本地，最终集中验收。
+# PR 常规始终含固定 actionlint/Gitleaks；设备操作仅在本地。
+# 生产 App 改动的人工真机结论由独立可信 local-evidence 工作流核验。
+# script-tests 自动发现产物保留及人工验收边界回归；只操作合成目录，不清理 runner 之外的本机产物。
+# 强保护/修复组合、幂等关闭及租约失败保留走同一工具回归，不增加设备或完整验收作业。
+# 同一回归还覆盖有效 xcresult、只读包缓存、手动门禁登记及异常收尾。
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]

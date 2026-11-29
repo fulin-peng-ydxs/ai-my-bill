@@ -22,6 +22,7 @@
     "verify:local": "bash scripts/ios-local.sh verify",
     "status:local": "bash scripts/ios-local.sh status",
     "push:local": "bash scripts/ios-local.sh push",
-    "release:ios": "bash scripts/ios-release.sh"
+    "release:ios": "bash scripts/ios-release.sh",
+    "artifacts:ios": "bash scripts/ios-app.sh artifacts"
   }
 }
