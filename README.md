@@ -48,7 +48,7 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 从文件恢复时选择 `.mybill` 并输入密码，校验后查看账目、调整和草稿范围，再确认整库替换。备份后的新增/修改不会合并；错误密码或文件校验失败时保留当前账本。清空本机数据需要危险确认，会删除账目、个人配置、草稿、回收站及内部快照，使用当前默认配置创建新账本；已主动保存到“文件”的副本保留。可在“最近数据管理结果 → 恢复内部快照”选择恢复点，先校验并预览，再确认替换；启动显示“账本暂不可用”时，使用“恢复账本”进入相同面板，也可选择外部密码备份。故障文件保全不属于健康快照；清除保全副本不会清除当前账本。
 
-账本与内部快照排除系统备份，换机需依靠已导出的副本。选择“我的 iPhone → 我的账单”仅把导出副本放在本 App 的 Documents，App 内清空保留它，卸载仍会随沙盒删除；需要长期保留时请在“文件”复制到其他位置。格式、文件保护和原子切换机制见[数据管理架构](agent-works/architecture/architecture-decisions.md#备份快照与数据集切换)。
+账本与内部快照排除系统备份，换机需依靠已导出的副本。选择“我的 iPhone → 我的账单”仅把导出副本放在本 App 的 Documents，App 内清空保留它，卸载仍会随沙盒删除；需要长期保留时请在“文件”复制到其他位置。格式、文件保护和原子切换机制见[数据管理架构](agent-works/architecture/architecture-decisions.md#机制备份快照与数据集切换)。
 
 ## 签名安装与首次使用
 
@@ -62,7 +62,7 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 ## 版本与候选出包
 
-当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前人工验收版为 0.2.0/build4；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。版本和构建号规则见[版本准备机制](agent-works/architecture/architecture-decisions.md#版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#已交付数据兼容)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。需要跨主版本时先明确发布决定，按上述机制处理。
+当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前人工验收版为 0.2.0/build4；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。版本和构建号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。需要跨主版本时先明确发布决定，按上述机制处理。
 
 在仓库根目录准备新一轮发布，然后提交配置与自动同步的 package/lock/Xcode 版本：
 
@@ -75,7 +75,7 @@ npm run release:ios -- prepare --type patch
 npm run release:ios -- prepare --type minor --from 0.2.1/5
 ```
 
-同轮重试沿用原准备命令；确认开启下一轮时，以上一轮实际已分配的 VERSION/BUILD 传入 `--from`。仅需同步已有版本时使用无参数 `prepare`；普通测试及重复构建不会递增。完整计算、preparation、占号和同步规则见[版本准备机制](agent-works/architecture/architecture-decisions.md#版本准备与占号)。
+同轮重试沿用原准备命令；确认开启下一轮时，以上一轮实际已分配的 VERSION/BUILD 传入 `--from`。仅需同步已有版本时使用无参数 `prepare`；普通测试及重复构建不会递增。完整计算、preparation、占号和同步规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)。
 
 占号冲突时停止出包，核对并同步正确的最新已分配版本，再明确准备下一轮；保留旧候选和正式制品，不删目录腾号。同步中断先确认旧进程退出，按提示核对命令锁/版本锁后重试原命令，再运行 `check` 确认一致；不手改号码或准备记录绕过检查。
 
@@ -88,7 +88,7 @@ npm run release:ios -- install "$REVIEW_DIRECTORY"
 npm run release:ios -- accept "$REVIEW_DIRECTORY" "$HUMAN_FEEDBACK_JSON" "$INSTALLATION_JSON"
 # 本地必需检查及人工验收通过后，沿正常功能分支/PR 流程推送。
 # 对应 PR 双门禁成功后归档已经验收的同一包：
-npm run release:ios -- promote "$REVIEW_DIRECTORY" "$RELEASE_PR"
+npm run release:ios -- promote "$REVIEW_DIRECTORY" "$RELEASE_PR" --final "$FINAL_DIRECTORY"
 npm run release:ios -- verify "$RELEASE_DIRECTORY"
 ```
 
@@ -96,7 +96,9 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 
 `install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，先完成[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)，再交由用户业务验收。收到用户实际反馈后写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
 
-`promote`（别名 `archive`，参数同为候选目录和 PR 编号）核验当前生产内容、人工结果与真实双门禁，直接归档同一制品，不重新编译或重签。旧的 `archive --pr ... --team ...` 构建方式已由 candidate→install→accept→promote 取代。正式制品保存在 `.local/ios/releases/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`；原始候选清单和字节不改写，另在 `.local/ios/deliveries/` 保存门禁及人工验收关联。重签产生新制品，不覆盖已交付包；不自动上传公开 Release。
+`FINAL_DIRECTORY` 为本地 `final` 计划执行并汇总通过的结果目录，操作见[最终验收范围](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)。缺失或过时结果须补齐实际缺项，不修改旧报告。
+
+`promote`（别名 `archive`，参数同为候选目录、PR 编号及 `--final` 目录）核验当前生产内容、人工结果、完整 final 原件与真实双门禁，直接归档同一制品，不重新编译或重签。旧的 `archive --pr ... --team ...` 构建方式已由 candidate→install→accept→promote 取代。正式制品保存在 `.local/ios/releases/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`；原始候选清单和字节不改写，另在 `.local/ios/deliveries/` 保存门禁及人工验收关联。重签产生新制品，不覆盖已交付包；不自动上传公开 Release。
 
 纯测试、文档和开发工具改动不触发手机业务验收；生产内容未变时复用有效结论。准确分流与失败处理见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。产物保留参数在 [ios-artifacts.json](config/ios-artifacts.json)，可先用 `npm run artifacts:ios -- plan` 查看，只在明确执行 `gc` 或后续开发命令的受管维护中回收符合策略的对象；历史未登记数据保持保护，详见[保留与清理规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
 
@@ -109,7 +111,9 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 | `app/src/platform`、`app/ios/App/App` | 原生桥接、生命周期、文件与外观能力 |
 | `app/test-support`、`native-tests`、`app/ios/App/NativeTests`、`UITests` | 隔离合成场景、原生 SQLite 与 XCUITest；不进入生产包 |
 | `scripts`、`config/ios-ci.json`、`.github/workflows` | 本地工具、套件登记与远端常规/可信回执门禁 |
-| [总体架构](agent-works/architecture/architecture-decisions.md) | App、本地数据与验证工具机制 |
+| [系统架构](agent-works/architecture/architecture-decisions.md) | App 模块、运行链路与数据机制 |
+| [CI 与验证工具架构](agent-works/architecture/ci-verification.md) | 选测、缓存、可信结果与失败隔离 |
+| [版本与发布架构](agent-works/architecture/release-architecture.md) | 版本、构建签名与交付归档机制 |
 | [环境配置](agent-works/architecture/environment-configuration.md) | 工具链、测试配置、缓存和证据位置 |
 | [开发验证规范](agent-works/testing/guide.md) | 最低充分选测、失败处理及模拟器/真机边界 |
 | [DESIGN](DESIGN.md)、[AGENTS](AGENTS.md)、[文档索引](agent-works/README.md) | 设计契约、协作要求及历史来源导航 |

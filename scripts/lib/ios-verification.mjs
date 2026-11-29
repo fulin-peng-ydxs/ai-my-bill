@@ -9,6 +9,7 @@ import { readSession, sourceHash, hashPaths, selection } from './ios-debug.mjs'
 import { checkDefinition, scriptTestFiles } from './ios-checks.mjs'
 import { assertScriptReport } from './ios-test-reports.mjs'
 import { errorMessage } from './ios-errors.mjs'
+import { commonPrecondition } from './ios-common-checks.mjs'
 
 export const controlInputs = [
   'config/ios-artifacts.json',
@@ -320,8 +321,15 @@ export function requireEvidence(root, input, currentInput, environment) {
   if (!input) throw new Error('完整验收前必须先通过局部验证，并用 --from RUN_DIRECTORY 指定成功证据。')
   const run = path.resolve(input), base = fs.realpathSync(evidenceRoot(root))
   if (fs.realpathSync(run) !== run) throw new Error('拒绝非受管局部证据路径。')
-  if (path.dirname(run) === base && /^ios-check-[A-Za-z0-9]+$/.test(path.basename(run)))
-    return readEvidenceResult(root, run, currentInput, environment)
+  if (path.dirname(run) === base && /^ios-(?:command|full)-[A-Za-z0-9]+$/.test(path.basename(run)))
+    return commonPrecondition(root, run, currentInput)
+  if (path.dirname(run) === base && /^ios-check-[A-Za-z0-9]+$/.test(path.basename(run))) {
+    const checked = readEvidenceResult(root, run, currentInput, environment)
+    if (['app-build', 'probe-build'].includes(checked.result.check) ||
+        checked.result.check === 'resources' && (checked.result.options?.target ?? 'source') === 'source')
+      return commonPrecondition(root, run, currentInput)
+    return checked
+  }
   const session = readSession(base, path.dirname(run), true)
   if (!/^run-[A-Za-z0-9]+$/.test(path.basename(run))) throw new Error('拒绝非受管局部证据路径。')
   const result = readJson(path.join(run, 'result.json'))
@@ -463,7 +471,10 @@ export function requireEvidenceSet(root, inputs, currentInput, environment) {
   if (new Set(evidence.map((item) => item.run)).size !== evidence.length) {
     throw new Error('重复的 --from 回执不能增加覆盖范围。')
   }
-  return evidence
+  const all = new Map(evidence.map(item => [item.run, item]))
+  for (const proof of evidence) for (const repair of proof.repairs ?? []) all.set(repair.run, repair)
+  if (all.size > 32) throw new Error('完整验收的局部证明及隐式编译修复合计不能超过 32 份。')
+  return [...all.values()]
 }
 
 /** 历史按 mode+fingerprint+故障事件计数；A→B→A 不重置 A 的预算。 */

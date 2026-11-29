@@ -10,6 +10,7 @@ import { measurementInputs } from './ios-evidence-inputs.mjs'
 import { relevantChange, suiteMeasurement } from './ios-measurement-scope.mjs'
 import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { retiredStyleChanges } from './ios-retired-styles.mjs'
+import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
 
 export const digest = (value) =>
   createHash('sha256')
@@ -214,6 +215,8 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
     throw new Error('未知 CI 范围。')
   const change = ['change', 'pull-request'].includes(profile)
   const retired = change ? retiredStyleChanges(root, files, changes) : new Set()
+  const dependencies = new Map(files.filter(file => ['app/package.json', 'app/package-lock.json'].includes(file) && changes?.has(file))
+    .map(file => [file, testOnlyDependencyChange(file, changes.get(file).before, changes.get(file).after, { root, changes })]))
   const chosen = new Set(change ? r.changeBase : (r.profiles[profile] ?? [profile]))
   const reasons = Object.fromEntries([...chosen].map((n) => [n, [profile]]))
   if (change)
@@ -225,7 +228,8 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
       )
       if (hits.length)
         for (const name of rule.suites) {
-          const relevant = remoteSuite(r.suites[name]) ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root))
+          const relevant = remoteSuite(r.suites[name]) && r.suites[name].mode !== 'ios-build'
+            ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root, dependencies))
           if (!relevant.length) continue
           chosen.add(name)
           reasons[name] = [...new Set([...(reasons[name] ?? []), ...relevant])]
@@ -285,7 +289,7 @@ export function changeContents(root, files, base, head) {
     try { return git(root, 'show', revision + ':' + file).toString() }
     catch { return null }
   }
-  return new Map(files.filter(file => /\.(?:ts|css|json)$/.test(file) ||
+  return new Map(files.filter(file => /\.(?:[cm]?[jt]sx?|vue|css|json)$/.test(file) ||
     ['scripts/ios-app.mjs', 'scripts/lib/ios-ci-run.mjs', 'app/ios/App/UITests/DictionaryTouchTests.swift'].includes(file))
     .map(file => {
       const absolute = path.join(root, file)

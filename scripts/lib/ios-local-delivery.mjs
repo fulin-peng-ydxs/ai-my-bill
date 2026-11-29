@@ -10,6 +10,7 @@ import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { verifyManualAcceptance, manualRequirement, readManualAcceptance } from './ios-manual-acceptance.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { leaseArtifact, finishArtifact, registerResultBundles } from './ios-artifacts.mjs'
+import { formalAttempts, recoveryFailureBarrier } from './ios-formal-failures.mjs'
 
 export const notesRef = 'refs/notes/ios-local-evidence'
 const read = file => {
@@ -20,14 +21,7 @@ export const git = (root, ...args) => execFileSync('git', args, {
   cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
 }).trim()
 const catalogDirectory = root => path.join(root, '.local/ios/tmp/ai-agent/ios-ci-local-index')
-const catalogEntries = root => {
-  const directory = catalogDirectory(root)
-  if (!fs.existsSync(directory)) return []
-  resultsDirectory(root, directory)
-  const names = fs.readdirSync(directory).filter(name => /^attempt-[a-f0-9-]{36}\.json$/.test(name))
-  if (names.length > 10000) throw new Error('本地证据索引超过上限，先整理已归档历史。')
-  return names.flatMap(name => read(path.join(directory, name)).entries)
-}
+const catalogEntries = formalAttempts
 const definition = suite => { const { name, reasons, ...value } = suite; return digest(value) }
 function diagnosticLease(root, directory) {
   if (process.env.GITHUB_ACTIONS === 'true' || !fs.existsSync(path.join(root, 'config/ios-artifacts.json'))) return
@@ -100,12 +94,8 @@ export function automaticLocalGate(root, base, options = {}) {
       // Recovery remains mandatory inside ios-smoke. Its formal failure ledger cannot disappear
       // merely because the duplicated standalone execution has been consolidated.
       if (suite.name === 'native-sqlite' && suite.kind === 'full' && suite.mode === 'ios-smoke') {
-        const recovery = rows.filter(r => r.suite === 'recovery' && r.status !== 'passed')
-        const times = recovery.map(r => r.completedAt ?? r.startedAt)
-        if (times.some((time, index) => !Number.isSafeInteger(time) || time <= 0 || time > Date.now() ||
-          !Number.isSafeInteger(recovery[index].startedAt) || recovery[index].startedAt <= 0 || recovery[index].startedAt > time))
-          throw new Error('恢复失败登记时间无效，不能忽略历史屏障。')
-        if (times.length) barriers[suite.name] = Math.max(barriers[suite.name] ?? 0, ...times)
+        const time = recoveryFailureBarrier(rows)
+        if (time) barriers[suite.name] = Math.max(barriers[suite.name] ?? 0, time)
       }
     }
     writeJson(path.join(directory, 'inputs.json'), [...directories])

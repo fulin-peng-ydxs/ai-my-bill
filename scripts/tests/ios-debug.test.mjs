@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { spawn, spawnSync } from 'node:child_process'
 import { swiftCaseInput } from '../lib/ios-execution-inputs.mjs'
+import { controlInputs } from '../lib/ios-verification.mjs'
 import {
   APP_ID,
   RUNTIME,
@@ -33,11 +34,24 @@ function cliProject(t) {
   for (const file of [
     'scripts/ios-app.mjs',
     'scripts/lib',
+    ...controlInputs,
     'app/native-tests/scenarios.json'
   ]) {
     const target = path.join(root, file)
+    if (fs.existsSync(target)) continue
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.cpSync(new URL('../../' + file, import.meta.url), target, { recursive: true })
+  }
+  // Engineering now snapshots complete common-check inputs before delegating.
+  for (const directory of ['app/src', 'app/test-support', 'app/ios/App', 'scripts/tests'])
+    fs.mkdirSync(path.join(root, directory), { recursive: true })
+  for (const file of ['app/package.json', 'app/package-lock.json', 'app/capacitor.config.ts',
+    'app/vite.config.ts', 'app/tsconfig.json', 'app/tsconfig.tools.json', 'scripts/normalize-capacitor-spm.mjs']) {
+    const target = path.join(root, file)
+    if (!fs.existsSync(target)) {
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.copyFileSync(new URL('../../' + file, import.meta.url), target)
+    }
   }
   return root
 }

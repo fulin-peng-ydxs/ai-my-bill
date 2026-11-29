@@ -725,7 +725,7 @@ test('真实 debug check 构建入口关联成功外层终态，可消费且不�
   assert.ok(result.invocation)
   assert.ok(result.ownerPid>1)
   const proofs=standaloneCompilerProofs(p.root,inputHash(p.root))
-  assert.equal(proofs.length,1)
+  assert.equal(proofs.length,1, JSON.stringify({ result, terminal: JSON.parse(fs.readFileSync(path.join(p.root, result.invocation))) }))
   assert.equal(proofs[0].run,path.relative(p.root,run))
   assert.ok(proofs[0].stages['check/app-build']>=result.startedAt)
   const terminal=path.join(p.root,result.invocation), old=fs.readFileSync(terminal,'utf8')
@@ -1130,6 +1130,7 @@ node scripts/lib/ios-verification.mjs phase common "$MYBILL_FULL_ATTEMPT" check 
   const run = fs.readdirSync(p.base).find((name) => name.startsWith('ios-command-'))
   const receipt = JSON.parse(fs.readFileSync(path.join(p.base, run, 'result.json')))
   assert.equal(receipt.status, 'passed')
+  assert.equal(receipt.commonChecks, undefined, '阶段测试不冒充完整公共检查或签发缓存能力')
   assert.deepEqual(
     receipt.timings.map((phase) => phase.stage),
     ['build', 'check']
@@ -1137,6 +1138,32 @@ node scripts/lib/ios-verification.mjs phase common "$MYBILL_FULL_ATTEMPT" check 
   assert.equal(fs.existsSync(path.join(p.base, 'ios-verification-state.json')), false)
   assert.equal(fs.existsSync(path.join(p.base, run, 'active.json')), false)
   assert.throws(() => requireEvidence(p.root, path.join(p.base, run), inputHash(p.root), environment))
+})
+
+test('公共命令外层收尾：内层通过后清理失败不得发布通过，主失败与清理异常同时保留', t => {
+  for (const [exit, cleanupFailure] of [[0, false], [0, true], [1, true]]) {
+    const p = project(t)
+    p.write('scripts/lib/ios-app-full.sh', '#!/bin/bash\nexit ' + exit + '\n')
+    if (cleanupFailure) {
+      const file = 'scripts/lib/ios-artifacts.mjs'
+      const original = fs.readFileSync(path.join(p.root, file), 'utf8')
+      const signature = 'export function registerResultBundles(root, relative, failed) {'
+      assert.ok(original.includes(signature))
+      p.write(file, original.replace(signature, signature + '\nthrow new Error("CONTROLLED_CLEANUP_FAILURE")'))
+    }
+    const result = p.run(['common'], { GITHUB_ACTIONS: 'false' })
+    assert.equal(result.status, exit || Number(cleanupFailure), result.stderr)
+    const name = fs.readdirSync(p.base).find(name => name.startsWith('ios-invocation-'))
+    const outer = JSON.parse(fs.readFileSync(path.join(p.base, name, 'result.json')))
+    const inner = JSON.parse(fs.readFileSync(path.join(p.root, outer.common.run, 'result.json')))
+    assert.equal(inner.status, exit ? 'failed' : 'passed')
+    assert.equal(outer.status, exit || cleanupFailure ? 'failed' : 'passed')
+    assert.equal(outer.cleanupCompleted, !cleanupFailure)
+    assert.ok(outer.finishedAt >= inner.finishedAt)
+    assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false, '前项收尾失败仍释放本轮锁')
+    if (cleanupFailure) assert.match(outer.cleanupErrors.join('\n'), /CONTROLLED_CLEANUP_FAILURE/)
+    if (exit) assert.ok(outer.error, '保留主执行失败，不由清理异常覆盖')
+  }
 })
 
 test('完整失败后局部发现另一层故障，两层相关修复均须覆盖', (t) => {

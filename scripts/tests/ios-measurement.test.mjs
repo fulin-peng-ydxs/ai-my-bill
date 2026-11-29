@@ -942,7 +942,7 @@ function compilerCheck(p, time, name='compiler') {
   const relative='.local/ios/tmp/ai-agent/ios-check-'+name, run=path.join(p.root,relative)
   const invocation='.local/ios/tmp/ai-agent/ios-invocation-'+name+'/result.json'
   const definition=checkDefinition(p.root,run,'app-build')
-  const terminal={scope:'invocation',mode:'debug check',status:'passed',ownerPid:999995,startedAt:time,finishedAt:time+30}
+  const terminal={scope:'invocation',mode:'debug check',status:'passed',cleanupCompleted:true,ownerPid:999995,startedAt:time,finishedAt:time+30}
   const result={scope:'partial',check:'app-build',status:'passed',options:{},inputHash:inputHash(p.root),
     startedAt:time+1,completedAt:time+20,ownerPid:terminal.ownerPid,invocation,
     command:{program:definition.program,args:definition.args,exit:0},coverage:[target],
@@ -963,6 +963,8 @@ test('独立构建真实成功可消费；外层失败、取消、错命令、�
   assert.equal(inspect().failureTimes['case/'+ids[0]],time)
   assert.equal(inspect().repairs[0].run,relative)
   for(const mutate of [()=>{terminal.status='failed'},()=>{terminal.cancelled=true},()=>{terminal.mode='debug run'},
+    ()=>{delete terminal.cleanupCompleted},()=>{terminal.cleanupCompleted=false},
+    ()=>{terminal.cleanupErrors=['cleanup failed']},()=>{terminal.cleanupErrors='invalid'},
     ()=>{terminal.check.run='another-check'},()=>{terminal.check.name='resources'},()=>{terminal.check.inputHash='0'.repeat(64)},
     ()=>{result.cancelled=true},()=>{result.ownerPid=12345},()=>{result.command.exit=1},()=>{result.command.args=[]},
     ()=>{result.timings[0].status='skipped'},()=>{result.timings[0].finishedAt=time+21},

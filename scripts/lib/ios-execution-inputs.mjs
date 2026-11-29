@@ -8,6 +8,9 @@ import { compatibilityProducerPinsDigest } from './ios-execution-compat-policy.m
 import { scopedSource, interactionCase, legacyProducerSource, isolatedInteraction } from './ios-scenario-dependencies.mjs'
 import { capacityModules, capacityModuleInput, capacityExecutionIsolated } from './ios-capacity-scope.mjs'
 import { bootProgramInput } from './ios-boot-scope.mjs'
+import { uiSourceScope, uiPageSeeds, uiScopePolicyInput } from './ios-ui-dependencies.mjs'
+import { nativeDependencyInput } from './ios-dependency-inputs.mjs'
+import { dependencyUsage } from './ios-dependency-usage.mjs'
 
 const scopedPolicySha = 'd9836315f57faecc7aa4bcfb677aa71a1b3ed11751390c73d60a185df18d54c2'
 const scopedPolicyPath = 'scripts/lib/ios-scenario-dependencies.mjs'
@@ -170,10 +173,11 @@ function trustedScopePolicy(root) {
   return fs.existsSync(file) && createHash('sha256').update(bytes(file)).digest('hex') === scopedPolicySha
 }
 
-function filesInput(root, inputs, omit = () => false, interaction = false, capacity = false, boot = false) {
+function filesInput(root, inputs, omit = () => false, interaction = false, capacity = false, boot = false, scope, ui = false, projectDependencies = false, dependencyContext) {
   const trusted = trustedScopePolicy(root), isolated = trusted && isolatedInteraction(root)
   const projection = legacyProjection(root, inputs), rows = []
   const isolatedCapacity = !projection && !capacity && capacityExecutionIsolated(root)
+  dependencyContext ??= projectDependencies ? { root, usage: dependencyUsage({ root }) } : undefined
   const visit = relative => {
     if (generated(relative) || relative.split('/').includes('__pycache__') || omit(relative)) return
     if (isolated && !interaction && relative === 'scripts/fixtures/ios_interaction.py') return
@@ -187,43 +191,57 @@ function filesInput(root, inputs, omit = () => false, interaction = false, capac
     if (stat.isSymbolicLink()) throw new Error('测量输入不能使用符号链接：' + relative)
     if (stat.isDirectory()) for (const name of fs.readdirSync(file).sort()) visit(relative + '/' + name)
     else if (stat.isFile()) {
+      if (scope && relative.startsWith('app/src/') && !scope.files.has(relative)) {
+        if (scope.globals.has(relative)) rows.push([relative, stat.mode & 0o111, JSON.stringify(scope.globals.get(relative))])
+        return
+      }
       const raw = projection?.[relative] ? Buffer.from(projection[relative].content) : relative === ciProducerPath ? ciProducerBytes(root)
         : relative === verificationPath ? Buffer.from(verificationProducerInput(fs.readFileSync(file, 'utf8'))) : fs.readFileSync(file)
       let scoped = trusted ? scopedSource(relative, raw, interaction) : raw
+      if (scope && relative === 'scripts/lib/ios-ui-dependencies.mjs')
+        scoped = Buffer.from(uiScopePolicyInput(scoped.toString('utf8'), scope.caseName))
       if (isolatedCapacity && capacityModules.includes(relative))
         scoped = capacityModuleInput(root, relative, new Set(common.filter(file => !capacityModules.includes(file))))
       if (!projection && boot && relative === 'scripts/ios-app.mjs') scoped = Buffer.from(bootProgramInput(raw.toString('utf8')) ?? raw)
+      if (projectDependencies && ['app/package.json', 'app/package-lock.json'].includes(relative)) {
+        try { scoped = Buffer.from(nativeDependencyInput(relative, scoped.toString('utf8'), dependencyContext)) }
+        catch { /* Unknown dependency graphs retain their exact bytes. */ }
+      }
       rows.push([relative, stat.mode & 0o111, scoped.toString('base64')])
     }
     else throw new Error('测量输入不是普通文件：' + relative)
   }
   const selected = projection ? inputs : [...inputs.filter(file => !consumerAliases.includes(file)), ...producerPaths, compatibilityPath, scopedPolicyPath,
+    ...(ui ? ['scripts/lib/ios-ui-dependencies.mjs'] : []),
+    ...(projectDependencies ? ['scripts/lib/ios-dependency-inputs.mjs', 'scripts/lib/ios-dependency-usage.mjs', 'scripts/lib/ios-dependency-loaders.mjs'] : []),
     'scripts/lib/ios-capacity-scope.mjs', 'scripts/lib/ios-boot-scope.mjs']
   ;[...new Set(selected)].sort().forEach(visit)
   return projection ? hash(rows) : hash([2, rows])
 }
 
 /** Runtime execution scopes exclude tool regression sources, documentation and routing policy. */
-function uiExecutionInput(root, interaction = false) {
+function uiExecutionInput(root, id, dependencyContext) {
+  const interaction = interactionCase(id), scope = uiSourceScope(root, id)
   return filesInput(root, [...common, 'app/src', 'app/index.html', 'app/public',
     'app/test-support', 'app/ios/App',
     'scripts/fixtures', 'scripts/normalize-capacitor-spm.mjs',
     'scripts/verify-ios-resources.mjs', 'scripts/ios-storage-policy.mjs'],
   file => /\.spec\.ts$/.test(file) || file === swiftPath ||
-    (file.startsWith('app/ios/App/NativeTests/') && !file.endsWith('/OwnedSimulatorTestContext.swift')) || file.startsWith('app/ios/App/CapacityTests/'), interaction)
+    (file.startsWith('app/ios/App/NativeTests/') && !file.endsWith('/OwnedSimulatorTestContext.swift')) || file.startsWith('app/ios/App/CapacityTests/'), interaction, false, false, scope, true, true, dependencyContext)
 }
 
 export function caseMeasurement(root, id, execution) {
   if (id.startsWith('NativeTests/')) return hash([1, id, suiteMeasurement(root, { kind: 'full', mode: 'ios-smoke' })])
-  execution ??= uiExecutionInput(root, interactionCase(id))
+  execution ??= uiExecutionInput(root, id)
   return hash([1, execution, id, swiftCaseInput(fs.readFileSync(path.join(root, swiftPath), 'utf8'), id.split('/').at(-1))])
 }
 
 export function caseMeasurements(root, ids) {
   const scopes = new Map()
+  const dependencyContext = ids.some(id => !id.startsWith('NativeTests/')) ? { root, usage: dependencyUsage({ root }) } : undefined
   return Object.fromEntries(ids.map(id => {
-    const key = interactionCase(id)
-    if (!id.startsWith('NativeTests/') && !scopes.has(key)) scopes.set(key, uiExecutionInput(root, key))
+    const key = JSON.stringify([interactionCase(id), uiPageSeeds(id, root)])
+    if (!id.startsWith('NativeTests/') && !scopes.has(key)) scopes.set(key, uiExecutionInput(root, id, dependencyContext))
     return [id, caseMeasurement(root, id, scopes.get(key))]
   }))
 }
@@ -238,10 +256,12 @@ export function suiteMeasurement(root, suite) {
     ? [...common.filter(file => !(isolatedBoot && file === 'scripts/lib/ios-app-full.sh')), 'scripts/lib/ios-boot-proof.mjs']
     : [...common, 'app/src', 'app/public', 'app/index.html', 'app/ios/App', 'app/native-tests',
       'app/test-support', 'app/vitest.config.ts', 'scripts/fixtures', 'scripts/lib/ios-ci-run.mjs',
+      'scripts/lib/ios-common-checks.mjs',
       'scripts/verify-ios-resources.mjs', 'scripts/normalize-capacitor-spm.mjs', 'scripts/ios-storage-policy.mjs']
   // 性能判据只影响规模证据；以后修改阈值不应使无关页面或 SQLite 证据失效。
   const capacity = suite.kind === 'scenario' && /^scale-\d+$/.test(suite.scenario)
   if (capacity)
     inputs.push('config/ios-simulator-performance.json', 'scripts/lib/ios-simulator-performance.mjs')
-  return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'), false, capacity, boot)
+  return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'), false, capacity, boot,
+    undefined, false, suite.kind === 'full' && suite.mode === 'ios-smoke')
 }

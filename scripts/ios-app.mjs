@@ -44,6 +44,8 @@ import {
 } from './lib/ios-verification.mjs'
 
 import { checkNames, checkDefinition } from './lib/ios-checks.mjs'
+import { captureCommonChecks, restoreCommonChecks, hasCommonCheckStages } from './lib/ios-common-checks.mjs'
+import { completeInvocation } from './lib/ios-evidence-terminal.mjs'
 import { spawnManaged, finishCleanup } from './lib/ios-processes.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
 import { partialMeasurement, finishPartialMeasurement, registerPartial } from './lib/ios-local-partials.mjs'
@@ -485,6 +487,7 @@ async function runPartial(session, selected, toolchain, requested) {
         env: {
           ...process.env,
           MYBILL_FULL_SESSION: session.directory,
+          MYBILL_COMMON_REUSED: '',
           MYBILL_FULL_ATTEMPT: run,
           MYBILL_RECOVERY_PHASES: selected.recoveryPhases.join(',')
         }
@@ -788,13 +791,13 @@ async function main(args) {
     const guarded = ['ios-smoke', 'ios-touch'].includes(args[0])
     const options = {}
     const evidencePaths = []
-    if (!full.includes(args[0]) || (!guarded && args.length !== 1))
+    if (!full.includes(args[0]))
       throw new Error(
-        '用法：common|ios-build；ios-smoke|ios-touch --from RUN_DIRECTORY [--from OTHER_RUN] [--session PATH]；debug list|create|run|suspend|close'
+        '用法：common|ios-build [--common-from RUN_DIRECTORY]；ios-smoke|ios-touch --from RUN_DIRECTORY [--from OTHER_RUN] [--session PATH] [--common-from RUN_DIRECTORY]；debug list|create|run|suspend|close'
       )
     for (let i = 1; i < args.length; i += 2) {
       if (
-        !['--session', '--from'].includes(args[i]) ||
+        !['--session', '--from', '--common-from'].includes(args[i]) ||
         !args[i + 1] ||
         (args[i] !== '--from' && Object.hasOwn(options, args[i]))
       )
@@ -804,6 +807,7 @@ async function main(args) {
     }
     if (guarded && !evidencePaths.length)
       throw new Error('完整验收前必须先通过局部验证，并用 --from RUN_DIRECTORY 指定成功证据。')
+    if (!guarded && (evidencePaths.length || options['--session'])) throw new Error('工程入口不接受设备或局部过滤。')
     const session = options['--session'] ? readSession(temporary, options['--session']) : undefined
     const scriptPath = path.join(root, 'scripts/lib/ios-app-full.sh')
     const script = fs.readFileSync(scriptPath, 'utf8')
@@ -831,8 +835,14 @@ async function main(args) {
     }
     if (!guarded) writeJson(path.join(attempt.run, 'active.json'), { mode: args[0], ownerPid: process.pid })
     const observer = observeFull({ ...attempt, root, evidenceRoot: temporary })
-    // 设备可借用，验收范围与资源生成不能借用局部结果；子流程再次核对真实设备后才重置 App。
+    // 公共工程阶段可核验后复用；完整原生/业务范围不变，子流程重新核对设备后才重置 App。
     try {
+      const beforeInput = inputHash(root)
+      if (invocation) {
+        attempt.invocation = path.relative(root, path.join(invocation.run, 'result.json'))
+        invocation.common = { run: path.relative(root, attempt.run), input: beforeInput }
+      }
+      if (options['--common-from']) attempt.commonReuse = restoreCommonChecks(root, options['--common-from'], attempt)
       if (invocation) invocation.phase = 'execution'
       if (guarded) console.log(`完整验收记录：${attempt.run}`)
       const nativeDirectory = retentionEnabled ? ownedTemporary(temporary, 'native-') : ''
@@ -845,11 +855,15 @@ async function main(args) {
           ...process.env,
           MYBILL_NATIVE_ARTIFACT: nativeDirectory,
           MYBILL_FULL_SESSION: session?.directory ?? '',
+          MYBILL_COMMON_REUSED: attempt.commonReuse ? 'yes' : '',
           MYBILL_FULL_ATTEMPT: attempt.run
         }
       })
       if (fs.readFileSync(scriptPath, 'utf8') !== script)
         throw new Error('完整流程脚本在执行期间变化；快照已执行，但不能认定当前脚本通过。')
+      if (inputHash(root) !== beforeInput) throw new Error('公共检查执行期间输入变化。')
+      const completed = { timings: finishPhases(attempt.run) }
+      if (hasCommonCheckStages(completed)) attempt.commonChecks = captureCommonChecks(root, completed)
       if (guarded && verificationHash(root, toolchain) !== fingerprint)
         throw new Error('完整验收期间源码、测试或执行器变化，不能认定当前版本通过。')
       deadline?.remaining()
@@ -1117,6 +1131,8 @@ try {
         const cacheInputs = builds ? ['.local/ios/DerivedData', '.local/ios/SourcePackages'] :
           packagedResources ? ['.local/ios/DerivedData'] : []
         artifactLeases.push(...leaseArtifactInputs(root, [...cacheInputs,
+          ...args.flatMap((argument, index) => ['--from', '--common-from'].includes(argument) && args[index + 1]
+            ? [path.relative(root, path.resolve(args[index + 1]))] : []),
           ...(args.includes('--session') ? [path.relative(root, path.resolve(args[args.indexOf('--session') + 1]))] : [])]))
         // Maintenance failures cannot turn an executed test into success or hide its primary failure.
         try { await maintainArtifacts(root, { closeSession: async directory => {
@@ -1146,27 +1162,16 @@ try {
   console.error(errorMessage(error))
   process.exitCode = interrupted === 'SIGINT' ? 130 : interrupted ? 143 : 1
 } finally {
-  try {
-    if (invocation)
-      writeJson(path.join(invocation.run, 'result.json'), {
-        ...invocation,
-        finishedAt: Date.now(),
-        deadline: deadline.snapshot()
-      })
-  } finally {
-    const close = action => {
-      try { action() }
-      catch (error) {
-        console.error('产物登记收尾失败：' + errorMessage(error))
-        process.exitCode ||= 1
-      }
-    }
-    for (const relative of artifactRuns)
-      close(() => registerResultBundles(root, relative, invocation?.status !== 'passed'))
-    for (const id of new Set(artifactIds))
-      close(() => finishArtifact(root, id, { failed: invocation?.status !== 'passed' }))
-    for (const id of new Set(artifactLeases))
-      close(() => releaseArtifact(root, id))
-    if (locked) fs.rmSync(lock, { recursive: true })
+  const terminal = completeInvocation(invocation, [
+    ...artifactRuns.map(relative => ({ failed }) => registerResultBundles(root, relative, failed)),
+    ...[...new Set(artifactIds)].map(id => ({ failed }) => finishArtifact(root, id, { failed })),
+    ...[...new Set(artifactLeases)].map(id => () => releaseArtifact(root, id)),
+    ...(locked ? [() => fs.rmSync(lock, { recursive: true })] : [])
+  ], { cancelled: Boolean(interrupted) })
+  for (const error of terminal.cleanupErrors ?? []) {
+    console.error('产物登记收尾失败：' + error)
+    process.exitCode ||= 1
   }
+  if (terminal.cancelled) process.exitCode ||= interrupted === 'SIGINT' ? 130 : 143
+  if (invocation) writeJson(path.join(invocation.run, 'result.json'), { ...terminal, deadline: deadline.snapshot() })
 }

@@ -5,13 +5,16 @@
 | [README](../README.md) | 离线 App 使用、安装与开发入口 |
 | [AGENTS](../AGENTS.md) | 工程、协作与文档维护规则 |
 | [DESIGN](../DESIGN.md) | 保留原页面的视觉、交互、组件与响应式契约 |
-| [总体架构](architecture/architecture-decisions.md) | 原生入口、SQLite 生命周期、本地业务/文件闭环及验证工具机制 |
+| [系统架构](architecture/architecture-decisions.md) | 模块关系、运行链路、本地账本与数据恢复机制 |
+| [CI 与验证工具架构](architecture/ci-verification.md) | 规划、输入依赖、隔离缓存、可信结果与进程生命周期 |
+| [版本与发布架构](architecture/release-architecture.md) | 版本分配、随包构建、签名候选与交付归档机制 |
 | [环境配置](architecture/environment-configuration.md) | 工具链、测试配置、私密材料与证据位置 |
-| [开发验证规范](testing/guide.md) | 选测、CI、失败锁、模拟器与真机边界 |
+| [开发验证规范](testing/guide.md) | 局部验证、失败锁、模拟器与真机边界 |
+| [CI 选测与维护](testing/guide.md#统一套件按需-ci-与最终验收) | 套件登记、触发/维护、公共检查复用、本地与远端双门禁及最终验收 |
 
 ## 技术架构
 
-当前机制由上述总体架构和环境配置维护，代码、迁移、锁文件及实际报告是事实依据。旧 Web、服务器部署与 OpenAPI 不再是当前工程入口。
+系统运行、验证工具和版本发布分别由上述专题维护；环境配置集中维护变量与加载规则，测试规范维护操作与验收判据。代码、迁移、锁文件及实际报告是事实依据。旧 Web、服务器部署与 OpenAPI 不再是当前工程入口。
 
 ## 历史归档
 

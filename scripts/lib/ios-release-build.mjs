@@ -8,6 +8,7 @@ import { runCommand } from './ios-processes.mjs'
 import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, archiveFiles, assertBuildNotReused } from './ios-release.mjs'
 import { productionIdentity, readManualAcceptance } from './ios-manual-acceptance.mjs'
 import { assertArtifactSpace, registerArtifact, moveArtifact, publishArtifact, finishArtifact } from './ios-artifacts.mjs'
+import { verifyFinalCandidate } from './ios-release-final.mjs'
 
 // 保留既有消费方入口，准备与实际出包始终复用同一占号校验。
 export { assertBuildNotReused } from './ios-release.mjs'
@@ -159,7 +160,7 @@ function privateDirectory(root, segments) {
 /** Promote the tested bytes without compiling/signing another package or changing its original manifest. */
 export function promoteCandidate(root, directory, pr, signers, readPull = number => jsonText(execFileSync('gh',
   ['pr', 'view', number, '--json', 'state,headRefOid,mergeCommit,statusCheckRollup,url,baseRefName'],
-  { cwd: root, encoding: 'utf8', timeout: 30000 }))) {
+  { cwd: root, encoding: 'utf8', timeout: 30000 })), { finalDirectory, verifyFinal = verifyFinalCandidate } = {}) {
   const manifest = verifyReleaseArchive(directory), production = productionIdentity(root)
   if (execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8', timeout: 10000 }).trim())
     throw new Error('正式归档要求干净提交。')
@@ -167,6 +168,7 @@ export function promoteCandidate(root, directory, pr, signers, readPull = number
   const acceptance = readManualAcceptance(root, { ...production, required: true }, signers)
   if (acceptance.payload.artifactHash !== manifest.artifactHash || Date.parse(manifest.profileExpiresAt) <= Date.now())
     throw new Error('正式归档必须采用已人工验收且签名有效的同一制品。')
+  const finalEvidence = verifyFinal(root, finalDirectory, production)
   const base = privateDirectory(root, ['.local', 'ios', 'releases', production.commit,
     `${manifest.version}-${manifest.build}-${manifest.signing}`])
   const saveDelivery = (id, final) => {
@@ -175,8 +177,9 @@ export function promoteCandidate(root, directory, pr, signers, readPull = number
       const original = json(file)
       if (original.artifactHash !== manifest.artifactHash || original.source?.commit !== production.commit ||
           original.pr?.url !== pull.url) throw new Error('已有交付关联不匹配，拒绝覆盖。')
+      if (!original.finalEvidence) throw new Error('既有交付未登记最终验收；保留原历史记录，不覆盖补写。')
     } else write(file, { schema: 1, artifact: path.relative(root, final),
-      artifactHash: manifest.artifactHash, acceptedRecord: acceptance, source: production,
+      artifactHash: manifest.artifactHash, acceptedRecord: acceptance, source: production, finalEvidence,
       pr: { url: pull.url, gates }, createdAt: new Date().toISOString() })
     return final
   }
