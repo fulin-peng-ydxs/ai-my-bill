@@ -51,6 +51,8 @@ iOS 集中复核可在同一受管会话选择 `ios-review`、`ios-interaction` 
 
 从图标进入后先等待本地账本初始化，成功后显示“记一笔、报表、明细、我的”。新账本可从“选项管理”维护字典，再录入一笔收支并在明细中核对。打开失败保留原账本，沿页面提示重试；不删除数据库解决版本不兼容。
 
+真机安装、查看和排障等操作结束后，按[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)关闭本轮目标设备的 Device Hub 预览，再交给用户在手机上完成业务验收。
+
 ## 版本与候选出包
 
 当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前人工验收版为 0.2.0/build4；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。App 版本、构建号、数据库和备份格式分别演进，规则及异常恢复见[架构说明](agent-works/architecture/architecture-decisions.md#版本与恢复兼容)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。稳定交付从 1.0.0 开始，该跨主版本决定不由修复/功能命令自动执行。
@@ -85,7 +87,7 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 
 `candidate` 输出 `.local/ios/candidates/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`，在干净提交上核验版本、资源及真实签名，不等待 PR、不自动安装或启动模拟器。构建预算 20 分钟，取消清理另有最多 10 秒宽限；失败保留 pending 诊断。`personal` 保存签名 App/xcarchive；付费路径由 Xcode 实际导出 IPA 并核验，付费账号真实出包仍待实测。
 
-`install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，把用户实际反馈写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
+`install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，先完成[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)，再交由用户业务验收。收到用户实际反馈后写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
 
 `promote`（别名 `archive`，参数同为候选目录和 PR 编号）核验当前生产内容、人工结果与真实双门禁，直接归档同一制品，不重新编译或重签。旧的 `archive --pr ... --team ...` 构建方式已由 candidate→install→accept→promote 取代。正式制品保存在 `.local/ios/releases/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`；原始候选清单和字节不改写，另在 `.local/ios/deliveries/` 保存门禁及人工验收关联。重签产生新制品，不覆盖已交付包；不自动上传公开 Release。
 
