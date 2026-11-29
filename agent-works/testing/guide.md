@@ -179,7 +179,7 @@ SPM 准备机制见[构建架构](../architecture/architecture-decisions.md#离�
 
 先运行 `npm run artifacts:ios -- plan` 只读列出候选、保护原因与预警；`npm run artifacts:ios -- gc` 执行受管清理。清理前重新检查身份、引用与租约，先登记 retiring 意图再原子改名，失败后按同一身份续作；不跟随内部符号链接，不改写原报告或其摘要。每批最多 20 个对象，达到本批调度预算后留待后续。维护索引只压缩已完成删除的旧条目，不清理验证状态、失败历史或原始验收记录。
 
-回归入口为 `node --test scripts/tests/ios-artifacts.test.mjs`，覆盖容量/时间、当前候选及子缓存租约、原始证据和正式包保护、过时成功附件/混合目标/显式引用、默认和完整结果登记、未知目录/路径拒绝、其他任务保护、删除中断及重复维护；强保护与 30 天修复、压力同时成立时仍不得回收，借用和成功归档不得清除原失败。受控关闭 CLI 由 ios-verification.test.mjs 覆盖真实入口的缓存删除及重复收尾；二者均由既有本地及远端 script-tests 自动发现。真实 release/CI 归档 CLI 在合成目录验证先后顺序及失败保留，回归只清理独立合成目录，不以测试为由清理本机历史数据。当前/混合/未知成功 xcresult、source/simulator/device 资源缓存租约及两种手动门禁成功/失败登记由 ios-artifacts.test.mjs 覆盖；本地门禁计划写入和索引读取异常由 ios-ci.test.mjs 覆盖。
+回归入口为 `node --test scripts/tests/ios-artifacts.test.mjs`，覆盖容量/时间、当前候选及子缓存租约、原始证据和正式包保护、过时成功附件/混合目标/显式引用、默认和完整结果登记、未知目录/路径拒绝、其他任务保护、删除中断及重复维护；强保护与 30 天修复、压力同时成立时仍不得回收，借用和成功归档不得清除原失败。受控关闭 CLI 由 ios-verification.test.mjs 覆盖真实入口的缓存删除及重复收尾；夹具只对子进程显式注入平台，先核验 Linux 守卫拒绝且缓存/会话保持，再以合成 darwin 平台和已替换的 Apple 工具核验正常关闭，在两种 runner 均实际执行，不新增平台跳过、不放宽生产守卫；二者均由既有本地及远端 script-tests 自动发现。真实 release/CI 归档 CLI 在合成目录验证先后顺序及失败保留，回归只清理独立合成目录，不以测试为由清理本机历史数据。当前/混合/未知成功 xcresult、source/simulator/device 资源缓存租约及两种手动门禁成功/失败登记由 ios-artifacts.test.mjs 覆盖；本地门禁计划写入和索引读取异常由 ios-ci.test.mjs 覆盖。
 
 #### iOS 交互与容量复核
 

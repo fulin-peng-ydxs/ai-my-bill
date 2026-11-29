@@ -1005,8 +1005,21 @@ test('受控真实关闭入口删除本轮缓存后成功收尾，重复关闭�
   p.write(relative + '/DerivedData/build', 'controlled cache')
   registerArtifact(p.root, relative, { kind: 'session', active: false })
   registerArtifact(p.root, relative + '/DerivedData', { kind: 'cache', active: false })
+  // Only this fixture's child process receives a synthetic platform; xcrun/Xcode
+  // already resolve to project()'s tool doubles. Keep the real Linux refusal too.
+  const linux = p.write('.local/platform-linux.mjs', "Object.defineProperty(process, 'platform', { value: 'linux' });\n")
+  const darwin = p.write('.local/platform-darwin.mjs', "Object.defineProperty(process, 'platform', { value: 'darwin' });\n")
+  const denied = p.run(['debug', 'close', '--session', p.session], {
+    GITHUB_ACTIONS: 'false', NODE_OPTIONS: '--import=' + linux
+  })
+  assert.equal(denied.status, 1, denied.stderr)
+  assert.match(denied.stderr, /原生调试需要 macOS/)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(p.session, 'test-context.json'))).state, 'open')
+  assert.equal(fs.readFileSync(path.join(p.session, 'DerivedData/build'), 'utf8'), 'controlled cache')
   for (let index = 0; index < 2; index++) {
-    const result = p.run(['debug', 'close', '--session', p.session], { GITHUB_ACTIONS: 'false' })
+    const result = p.run(['debug', 'close', '--session', p.session], {
+      GITHUB_ACTIONS: 'false', NODE_OPTIONS: '--import=' + darwin
+    })
     assert.equal(result.status, 0, result.stderr)
     assert.equal(JSON.parse(fs.readFileSync(path.join(p.session, 'test-context.json'))).state, 'closed')
     assert.equal(fs.existsSync(path.join(p.session, 'DerivedData')), false)
