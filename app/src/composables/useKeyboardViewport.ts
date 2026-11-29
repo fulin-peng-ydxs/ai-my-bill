@@ -30,8 +30,11 @@ function update(): void {
     || (active instanceof globalThis.HTMLInputElement && !active.readOnly
       && !['button', 'checkbox', 'radio', 'submit', 'range'].includes(active.type))
   const wasOpen = keyboardOpen.value
+  const gap = viewport ? layoutHeight - viewport.height : 0
+  // 完整键盘切换到镜像工具栏时仍可能继续原生输入；只有视口完全恢复才结束焦点。
+  // 初始仅有工具栏仍不算完整键盘；一像素容差避免小数尺寸残差延续旧状态。
   keyboardOpen.value = Boolean(viewport && viewport.scale === 1 && (editing || wasOpen)
-    && layoutHeight - viewport.height > 150)
+    && (gap > 150 || (wasOpen && editing && gap > 1)))
   if (keyboardOpen.value) cancelRecovery()
   if (wasOpen && !keyboardOpen.value) {
     const shell = globalThis.document.querySelector<globalThis.HTMLElement>('.app-shell')

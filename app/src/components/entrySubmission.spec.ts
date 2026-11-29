@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ExpenseEntryForm from './ExpenseEntryForm.vue'
 import IncomeEntryForm from './IncomeEntryForm.vue'
@@ -7,6 +7,8 @@ import { LocalError } from '../domain/localError'
 import { createPinia } from 'pinia'
 import type { ExpenseResponse } from '../api/expenses'
 import type { IncomeResponse } from '../api/incomes'
+import type { DailyTemplateSelection } from '../api/dailyTemplates'
+import { createIncome } from '../api/incomes'
 
 const api = vi.hoisted(() => ({ expense: vi.fn(), income: vi.fn(), latestExpense: vi.fn(), latestIncome: vi.fn() }))
 vi.mock('../api/expenses', () => ({ updateExpense: api.expense, getExpense: api.latestExpense, createExpense: vi.fn(),
@@ -31,6 +33,8 @@ afterEach(() => {
   dispose()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
+  vi.mocked(createIncome).mockReset()
   Object.values(api).forEach(mock => mock.mockReset())
 })
 async function settle() {
@@ -60,6 +64,45 @@ async function mount(kind: 'expense' | 'income') {
 }
 
 describe('原收支表单消费本地错误与版本', () => {
+  it('收入保存并继续显示准确成功提示；五秒关闭提示后仍保留保存摘要与撤销入口', async () => {
+    vi.useFakeTimers()
+    vi.mocked(createIncome).mockResolvedValue(income)
+    const host = document.createElement('div')
+    document.body.append(host)
+    const props = reactive<{ templateRevision: number, templateSelection?: DailyTemplateSelection }>({ templateRevision: 0 })
+    const app = createApp({ render: () => h(IncomeEntryForm, props) })
+    app.use(createPinia())
+    dispose = () => { app.unmount(); host.remove() }
+    app.mount(host)
+    await settle()
+    // 在草稿恢复后沿正式模板入口填充，不直接修改组件内部状态。
+    props.templateSelection = { id: 'template', entryType: 'INCOME', displayName: '工资', incomeName: '工资',
+      incomeAmount: '1000.00', payerId: 'company', payerName: '合成公司', incomeCategoryId: 'salary',
+      incomeCategoryName: '工资', fundingChannelId: 'cash', fundingChannelName: '现金', unavailableFields: [] }
+    props.templateRevision = 1
+    await settle()
+    const continueButton = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === '保存并继续')!
+    continueButton.click()
+    await settle()
+    expect(createIncome).toHaveBeenCalledTimes(1)
+    expect(createIncome).toHaveBeenCalledWith(expect.objectContaining({ incomeName: '工资', amount: '1000' }), expect.any(String))
+    expect(document.querySelector('.app-toast[role="status"]')?.textContent).toContain('收入已保存，可撤销本次保存。')
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(document.querySelector('.app-toast')).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(document.querySelector('.app-toast')?.hasAttribute('inert')).toBe(true)
+    // Vue 的退场节点在两帧后移除；五秒边界先核对不可交互，再核对 DOM 回收。
+    await vi.advanceTimersByTimeAsync(50)
+    expect(document.querySelector('.app-toast')).toBeNull()
+    const summary = host.querySelector('.saved-entry-summary')!
+    expect(summary.textContent).toContain('刚刚保存')
+    expect(summary.textContent).toContain('工资')
+    expect(summary.textContent).toContain('1,000')
+    expect(summary.textContent).toContain('合成公司 · 工资 · 现金')
+    expect(summary.querySelector('button')?.textContent).toBe('撤销')
+    expect(summary.querySelector('button')?.disabled).toBe(false)
+    expect(host.querySelector<HTMLInputElement>('#income-amount')?.value).toBe('')
+  })
   it('编辑单价重算计算额，保留手动实付', async () => {
     const { host } = await mount('expense')
     const price = host.querySelector<HTMLInputElement>('#expense-unit-price')!

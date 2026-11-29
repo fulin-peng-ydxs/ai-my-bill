@@ -1,0 +1,45 @@
+{
+  "source": "6c71cf3143992be4ddba8d71f6b16b717d04f313",
+  "version": "0.1.0",
+  "build": 3,
+  "schemaVersion": 9,
+  "backupFormatVersion": 1,
+  "files": {
+    "app/src/data/migrations/0001_initial.sql": "1bf2f217451dea0d9a23a29b191af6384bef65f548189f73f1f558be6eef4289",
+    "app/src/data/migrations/0001_schema.json": "b5553b1198600d93aed555c1a6abe9648bc7bb8bff0fc5a7d5088dd5f33913a6",
+    "app/src/data/migrations/0002_dictionary_governance.sql": "d8ea9c5fa009634e985b4eee3a0cb29dfc2dfbc379f86a2d098f91711437dca7",
+    "app/src/data/migrations/0002_schema.json": "bc2f4ef2eb0bd943feb38f23588a726e58f30b9ec7da325bd210bed5347387c2",
+    "app/src/data/migrations/0003_ledger_writes.sql": "821d41bccaca8a459b8e0e50c12245170e127369502b40aa2303d8ded029136f",
+    "app/src/data/migrations/0003_schema.json": "27878e32ad3b1fa0628e35bc806844f5aa13e20c24da0be470070b23761c2b4b",
+    "app/src/data/migrations/0004_schema.json": "8b2b0d682b49ce534c52fd41d62cc30d224e0697e5b8655b501fa40b03777f81",
+    "app/src/data/migrations/0004_snapshot_search.sql": "130f7b769d4e44de2451182b26a732f56232e5cfa8b64e2c0ac32626572a99da",
+    "app/src/data/migrations/0004_snapshot_search.ts": "0f916c81376f50a4fe8797ec6837a23fc28e036d91d4c3bdded2f963d97b44ba",
+    "app/src/data/migrations/0005_personal_state.sql": "4664f17918652504c3f7861bb6819a8075fea0c2ddc5903a7040c72530f56368",
+    "app/src/data/migrations/0005_schema.json": "099ca1b6d6495fc53a6f59bbb229d091664c6b2f2b4c2775d5532f2eb2c92719",
+    "app/src/data/migrations/0006_adjustment_lifecycle.sql": "9fef862c90ca0fd6e4906be481bd12e0c6a4d445f13cfb0c9739901c5fe80af4",
+    "app/src/data/migrations/0006_schema.json": "2f6c42a5a5ee001677126e5650b1931b4b16667f58c9e7e37c9ac90d7fed3eee",
+    "app/src/data/migrations/0007_ledger_query.sql": "9d21dd376b58e606c9a723ea39b64dd23a2fe77d0a7ace8383cb5d3e3ff7829d",
+    "app/src/data/migrations/0007_ledger_query.ts": "0458a8b19412185d9bc0f70d5fa0db90060866a030b70d31dea4d7fed74f0e09",
+    "app/src/data/migrations/0007_schema.json": "e5b67063aae3699002ca9a9c4ddbea0f3042720202a36afac3f27e88045c0ffd",
+    "app/src/data/migrations/0008_report_dimensions.sql": "f8736115e40c8cd2258869572ce4dda06f2294f80f202fde1c3ce07e69861ae2",
+    "app/src/data/migrations/0008_schema.json": "fee31b423ebfd81978c2b30d81bb4c09f718f0d7dc15c92f98f5120a670ea3c6",
+    "app/src/data/migrations/0009_csv_export.sql": "4dc8826f662b7a26ca24fdb42c576f989c17a9759a67110e085be3cab8e3ea6a",
+    "app/src/data/migrations/0009_schema.json": "ac3625416fe3a737deecc380bf00bb59941d1828cb39aec0024568761cd3bc0f",
+    "app/src/domain/dictionaryNameV1.ts": "6fe284aeae5b4735eccabb373d199f1057b82c5ed2ddafc6ad0577ac8d92a076",
+    "app/src/domain/ledgerSearchV1.ts": "2f3a62975ac0db072021b80f49b1b0cb024aa5a8731c9e535e0bd870cbc369fd"
+  },
+  "frozenSections": [
+    {
+      "file": "app/ios/App/App/LedgerDataFiles.swift",
+      "start": "    static let maximum",
+      "end": "    let root:",
+      "sha256": "d12fb299da435927fc06547569febdb345732ec7d9c045fde0c8363eabf39e78"
+    },
+    {
+      "file": "app/ios/App/App/LedgerDataFiles.swift",
+      "start": "    private func key(",
+      "end": "    func requireSpace(",
+      "sha256": "0490d59214ccf175dcc3e0deeff40947e58cf9e8ffd86ad6bb2d3e0ac857e299"
+    }
+  ]
+}

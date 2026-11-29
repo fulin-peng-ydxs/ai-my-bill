@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "build": 4,
+  "bundleId": "com.mybill.offline",
+  "schemaVersion": 9,
+  "backupFormatVersion": 1
+}

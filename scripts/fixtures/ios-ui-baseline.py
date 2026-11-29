@@ -173,7 +173,7 @@ def run(mode, context_file, container, app_hash, data_fixture=None, data_selecti
             assert fixture.stat().st_size <= 16 * 1024 * 1024
             return fixture
         def selected_cases(value):
-            match = re.fullmatch(r'data-((?:5[3-9]|60)(?:,(?:5[3-9]|60))*)', value)
+            match = re.fullmatch(r'data-((?:5[3-9]|60|64|65)(?:,(?:5[3-9]|60|64|65))*)', value)
             assert match
             cases = list(map(int,match[1].split(',')))
             assert len(cases) == len(set(cases))
@@ -232,8 +232,8 @@ def run(mode, context_file, container, app_hash, data_fixture=None, data_selecti
                     db.row_factory = sqlite3.Row
                     empty = db.execute('SELECT count(*) FROM ledger_entry').fetchone()[0] == 0
                     if cases is not None:
-                        assert any(case in cases for case in ([58,59] if empty else [57,59])), '所选用例未获准产生该换库终态'
-                    helpers['check'](db, fixture, [58] if empty else [59], Path(container), defaults)
+                        assert any(case in cases for case in ([58,59] if empty else [57,59,64,65])), '所选用例未获准产生该换库终态'
+                    helpers['check'](db, fixture, [58] if empty else [case for case in (cases or []) if case in [64,65]] or [59], Path(container), defaults)
                 assert current['schemaVersion'] == original['schemaVersion']
                 write_json(transition, {**identity, **current, 'sourceDatasetId': original['datasetId'],
                                         'databaseHash': checksum(database)})

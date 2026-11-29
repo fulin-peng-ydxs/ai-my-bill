@@ -29,6 +29,7 @@ export class LedgerDatabase {
   private readonly queue = new SerialQueue()
   private connection?: NativeDatabase
   private ready = false
+  private existingOnly = false
   private claimed = false
   private maintenance = false
   private queueDuringMaintenance = false
@@ -44,7 +45,7 @@ export class LedgerDatabase {
     private readonly origin?: DatabaseOrigin,
   ) {}
 
-  open(): Promise<void> {
+  open(existingOnly = false): Promise<void> {
     return this.queue.run(async () => {
       if (this.ready) {
         return
@@ -58,6 +59,7 @@ export class LedgerDatabase {
       }
       owners.add(this.name)
       this.claimed = true
+      this.existingOnly = existingOnly
       try {
         await this.connect()
         this.maintenanceRecovery = false
@@ -132,6 +134,24 @@ export class LedgerDatabase {
     }).finally(() => { this.maintenance = false; this.queueDuringMaintenance = false })
   }
 
+  /** 启动失败的关闭窗口：不要求损坏主库能通过 read/open，仍独占同一队列和句柄。 */
+  withRecoveryClosed<T>(task: () => Promise<T>): Promise<T> {
+    if (this.maintenance) return Promise.reject(this.busy())
+    this.maintenance = true
+    return this.queue.run(async () => {
+      if (owners.has(this.name) && !this.claimed) throw this.busy()
+      owners.add(this.name)
+      this.claimed = true
+      this.ready = false
+      this.maintenanceRecovery = true
+      // 关闭失败必须终止，不允许跨过仍活跃的句柄替换文件。
+      await this.closeNativeConnection()
+      const result = await task()
+      await this.recoverMaintenance()
+      return result
+    }).finally(() => { this.maintenance = false })
+  }
+
   /** 每次显式请求最多恢复一次；持续失败保留句柄/所有权，下一次正常重试仍可恢复。 */
   private async recoverMaintenance() {
     await this.closeNativeConnection()
@@ -151,12 +171,13 @@ export class LedgerDatabase {
   private async connect() {
     if (!this.chain.length || this.chain.some((m, i) => m.version !== i + 1)) this.refuse('迁移版本不连续。')
     await this.files.recover?.({ name: this.name })
+    const availability = await this.files.assertAvailable?.({ name: this.name })
     this.connection = await createIosDatabase(this.name, 1)
     await this.connection.open()
     await this.verifyForeignKeys()
     const tables = await this.connection.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
     if (!tables.values?.length) {
-      if (this.origin) this.refuse('备份没有已初始化账本，不能使用默认配置补造。')
+      if (this.origin || this.existingOnly || availability?.initialized) this.refuse('账本缺少已初始化数据，不能使用默认配置补造。')
       await this.initialize()
     }
     else await this.upgrade()

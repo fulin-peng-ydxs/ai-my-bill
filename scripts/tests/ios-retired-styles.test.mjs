@@ -10,6 +10,8 @@ import { requiredLocalSuites } from '../lib/ios-local-delivery.mjs'
 const repository = new URL('../..', import.meta.url).pathname
 const css = 'app/src/styles/tokens.css', keyboard = 'app/src/composables/useKeyboardViewport.ts'
 const baseline = 'app/src/app/uiBaseline.json'
+// Keyboard selector changes retain every real keyboard/overlay consumer, including both recovery entries.
+const keyboardConsumers = ['ui-ios-interaction', 'ui-recovery-snapshot', 'ui-recovery-startup']
 const before = '.admin-page{display:grid}@media (max-width:600px){.auth-card{color:red}}\n.app-shell:not(.admin-shell){display:grid}.active,.admin-search{color:blue}'
 const after = '.app-shell.app-shell{display:grid}.active{color:blue}'
 function fixture(t) {
@@ -30,17 +32,17 @@ function fixture(t) {
   return { root, git, write, base, changes, files: [...changes.keys()] }
 }
 
-test('退役纯删除只保留键盘交互，常规检查与双策略核验不减少；可信检出消费 head blobs', t => {
+test('退役纯删除保留键盘交互和恢复消费者，常规检查与双策略核验不减少；可信检出消费 head blobs', t => {
   const f = fixture(t), r = registry(repository)
   const names = selectSuites(r, 'change', f.files, { root: f.root, changes: f.changes, execution: 'local' }).map(x => x.name)
-  assert.deepEqual(names.filter(n => !['secrets', 'workflow-quality', 'app-common', 'scripts', 'scripts-macos'].includes(n)), ['ui-ios-interaction'])
+  assert.deepEqual(names.filter(n => !['secrets', 'workflow-quality', 'app-common', 'scripts', 'scripts-macos'].includes(n)), keyboardConsumers)
   assert.ok(names.includes('app-common')); assert.ok(names.includes('workflow-quality'))
-  assert.deepEqual(requiredLocalFromPolicies(r, r, f.files, f.changes, f.root).map(x => x.name), ['ui-ios-interaction'])
+  assert.deepEqual(requiredLocalFromPolicies(r, r, f.files, f.changes, f.root).map(x => x.name), keyboardConsumers)
   for (const [file, change] of f.changes) f.write(file, change.after)
   f.git('add', '.'); f.git('commit', '-qm', 'cleanup'); const head = f.git('rev-parse', 'HEAD')
   assert.equal(changeContents(f.root, f.files, f.base, head).get(css).after, after)
   f.git('checkout', '--detach', f.base)
-  assert.deepEqual(requiredLocalSuites(f.root, f.base, head).map(x => x.name), ['ui-ios-interaction'])
+  assert.deepEqual(requiredLocalSuites(f.root, f.base, head).map(x => x.name), keyboardConsumers)
   assert.ok(selectSuites(r, 'change', f.files, { changes: f.changes }).some(x => x.name === 'native-sqlite'))
 })
 
@@ -114,12 +116,12 @@ test('声明 raw 中的 hack、分隔注释和重要性写法不能被简化属�
   }
 })
 
-test('普通声明空白和规则外注释保持合法缩小，当前清理仍只要求三例交互', t => {
+test('普通声明空白和规则外注释保持合法缩小，键盘与恢复消费者仍必需', t => {
   const f = fixture(t)
   f.changes.set(css, { before: '/* .admin-page is retired */' + before + '.active { color : red }', after: after + '.active{color:red}' })
   assert.ok(retiredStyleChanges(f.root, f.files, f.changes).has(css))
   const r = registry(repository)
-  assert.deepEqual(requiredLocalFromPolicies(r, r, f.files, f.changes, f.root).map(suite => suite.name), ['ui-ios-interaction'])
+  assert.deepEqual(requiredLocalFromPolicies(r, r, f.files, f.changes, f.root).map(suite => suite.name), keyboardConsumers)
 })
 
 test('可信基线实际读取 head blob 时也保留注释规则删除及 raw 声明变化的专项', t => {

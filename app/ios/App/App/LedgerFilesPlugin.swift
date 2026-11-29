@@ -117,6 +117,11 @@ public class LedgerFilesPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "LedgerFilesPlugin"
     public let jsName = "LedgerFiles"
     public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "listSnapshots", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "prepareSnapshot", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "releaseSnapshot", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "discardRescue", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "assertAvailable", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "protect", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "snapshot", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getLifecycleState", returnType: CAPPluginReturnPromise),
@@ -128,6 +133,7 @@ public class LedgerFilesPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "pickBackup", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "prepareRestore", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "discardTransfer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearCancellation", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelTransfer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "replaceLedger", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "hashDatabase", returnType: CAPPluginReturnPromise),
@@ -268,6 +274,10 @@ public class LedgerFilesPlugin: CAPPlugin, CAPBridgedPlugin {
                     let sidecar = URL(fileURLWithPath: db.path + suffix)
                     if FileManager.default.fileExists(atPath: sidecar.path) { try self.protectURL(sidecar) }
                 }
+                if call.getString("name") == "ledger" {
+                    let storage = try self.store()
+                    try storage.writeJSON(["initialized":true],storage.root.appendingPathComponent("initialized.json"))
+                }
                 call.resolve(self.protectionEvidence)
             } catch {
                 Logger(subsystem: "com.mybill.offline", category: "storage").error("File protection failed: domain=\((error as NSError).domain, privacy: .public), code=\((error as NSError).code)")
@@ -348,7 +358,7 @@ public class LedgerFilesPlugin: CAPPlugin, CAPBridgedPlugin {
                 stage = "digest"
                 guard try self.digest(copy) == checksum else { throw CocoaError(.fileReadCorruptFile) }
                 stage = "manifest"
-                let manifest = try JSONSerialization.data(withJSONObject: ["id": id, "database": call.getString("name")!, "bytes": size, "sha256": checksum, "createdAt": ISO8601DateFormatter().string(from: Date()), "reason": reason, "day": call.getString("day") ?? "", "revision": call.getString("revision") ?? "", "pinned": reason != "daily"], options: [.sortedKeys])
+                let manifest = try JSONSerialization.data(withJSONObject: ["formatVersion":1,"id": id, "database": call.getString("name")!, "bytes": size, "sha256": checksum, "createdAt": ISO8601DateFormatter().string(from: Date()), "reason": reason, "day": call.getString("day") ?? "", "revision": call.getString("revision") ?? "", "pinned": reason != "daily"], options: [.sortedKeys])
                 let manifestURL = temp.appendingPathComponent("manifest.json")
                 try manifest.write(to: manifestURL, options: .atomic)
                 try self.protectURL(manifestURL)

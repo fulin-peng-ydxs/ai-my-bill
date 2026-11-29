@@ -6,7 +6,7 @@ import { registerUnsavedChanges, requestDiscardChanges, cancelDiscardChanges, co
 import { useKeyboardViewport } from '../composables/useKeyboardViewport'
 
 describe('共享外壳状态和未保存保护', () => {
- it('个人外壳在键盘收起后结束焦点并恢复滚动，保留输入且卸载取消恢复任务', async () => {
+ it.each(['input', 'textarea'])('个人外壳 %s 在工具栏过渡时保留输入，完全收起才结束焦点且卸载取消恢复任务', async (tag) => {
    const originalViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport')
    const originalScroll = Object.getOwnPropertyDescriptor(window, 'scrollY')
    const viewport = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0, scale: 1 })
@@ -19,22 +19,47 @@ describe('共享外壳状态和未保存保护', () => {
    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => window.setTimeout(() => callback(performance.now()), 1))
    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => window.clearTimeout(id))
    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => { scroll = 0 })
-   const app = createApp({ setup() { keyboard = useKeyboardViewport(); return () => h('div', { class: 'app-shell' }, h('input', { value: '保留备注' })) } })
+   const app = createApp({ setup() { keyboard = useKeyboardViewport(); return () => h('div', { class: 'app-shell' }, h(tag, { value: '保留备注' })) } })
    let mounted = false
    try {
      app.mount(host); mounted = true
-     const input = host.querySelector('input')!
+     const input = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(tag)!
      input.focus()
+     // 单独的镜像输入工具栏不能被当作完整键盘；也不能结束仍在输入的焦点。
+     viewport.height = window.innerHeight - 68
+     viewport.offsetTop = 68
+     viewport.dispatchEvent(new Event('resize'))
+     await vi.advanceTimersByTimeAsync(2); await nextTick()
+     expect(keyboard.keyboardOpen.value).toBe(false)
+     expect(document.activeElement).toBe(input)
      viewport.height = window.innerHeight - 220
+     viewport.offsetTop = 0
      viewport.dispatchEvent(new Event('resize'))
      await vi.advanceTimersByTimeAsync(2); await nextTick()
      expect(keyboard.keyboardOpen.value).toBe(true)
-     viewport.height = window.innerHeight
+     input.value = 'T'
+     // iOS 原生输入期间从完整键盘临时切到工具栏，不能在首字符后 blur。
+     viewport.height = window.innerHeight - 68
+     viewport.offsetTop = 68
+     viewport.dispatchEvent(new Event('resize'))
+     await vi.advanceTimersByTimeAsync(2); await nextTick()
+     expect(keyboard.keyboardOpen.value).toBe(true)
+     expect(document.activeElement).toBe(input)
+     expect(scrollTo).not.toHaveBeenCalled()
+     input.value = 'T6 edited'
+     viewport.height = window.innerHeight - 220
+     viewport.offsetTop = 0
+     viewport.dispatchEvent(new Event('resize'))
+     await vi.advanceTimersByTimeAsync(2); await nextTick()
+     expect(document.activeElement).toBe(input)
+     expect(input.value).toBe('T6 edited')
+     viewport.height = window.innerHeight - 0.5
+     viewport.offsetTop = 0.5
      viewport.dispatchEvent(new Event('resize'))
      await vi.advanceTimersByTimeAsync(2); await nextTick()
      expect(keyboard.keyboardOpen.value).toBe(false)
      expect(document.activeElement).not.toBe(input)
-     expect(input.value).toBe('保留备注')
+     expect(input.value).toBe('T6 edited')
      expect(scrollTo).toHaveBeenCalledOnce()
      app.unmount(); mounted = false
      await vi.advanceTimersByTimeAsync(400)

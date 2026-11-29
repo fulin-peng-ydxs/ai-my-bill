@@ -183,3 +183,11 @@ describe('账本关闭失败后的所有权与重试', () => {
     await expect(database.read(async () => 'ready')).resolves.toBe('ready')
   })
 })
+
+it('已初始化足迹的空主库拒绝补种；未知新装仍由正常事务初始化', async () => {
+  files.assertAvailable=vi.fn(async()=>({initialized:true}))
+  const query=bridge.query.getMockImplementation()!
+  bridge.query.mockImplementation(async options=>options.statement.startsWith('SELECT name FROM sqlite_master')?{values:[]}:query(options))
+  await expect(manager().open()).rejects.toMatchObject({code:'DATABASE_INCOMPATIBLE'})
+  expect(bridge.execute.mock.calls.some(([options])=>String(options.statements).includes('CREATE TABLE'))).toBe(false)
+})

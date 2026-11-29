@@ -18,7 +18,8 @@ export function measurementInputs(root) {
     'scripts/lib', 'scripts/tests', 'scripts/fixtures', 'scripts/ios-app.mjs', 'scripts/ios-app.sh',
     'scripts/ios-ci.mjs', 'scripts/ios-ci.sh', 'scripts/toolchain.sh', 'scripts/normalize-capacitor-spm.mjs',
     'scripts/verify-ios-resources.mjs', 'scripts/ios-storage-policy.mjs', 'config/ios-ci.json',
-    'config/ios-security-exceptions.json', 'package.json', '.nvmrc'
+    'config/ios-security-exceptions.json', 'config/ios-release.json', 'config/ios-release-baseline.json',
+    'config/ios-simulator-performance.json', 'package.json', '.nvmrc'
   ])].sort()
   const permissions = new Map()
   const visit = relative => {

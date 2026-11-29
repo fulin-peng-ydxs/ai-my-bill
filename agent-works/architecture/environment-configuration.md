@@ -13,6 +13,8 @@ App 配置位于 app/capacitor.config.ts，资源来自本包 dist，不配置�
 | `.nvmrc`、package.json | Node 24.11.1、npm 11.6.2；命令解析已安装版本，不自动下载 |
 | `DEVELOPER_DIR` | 本次 Xcode 选择；本地允许明确安装路径，远端固定 Xcode 27.0 并核验 SDK，不改全局选择 |
 | `IOS_NATIVE_EVIDENCE`、`IOS_TOUCH_EVIDENCE` | 对应局部运行产生的 EVIDENCE 路径；完整验收仍核对来源、范围、时序及失败锁，不能以环境变量代替授权或成功证据 |
+| `config/ios-release.json` | 当前 App version/build、schema/备份格式配置；提交前 prepare，同步产物及已交付冻结校验见[版本机制](architecture-decisions.md#版本与恢复兼容) |
+| `config/ios-simulator-performance.json` | 模拟器性能参考环境、分规模基线及回归上界；判据与失效规则见[容量复核](../testing/guide.md#ios-交互与容量复核) |
 | `.local/ios/` | App 缓存、合成测试数据与证据；不与旧 Web 私密资料共用 |
 
 `VITEST_MAX_WORKERS` 由锁定的 Vitest 读取，仅控制本次 App 单测并行数；未设置时沿工具默认，常规覆盖率命令显式使用两 worker。本机资源受限的局部检查可显式设为 `2`，不加载到 App，也不改变测试/原生阶段时限。

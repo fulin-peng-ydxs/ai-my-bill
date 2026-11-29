@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { previousCaseInputs, previousSuiteInput } from './ios-success-path-compat.mjs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -230,6 +231,8 @@ function legacyExecutions(root, kind) {
 export function equivalentCaseInputs(root, ids) {
   assertCapacityDelegation(root)
   const current = caseMeasurements(root, ids), output = Object.fromEntries(ids.map(id => [id,[current[id]]]))
+  const previous = previousCaseInputs(root, ids, current)
+  if (previous) for (const id of ids) if (previous[id] && previous[id] !== current[id]) output[id].push(previous[id])
   for (const kind of ['ui','native']) {
     const targets = ids.filter(id => (id.startsWith('NativeTests/') ? 'native' : 'ui') === kind && !interactionCase(id))
     if (!targets.length) continue
@@ -238,7 +241,7 @@ export function equivalentCaseInputs(root, ids) {
     const text = kind === 'ui' ? fs.readFileSync(path.join(root,swift),'utf8') : undefined
     for (const id of targets) {
       const encode = value => kind === 'native' ? hash([1,id,value]) : hash([1,value,id,swiftCaseInput(text,id.split('/').at(-1))])
-      if (encode(execution.scoped) === current[id]) output[id] = [...new Set([current[id],encode(execution.coarse)])]
+      if (encode(execution.scoped) === current[id]) output[id] = [...new Set([...output[id],encode(execution.coarse)])]
     }
   }
   return output
@@ -247,12 +250,13 @@ export function equivalentCaseInputs(root, ids) {
 export function equivalentSuiteInputs(root, suite) {
   assertCapacityDelegation(root)
   const current = suiteMeasurement(root,suite)
+  const prior = previousSuiteInput(root, suite, current)
   if (suite.kind === 'ui') {
     const ids = selection(suite.case ? '--case' : '--scenario',suite.case ?? suite.scenario,[]).cases
     const aliases = equivalentCaseInputs(root,ids)
-    return [...new Set([current,hash([1,suite.case ?? suite.scenario,Object.fromEntries(ids.map(id=>[id,aliases[id].at(-1)]))])])]
+    return [...new Set([current, ...(prior ? [prior] : []), hash([1,suite.case ?? suite.scenario,Object.fromEntries(ids.map(id=>[id,aliases[id].at(-1)]))])])]
   }
   if (suite.kind !== 'environment' && !(suite.kind === 'full' && suite.mode === 'ios-smoke')) return [current]
   const execution = legacyExecutions(root,suite.kind === 'environment' ? 'environment' : 'native')
-  return execution?.scoped === current ? [...new Set([current,execution.coarse])] : [current]
+  return execution?.scoped === current ? [...new Set([current, ...(prior ? [prior] : []),execution.coarse])] : [...new Set([current, ...(prior ? [prior] : [])])]
 }

@@ -33,6 +33,7 @@ export const controlInputs = [
   'scripts/ios-ci.sh',
   'config/ios-ci.json',
   'config/ios-security-exceptions.json',
+  'config/ios-simulator-performance.json',
   'scripts/tests/ios-security-cases.py',
   'scripts/toolchain.sh',
   'package.json',
@@ -158,8 +159,9 @@ export function failureDetails(attempt, failedCases = []) {
   if (phase?.stage === 'test' && phase.scenario)
     return { stage: 'test', required: [scenarioKey(phase.scenario)] }
   const observedFile = path.join(attempt.run, 'observation.json')
+  let observed
   if (!failedCases.length && phase?.stage === 'test' && fs.existsSync(observedFile)) {
-    const observed = readJson(observedFile)
+    observed = readJson(observedFile)
     if (observed.phaseStartedAt === phase.startedAt && observed.phaseLog === phase.log)
       failedCases = observed.failedCases?.length
         ? observed.failedCases
@@ -182,6 +184,26 @@ export function failureDetails(attempt, failedCases = []) {
           : [caseKey(id)]
       )
     }
+  // Only a positively identified pre-test failure belongs to the runner. Unknown exits,
+  // interrupted cases and missing/corrupt logs retain the conservative original targets.
+  if (phase?.stage === 'test' && !phase.expectedFailure && !phase.scenario) {
+    const startup = phase.coverage?.filter(key => /^native-startup\/(?:App\/Debug|DictionaryTouch\/Release)$/.test(key)) ?? []
+    const target = startup.length === 1 ? startup[0] : phase.coverage?.length &&
+      phase.coverage.every(key => key.startsWith('case/DictionaryUITests/DictionaryTouchTests/'))
+      ? 'native-startup/DictionaryTouch/Release' : undefined
+    const boundary = attempt.evidenceRoot ?? (attempt.root && evidenceRoot(attempt.root))
+    if (target && boundary && path.isAbsolute(phase.log ?? '') && phase.log.startsWith(boundary + path.sep) &&
+        fs.existsSync(phase.log) && fs.realpathSync(phase.log) === phase.log &&
+        fs.lstatSync(phase.log).isFile() && fs.statSync(phase.log).size <= 16 * 1024 * 1024) {
+      const log = fs.readFileSync(phase.log, 'utf8')
+      const entered = /Test Case '-\[[^\r\n]+\]' (?:started|passed|failed|exceeded execution time allowance)/.test(log)
+      const timedOut = observed?.phaseStartedAt === phase.startedAt && observed?.phaseLog === phase.log &&
+        observed.startupFailed === true && observed.anyStarted === false
+      const denied = /Simulator device failed to launch [^\r\n]*\.xctrunner/.test(log) &&
+        /Application failed preflight checks|Failed to install or launch the test runner/.test(log)
+      if (!entered && (timedOut || denied)) return { stage: 'startup', required: [target] }
+    }
+  }
   if (phase?.report && phase.coverage?.includes('check/app-tests')) {
     const report = readVitest(phase.report, attempt.root)
     if (report.failed.length) return { stage: 'check', required: report.failed }
@@ -628,10 +650,12 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
     anyStarted = false
   const failedCases = []
   const observation = path.join(attempt.run, 'observation.json')
-  const remember = () =>
+  const remember = (startupFailed = false) =>
     writeJson(observation, {
       active,
       failedCases,
+      anyStarted,
+      startupFailed,
       phaseStartedAt: phase.startedAt,
       phaseLog: phase.log,
       required: active ? [caseKey(active.id)] : phase.coverage
@@ -725,10 +749,14 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
         if (now() - phase.startedAt > limits.interruption)
           throw new Error('主动中断准备阶段超时，先执行同阶段成对局部恢复。')
       } else if (active && now() - active.startedAt > testCaseMs) failCase(active.id, `单用例 ${testCaseMs / 1000} 秒预算`)
-      else if (!active && now() - lastActivity > limits.startup)
-        throw new Error(
+      else if (!active && now() - lastActivity > limits.startup) {
+        const failure = new Error(
           anyStarted ? '测试会话结束/用例交接超时。' : '测试启动阶段超时；构建和安装时间不计入该阶段。'
         )
+        try { remember(!anyStarted) }
+        catch (error) { throw new AggregateError([failure, error], '测试超时且启动观察落盘失败。') }
+        throw failure
+      }
     }
   }
 }

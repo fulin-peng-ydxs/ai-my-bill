@@ -70,7 +70,7 @@ TemplateService 只从有效且引用可用的收支生成定点字段白名单�
 
 迁移阶段通过可注入的只读进度观察器报告 snapshot-ready、migration-recorded、upgrade-committed，不传出数据库连接。测试 bundle 在正式 open→upgrade 流程观察到指定阶段后挂起，隔离脚本再终止该 App；生产入口不读取测试请求文件，也没有启用故障的参数。提交前中断须恢复旧版完整结构/履历并可重试，提交后中断须保留新版且不重放迁移。
 
-[offline-ios 工作流](../../.github/workflows/offline-ios.yml) 通过显式请求调用与本地相同的套件登记、规划、执行及结果对账器：Linux 执行适用工程检查，macOS 执行原生构建及模拟器测试，Xcode/SDK/runtime 条件由工具链入口核验。设备所有权校验限制新建、复用及清理范围，不接管用户已有模拟器；证据与缓存按端保存在 .local/ios。触发、套件和设备选择统一见[开发验证规范](../testing/guide.md#统一套件按需-ci-与最终验收)。未签名 Release 不能直接安装到真机，工程/模拟器结果也不能替代签名安装、真实文件策略或 Release 容量测量。
+[offline-ios 工作流](../../.github/workflows/offline-ios.yml)复用本地套件登记、规划和对账器，PR 自动按变更执行常规检查，并提供按需常规入口及定时依赖审计；远端不启动模拟器。[可信回执工作流](../../.github/workflows/local-evidence.yml)核验本地必需专项，保持 `CI common result` / `Local evidence result` 双门禁。模拟器仍在本地受管独立设备运行，证据和缓存按端保存在 .local/ios。完整触发、失败锁与设备边界见[开发验证规范](../testing/guide.md#统一套件按需-ci-与最终验收)；工程绿色不证明真实签名安装或实体文件保护；性能容量与人工业务验收范围按上述验证规范判定。
 
 [编号迁移 0006](../../app/src/data/migrations/0006_adjustment_lifecycle.sql) 追加 expense_adjustment、到期索引与 maintenance_state，旧迁移保持不变。AdjustmentService/LifecycleService 在真实事务内核对 datasetId、版本、来源及有效累计；账目实付不得低于有效调整，创建回执已有后续关联时不能撤销。删除支出由同一 SQL 触发器冻结有效调整，恢复时重新校验并解冻；已撤销/单独删除的调整不复活。调整和账目操作与回执同事务，回放读取当前累计且拒绝已改变的版本/状态。永久删除有关联的来源必须由原确认弹窗明确传入连同删除，外键拒绝留下孤儿；模板来源仍按 SET NULL 保留。
 
@@ -83,7 +83,7 @@ CleanupService 在启动/回到前台执行一次有界轮次，最多 5 批，�
 
 [精确报表数学](../../app/src/data/reports/reportMath.ts) 使用 BigInt 有理数、平衡均值合并及 Fenwick 滑窗中位数，不以浮点比较阈值。expense-quality-v1 保留过去 180 天、同商品同单位至少 3 条且严格早于当前时刻的样本，超过中位数 50% 才提示高价；同商品/实付/资金渠道的稳定前序记录在 10 分钟内（含边界）提示重复。同时间记录不互作价格历史，回收站/无效记录不参与，线索不改账。质量历史复用快照候选商品集合，每组最多 128 个商品，按商品/时间/创建时间/ID 游标读取，每次跨桥最多 256 条，不逐页重新查询候选账目。续页合并当前商品的完整尾游标与后续商品的时间范围两条索引流；当前商品不重复叠加原时间下界，以免同时间分页退化为前缀重扫。收集后按全局时间/创建时间/ID 重排，保持滑窗过期及稳定前序语义。普通维度与频次仍用日期/时间/创建时间/ID 游标；质量点最多 100、普通排行最多 50，并明确截断。既有 [v8 索引](../../app/src/data/migrations/0008_report_dimensions.sql) 服务同商品历史范围，读取策略无需新增迁移；不修改既有迁移、账目或用户配置，升级仍走已有保护快照与事务。
 
-[Capacity scheme](../../app/ios/App/App.xcodeproj/xcshareddata/xcschemes/Capacity.xcscheme) 提供 Release hosted 页面/原生容量探针及外部冷启动 runner，单独使用 `com.mybill.offline.capacity`，编译和执行均拒绝正式 Bundle。测试代码和合成数据不进入生产资源；同一夹具由正式迁移/服务生成，模拟器脚本验证归属、摘要与数据集后仅替换隔离 App 沙盒。模拟器 RSS、服务计时与页面端到端计时分别登记，不能替代目标真机指标。执行入口、样本与报告拒绝规则统一见[验证规范](../testing/guide.md#ios-交互与容量复核)。
+[Capacity scheme](../../app/ios/App/App.xcodeproj/xcshareddata/xcschemes/Capacity.xcscheme) 提供 Release hosted 页面/原生容量探针及外部冷启动 runner，单独使用 `com.mybill.offline.capacity`，编译和执行均拒绝正式 Bundle。测试代码和合成数据不进入生产资源；同一夹具由正式迁移/服务生成，模拟器脚本验证归属、摘要与数据集后仅替换隔离 App 沙盒。模拟器 RSS、服务计时与页面端到端计时分别登记，默认由独立性能策略对同硬件/工具链逐指标比较，1 万条退化超标失败、10 万条超标观察，不宣称目标真机指标达标；真机量化仅在另行要求时执行。执行入口、样本与报告拒绝规则统一见[验证规范](../testing/guide.md#ios-交互与容量复核)。
 
 ## 本地契约与开发入口
 
@@ -91,4 +91,16 @@ CleanupService 在启动/回到前台执行一次有界轮次，最多 5 批，�
 
 [本地调用边界](../../app/src/api) 只调用本机服务；[错误归一化](../../app/src/api/errors.ts)消费 LocalError、取消及运行失败，页面保留字段反馈、原因链与明确重试资格，不发身份或网络请求。原页面模板和样式仍由 DESIGN 及基线摘要保护。
 
-工程检查与未签名编译由根 package.json 的 App 命令提供；模拟器、真机、完整候选和 CI 门禁的触发及证据边界统一见[验证规范](../testing/guide.md)。最终真机签名、覆盖升级及 Release 指标须对实际交付候选另验，常规绿色不能替代。
+工程检查与未签名编译由根 package.json 的 App 命令提供；模拟器、真机、完整候选和 CI 门禁的触发及证据边界统一见[验证规范](../testing/guide.md)。手机交付对实际候选核验签名、安装和打开就绪，再接受用户人工业务验收；性能容量默认使用模拟器，覆盖升级等专项按本次范围选择，不从常规绿色推定通过。
+
+## 版本与恢复兼容
+
+[版本配置](../../config/ios-release.json)分别维护 App version/build、schemaVersion 和 backupFormatVersion；`release:ios prepare` 在提交前同步 App package/lock 与 Xcode 两个配置，`check` 在随包构建前拒绝漂移。已交付 0.1.0/build3/schema9/备份格式1 的源码摘要由[冻结基线](../../config/ios-release-baseline.json)锁定；迁移 SQL、结构契约和版本化回填算法只追加新版本，不修改已交付定义。存量升级仍由 LedgerDatabase 单事务校验、迁移和记履历，失败保留原库，不自动降级或删库重建；将来的不兼容 schema/备份需要显式迁移与旧夹具回归，不能仅改版本数字。新增默认字典只影响新数据集，升级不覆盖用户修改。
+
+内部快照和外部加密备份共用 DataManagementService.prepareCandidate、LedgerDatabase 的结构/履历/外键及跨行业务校验。内部列表只读列举元信息，显示“待校验”或不可用，不移动损坏副本；选中后原生先验证字节数/SHA-256，在受管 restore_UUID 副本里升级和预览，再 remap 数据集身份。build3 无格式版本的内部 manifest 作为 legacy 格式读取，新建 manifest 明确版本1；未知版本拒绝。来源副本和 manifest 不因预览而改写，选中来源另用恢复选择登记保护，避免被七份轮换删除。确认后整库替换，不合并恢复点之后的数据。页面由全局 LedgerRecoveryDialog 承接正常设置与启动失败两种入口，位于业务缓存之外，切库不会提前销毁操作持有者。
+
+健康主库仍使用 withClosed 和恢复前保护快照；打不开的主库使用同一所有者/串行队列的 withRecoveryClosed，关闭失败不能执行替换。原生先把主文件及已有 WAL/SHM/journal 保全到排除系统备份的 RecoveryRescue，复制校验和持久化完成才发布。该组不是健康快照，不参与七份轮换，最多保留一组；同一故障可复用，新的故障拒绝覆盖，需用户在恢复面板明确清除旧保全组。“清空本机数据”同时清除已提交的保全组、受管救援临时副本及选择/钉住登记，不删除 Documents 外部备份。临时救援目录只回收本机制受管文件；空间、归属或保护失败均停止切换。durable switch marker 落盘前取消不改变主库；落盘后根据旧/新摘要收敛，紧急恢复可在重启时续作提交并移除已保全的旧日志，迟到取消不回滚已提交新库。关闭窗口与旧数据集任务隔离保持。
+
+新版成功校验主库后，在原生私有目录写 initialized 标记；后续主库缺失或变为空库时不得悄悄重铺默认数据。旧版在尚未被新版打开前若主库和全部历史痕迹已同时丢失，无法仅凭空沙盒区分新装；升级后标记以及旧快照/结果/保全痕迹用于保守拒绝。启动失败保留可重试入口并提供共享恢复面板，不把损坏原文件当可恢复备份。
+
+候选出包由 [release CLI](../../scripts/ios-release.mjs)复用现有进程清理、签名核验和资源门禁，核对冻结 PR 的 `CI common result` 与 `Local evidence result`，拒绝失败、取消、跳过和错误源码。Personal Team 归档实际签名 App，付费路径由 Xcode 导出 debugging/release-testing 后核验真正 IPA 中的签名与目标设备授权。每次归档使用唯一目录并在完成后原子发布，记录源码/资源/制品摘要、版本、工具链、有效期与未验证范围；重签不覆盖原制品。操作入口与保存路径见 [README](../../README.md#版本与候选出包)。归档保持候选状态；实际签名安装与打开就绪、用户人工业务反馈及模拟器专项按[设备选择](../testing/guide.md#离线-app-设备选择)分别判定，不通过改写原始归档补标交付。

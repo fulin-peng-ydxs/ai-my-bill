@@ -24,6 +24,7 @@ export const nativeCases = [
   'testOfflineDimensionReports',
   'testOfflineDataManagement',
   'testDataFileSecurityAndSwitchRecovery',
+  'testLedgerRecoveryFiles',
   'testOfflineCleanupFinalization',
   'testOfflineCleanupForegroundState',
   'testNativeLifecycleDraftWindow',
@@ -86,7 +87,8 @@ export const uiCases = [
   'test42IncomeFrequency',
   'test44DataCsv','test45DataBackupSave','test46DataWrongPassword','test47DataRestorePreviewCancel',
   'test48DataRestoreConfirm','test49DataClearCancelConfirm','test50DataExternalRestore','test45DataBackupCancel',
-  'test51IosKeyboardNavigation','test52IosCandidatesAndDate','test53IosLandscapeCandidates'
+  'test51IosKeyboardNavigation','test52IosCandidatesAndDate','test53IosLandscapeCandidates',
+  'test54InternalSnapshotRecovery','test55StartupSnapshotRecovery'
 ]
 
 export const recoveryPhases = ['snapshot-ready', 'migration-recorded', 'upgrade-committed']
@@ -131,10 +133,38 @@ export const uiScenarios = {
 
 /** 启动请求失败也可能遗留桥接会话；后续准备失败不能遮住历史故障。 */
 export function needsSimulatorRecovery(directory) {
-  const previous = fs.readdirSync(directory)
+  const runs = fs.readdirSync(directory)
     .filter(name => /^run-[A-Za-z0-9]+$/.test(name))
     .sort((a, b) => fs.statSync(path.join(directory, a)).birthtimeMs - fs.statSync(path.join(directory, b)).birthtimeMs)
-    .findLast(name => {
+  // A verified reboot already cleared older automation. If preparation stopped before
+  // launching either App or XCTest, keep that recovered device instead of cold-booting again.
+  const latest = runs.at(-1)
+  if (latest) {
+    const run = path.join(directory, latest), resultFile = path.join(run, 'result.json')
+    try {
+      const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'))
+      const context = JSON.parse(fs.readFileSync(path.join(directory, 'test-context.json'), 'utf8'))
+      const boot = result.timings?.find(t => t.stage === 'boot')
+      const regular = file => fs.realpathSync(file) === file && fs.lstatSync(file).isFile()
+      const beforeLaunch = ['test.log', 'capacity-cold.log', 'initialize-launch.log', 'ui-launch.log', 'baseline-restore.log']
+        .every(file => !fs.existsSync(path.join(run, file)))
+      if (result.status === 'failed' && result.cancelled === false && result.recoveredDevice === true &&
+          result.runId === context.runId && result.simulatorId === context.simulatorId &&
+          result.configuration === 'Release' && result.executedCases?.length &&
+          result.executedCases.every(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/')) &&
+          result.failure?.stage === 'initialize' && beforeLaunch && fs.existsSync(path.join(run, 'stop-reset.log')) &&
+          fs.existsSync(path.join(run, 'recover-device.log')) && boot?.status === 'passed' &&
+          boot.coverage?.includes('native-boot') && Number.isSafeInteger(boot.startedAt) &&
+          Number.isSafeInteger(boot.finishedAt) && Number.isSafeInteger(result.completedAt) &&
+          boot.startedAt > 0 && boot.finishedAt > boot.startedAt && result.completedAt >= boot.finishedAt &&
+          result.completedAt <= Date.now() && boot.log === path.join(run, 'boot.log') &&
+          [resultFile, boot.log, path.join(run, 'recover-device.log'), path.join(run, 'stop-reset.log')].every(regular)) {
+        const text = fs.readFileSync(boot.log, 'utf8').trim()
+        if (/isTerminal=YES/.test(text) && /\bFinished\s*$/.test(text)) return false
+      }
+    } catch { /* Missing or inconsistent recovery evidence cannot suppress older failures. */ }
+  }
+  const previous = runs.findLast(name => {
       const run = path.join(directory, name)
       if (['test.log','capacity-cold.log'].some(file => fs.existsSync(path.join(run,file)))) return true
       // 尚未进入 XCTest 的启动超时/中断同样需要恢复。夹具已开始则启动和终止已完成，
@@ -218,6 +248,8 @@ export function selection(kind, name, nativeScenarios) {
   throw new Error('未知用例或场景；使用 debug list 查看允许项，不接受任意测试过滤器。')
 }
 function uiSelection(indices) {
+  if (indices.every(index => index === 64 || index === 65)) return { scheme:'DictionaryTouch',configuration:'Release',
+    fixture:'data-'+indices.join(','),cases:indices.map(index=>'DictionaryUITests/DictionaryTouchTests/'+uiCases[index]) }
   if (indices.every(index => index >= 61)) return { scheme:'DictionaryTouch',configuration:'Release',
     fixture:'interaction-'+indices.join(','),
     cases:indices.map(index => 'DictionaryUITests/DictionaryTouchTests/'+uiCases[index]) }

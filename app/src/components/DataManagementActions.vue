@@ -4,9 +4,10 @@ import { ChevronRight } from 'lucide-vue-next'
 import AppDrawer from './AppDrawer.vue'
 import AppDialog from './AppDialog.vue'
 import FormField from './FormField.vue'
+import { openRecovery } from '../platform/recoveryState'
 import AppRequestError from './AppRequestError.vue'
 import AppStatusNotice from './AppStatusNotice.vue'
-import { dataManagement, type PreparedRestore } from '../data/management/dataManagement'
+import { dataManagement } from '../data/management/dataManagement'
 import { ledgerTransfers } from '../platform/ledgerTransfers'
 import { flushDrafts } from '../platform/draftLifecycle'
 import { backupStatus } from '../platform/backupLifecycle'
@@ -14,13 +15,13 @@ import { dataManagementState } from '../platform/dataManagementState'
 import { useBootstrapStore } from '../stores/bootstrap'
 import { localOperation } from '../data/localOperation'
 import { normalizeRequestError, type RequestError } from '../api/errors'
-import { formatShanghaiBusinessDate, formatShanghaiDateTime } from '../domain/businessTime'
+import { formatShanghaiBusinessDate } from '../domain/businessTime'
 
 const bootstrap = useBootstrapStore()
-const mode = ref<'backup' | 'restore' | 'status'>('backup')
-const open = ref(false), confirmRestore = ref(false), confirmClear = ref(false), busy = ref(false)
+const mode = ref<'backup' | 'status'>('backup')
+const open = ref(false), confirmClear = ref(false), busy = ref(false)
 const password = ref(''), error = ref<RequestError>(), notice = ref('')
-const prepared = ref<PreparedRestore>(), incoming = ref<string>(), exported = ref<string>()
+const exported = ref<string>()
 const snapshots = ref(0), lastResult = ref('暂无恢复或清空记录')
 let controller: AbortController | undefined
 let switching = false
@@ -31,7 +32,7 @@ const rows = computed(() => [
   { key: 'status',label: '最近数据管理结果',value: lastResult.value },
   { key: 'clear',label: '清空本机数据',value: '删除内部数据' },
 ] as const)
-const title = computed(() => mode.value === 'backup' ? '创建完整备份' : mode.value === 'restore' ? '从文件恢复' : '最近数据管理结果')
+const title = computed(() => mode.value === 'backup' ? '创建完整备份' : '最近数据管理结果')
 
 async function refresh() {
   try {
@@ -56,21 +57,14 @@ async function run(task: (signal: AbortSignal) => Promise<void>) {
   }
   finally { busy.value = false; password.value = ''; controller = undefined; void refresh() }
 }
-async function releasePrepared() {
-  const candidate = prepared.value
-  prepared.value = undefined
-  if (candidate) await ledgerTransfers.discardDatabase({ name: candidate.name })
-}
 async function releaseFiles() {
-  const ids = [incoming.value,exported.value].filter((id): id is string => Boolean(id))
-  incoming.value = undefined
-  exported.value = undefined
-  await releasePrepared()
-  for (const id of ids) await ledgerTransfers.discardTransfer({ id })
+  const id = exported.value
+  if (id) {await ledgerTransfers.discardTransfer({ id });exported.value = undefined}
 }
 async function select(key: string) {
   error.value = undefined
   notice.value = ''
+  if (key === 'restore') { openRecovery('files');return }
   if (key === 'clear') {
     clearDataset = bootstrap.datasetId
     confirmClear.value = true
@@ -95,40 +89,6 @@ function saveAgain() {
     notice.value = result.saved ? '完整备份已保存。' : '已取消保存，账本未改变。'
   })
 }
-function choose() {
-  void run(async () => {
-    await releasePrepared()
-    if (incoming.value) await ledgerTransfers.discardTransfer({ id: incoming.value })
-    incoming.value = undefined
-    const selection = await ledgerTransfers.pickBackup()
-    if (!selection.cancelled) incoming.value = selection.id
-  })
-}
-function verify() {
-  void run(async signal => {
-    await releasePrepared()
-    prepared.value = await dataManagement.prepare(incoming.value!,password.value,signal)
-    notice.value = '备份已校验。确认后将替换当前账本。'
-  })
-}
-function restore() {
-  void run(async signal => {
-    await flushDrafts(true)
-    const candidate = prepared.value!
-    let failure: unknown
-    switching = true
-    try { await bootstrap.replaceDataset(() => dataManagement.restore(candidate,signal)) }
-    catch (cause) { failure = cause; throw cause }
-    finally {
-      switching = false
-      try { await releaseFiles() }
-      catch (cleanup) {
-        if (failure) throw new AggregateError([failure,cleanup],'恢复失败且临时文件清理未完成。')
-        throw cleanup
-      }
-    }
-  })
-}
 function clear() {
   void run(async signal => {
     switching = true
@@ -138,10 +98,8 @@ function clear() {
 }
 async function drawerClosed() {
   if (open.value || switching || busy.value) return
-  const cancelledRestore = Boolean(incoming.value)
   try {
     await releaseFiles()
-    if (cancelledRestore) await ledgerTransfers.recordDataResult({ result: 'data-cancelled' })
     await refresh()
   } catch (cause) {
     error.value = normalizeRequestError(cause)
@@ -150,7 +108,7 @@ async function drawerClosed() {
 }
 // 密码立即清除；能力/预览等正文状态等原生 close 事件再释放，退场期间保持原内容。
 watch(open, value => { if (!value && !switching) password.value = '' })
-watch(() => dataManagementState.operationError, value => { if (value) error.value = value })
+watch(() => dataManagementState.operationError, value => { error.value = value })
 onMounted(refresh)
 onBeforeUnmount(() => {
   if (!switching) {
@@ -183,32 +141,17 @@ onBeforeUnmount(() => {
           <button v-if="!exported" type="button" class="primary-button" :disabled="busy || !password" @click="backup">{{ busy ? '正在创建备份' : '创建并保存备份' }}</button>
           <button v-else type="button" class="primary-button" :disabled="busy" @click="saveAgain">重新保存备份</button>
         </template>
-        <template v-else-if="mode === 'restore'">
-          <p class="field-help">先选择备份并输入密码。校验成功后显示范围，由你确认整库替换；不合并数据。</p>
-          <button type="button" class="secondary-button" :disabled="busy" @click="choose">{{ incoming ? '重新选择备份文件' : '选择备份文件' }}</button>
-          <FormField v-if="incoming && !prepared" field-id="restore-password" label="备份密码">
-            <input id="restore-password" v-model="password" type="password" autocomplete="current-password" :disabled="busy" maxlength="1024">
-          </FormField>
-          <button v-if="incoming && !prepared" type="button" class="primary-button" :disabled="busy || !password" @click="verify">{{ busy ? '正在校验备份' : '校验备份' }}</button>
-          <template v-if="prepared">
-            <p>备份时间：{{ formatShanghaiDateTime(prepared.manifest.createdAt) }}</p>
-            <p>账目 {{ prepared.manifest.tables.ledger_entry ?? 0 }} 笔，调整 {{ prepared.manifest.tables.expense_adjustment ?? 0 }} 笔，草稿 {{ prepared.manifest.tables.ledger_draft ?? 0 }} 份。</p>
-            <button type="button" class="primary-button" :disabled="busy" @click="confirmRestore = true">确认恢复范围</button>
-          </template>
-        </template>
         <template v-else>
           <p>{{ lastResult }}</p><p class="field-help">内部快照 {{ snapshots }} 份，合计保留最近 7 份。内部快照随 App 清空或卸载删除，请另存外部备份。</p>
           <button type="button" class="secondary-button" :disabled="busy" @click="refresh">刷新结果</button>
+          <button type="button" class="secondary-button" :disabled="busy" @click="openRecovery('snapshots')">恢复内部快照</button>
         </template>
         <p v-if="notice" role="status">{{ notice }}</p>
         <button v-if="busy && !switching" type="button" class="text-action" @click="controller?.abort()">取消当前操作</button>
         <AppRequestError v-if="error" title="数据操作未完成" :error="error" :show-retry="false" />
       </div>
     </AppDrawer>
-    <AppDialog id="restore-ledger-confirm" v-model:open="confirmRestore" title="用备份替换当前账本？" description="当前数据会先生成本机保护快照，再整体替换为选定备份。备份后的新增或修改不会合并保留。" confirm-label="确认恢复" danger :busy="busy" @confirm="restore">
-      <AppRequestError v-if="error" title="恢复未完成" :error="error" :show-retry="false" />
-    </AppDialog>
-    <AppDialog id="clear-ledger-confirm" v-model:open="confirmClear" title="清空本机全部数据？" description="删除本机账目、字典修改、模板、偏好、草稿、回收站及全部内部快照，重新开始空账本。已保存到“文件”的外部备份不会删除。" confirm-label="确认清空" danger :busy="busy" @confirm="clear">
+    <AppDialog id="clear-ledger-confirm" v-model:open="confirmClear" title="清空本机全部数据？" description="删除本机账目、字典修改、模板、偏好、草稿、回收站、全部内部快照及原始故障保全副本，重新开始空账本。已保存到“文件”的外部备份不会删除。" confirm-label="确认清空" danger :busy="busy" @confirm="clear">
       <AppRequestError v-if="error" title="清空未完成" :error="error" :show-retry="false" />
     </AppDialog>
   </Teleport>

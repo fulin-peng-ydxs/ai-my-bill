@@ -7,11 +7,12 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import vm from 'node:vm'
+import { createHash } from 'node:crypto'
 import { recordLocal, readState, inputHash, controlInputs, requireEvidence } from '../lib/ios-verification.mjs'
 import { swiftCaseInput, runtimeEquivalent, relevantChange, suiteMeasurement, caseMeasurement, prepareTrustedParser } from '../lib/ios-measurement-scope.mjs'
 import { partialMeasurement, partialRuns, aggregatePartials, partialSeal, registerPartial, partialFailureStatus, finishPartialMeasurement, validateLocalPartial } from '../lib/ios-local-partials.mjs'
 import { legacyProducerSource, scopedSource } from '../lib/ios-scenario-dependencies.mjs'
-import { selection } from '../lib/ios-debug.mjs'
+import { selection, sourceHash } from '../lib/ios-debug.mjs'
 import { executeGroup, resultsDirectory, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
 import { createPlan, registry, selectSuites, requiredLocalFromPolicies, digest, assertMeasuredPlan } from '../lib/ios-ci-plan.mjs'
 import { uiReadbackMarkers, assertUiReadback, assertUiInteractionLog } from '../lib/ios-ui-readback.mjs'
@@ -19,6 +20,10 @@ import { automaticLocalGate, requiredLocalSuites } from '../lib/ios-local-delive
 import { layerInputs } from '../lib/ios-cache.mjs'
 import { equivalentCaseInputs, equivalentSuiteInputs } from '../lib/ios-equivalent-evidence.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
+import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
+import { standaloneCompilerProofs, compilerStageRepairs } from '../lib/ios-local-gate.mjs'
+import { checkDefinition } from '../lib/ios-checks.mjs'
+import { caseMeasurements } from '../lib/ios-execution-inputs.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
 const swiftFile = 'app/ios/App/UITests/DictionaryTouchTests.swift'
@@ -36,7 +41,99 @@ final class DictionaryTouchTests: XCTestCase {
 `
 const ids = ['test08MergeCancel', 'test09MergeConfirm', 'test10RelaunchedMergeCandidates'].map(n => 'DictionaryUITests/DictionaryTouchTests/' + n)
 const suite = { name: 'ui-merge', kind: 'ui', runner: 'macos', scenario: 'merge-cycle', description: 'merge' }
-const environment = { sdk: '27.0', xcode: 'Xcode 27.0', runtime: 'test' }
+const environment = simulatorPerformancePolicy().environment
+
+function successTransition(t) {
+  const p=fixture(t,true)
+  fs.cpSync(path.join(repository,'scripts/lib'),path.join(p.root,'scripts/lib'),{recursive:true})
+  makeHashable(p)
+  const transition=JSON.parse(fs.readFileSync(path.join(repository,'scripts/tests/fixtures/measurement-success-transition.json')))
+  const sources={}
+  for(const item of transition) {
+    const original=execFileSync('git',['cat-file','blob',item.blob],{cwd:repository,encoding:'utf8'})
+    assert.equal(execFileSync('git',['hash-object','-w','--stdin'],{cwd:p.root,input:original,encoding:'utf8'}).trim(),item.blob)
+    const lines=original.match(/[^\n]*\n|[^\n]+$/g) ?? []
+    for(const edit of [...item.edits].reverse()) {
+      const count=(edit.before.match(/[^\n]*\n|[^\n]+$/g) ?? []).length
+      assert.equal(lines.slice(edit.line,edit.line+count).join(''),edit.before)
+      lines.splice(edit.line,count,...(edit.after.match(/[^\n]*\n|[^\n]+$/g) ?? []))
+    }
+    sources[item.path]={original,current:lines.join('')}
+    p.write(item.path,sources[item.path].current)
+  }
+  return {...p,sources}
+}
+
+test('成功路径等价只承接已审定的检查元数据与失败分类变更，未知执行变化仍失效且只读',t=>{
+  const p=successTransition(t)
+  const cli=p.sources['scripts/ios-app.mjs'],verification=p.sources['scripts/lib/ios-verification.mjs']
+  const recovery=p.sources['scripts/lib/ios-debug.mjs']
+  const priorCli=cli.current.replace("  if (invocation) invocation.check = { run: path.relative(root, run), name, inputHash: inputs }\n",'')
+    .replace("    invocation: invocation && path.relative(root, path.join(invocation.run, 'result.json')),\n",'')
+    .replace("    ownerPid: invocation?.ownerPid,\n",'')
+  p.write('scripts/ios-app.mjs',priorCli);p.write('scripts/lib/ios-verification.mjs',verification.original)
+  p.write('scripts/lib/ios-debug.mjs',recovery.original)
+  const expected=caseMeasurements(p.root,ids),native={kind:'full',mode:'ios-smoke'},expectedNative=suiteMeasurement(p.root,native)
+  p.write('scripts/ios-app.mjs',cli.current);p.write('scripts/lib/ios-verification.mjs',verification.current)
+  p.write('scripts/lib/ios-debug.mjs',recovery.current)
+  const reader=fs.readFileSync,aliases=equivalentCaseInputs(p.root,ids)
+  for(const id of ids)assert.ok(aliases[id].includes(expected[id]),id)
+  assert.ok(equivalentSuiteInputs(p.root,native).includes(expectedNative))
+  assert.equal(fs.readFileSync,reader,'同步只读视图必须恢复 fs')
+  assert.equal(fs.readFileSync(path.join(p.root,'scripts/ios-app.mjs'),'utf8'),cli.current)
+  const boot={kind:'environment'}
+  assert.equal(relevantChange(boot,'scripts/ios-app.mjs',new Map([
+    ['scripts/ios-app.mjs',{before:cli.original,after:cli.current}]
+  ]),p.root),false,'独立检查元数据不能触发设备启动专项')
+  assert.equal(relevantChange(boot,'scripts/lib/ios-verification.mjs',new Map([
+    ['scripts/lib/ios-verification.mjs',{before:verification.original,after:verification.current}]
+  ]),p.root),false)
+  assert.equal(relevantChange(boot,'scripts/ios-app.mjs',new Map([
+    ['scripts/ios-app.mjs',{before:cli.original,after:cli.current.replace("args[1] === 'create'","args[1] === 'unknown-create'")}]
+  ]),p.root),true,'实际启动调度改变仍须启动专项')
+  for(const [file,value]of [
+    ['app/src/baseline.ts','export const baseline = 2'],
+    ['scripts/ios-app.mjs',cli.current.replace('timeout = 300_000','timeout = 300_001')],
+    ['scripts/lib/ios-verification.mjs',verification.current.replace('startup: 180_000','startup: 180_001')],
+    ['scripts/lib/ios-debug.mjs',recovery.current.replace("result.cancelled === false",'true')]
+  ]) {
+    const previous=fs.readFileSync(path.join(p.root,file),'utf8');p.write(file,value)
+    for(const id of ids)assert.ok(!equivalentCaseInputs(p.root,ids)[id].includes(expected[id]),file)
+    p.write(file,previous)
+  }
+})
+
+test('无写入键盘前置独立复用，业务证明仍同基线；外部设备或未知前置实现不能拼接',t=>{
+  const p=fixture(t,true),time=Date.now()-2000
+  makeHashable(p)
+  const keyboard='DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady'
+  const query={kind:'ui',scenario:'query-cycle'}
+  proof(p,'querybefore','scenario','query-cycle',time)
+  const failed=proof(p,'keyboardfailure','case','DictionaryUITests/DictionaryTouchTests/test04CreateUnit',time+10,{baseline:'c'.repeat(64)})
+  registerPartial(p.root,failed.run,failed.measurement)
+  const error={...failed.result,status:'failed',failure:{required:['case/'+keyboard]}}
+  p.write(failed.relative+'/result.json',error);recordLocal(p.root,failed.run,error)
+  const inspect=()=>aggregatePartials(p.root,query,environment,partialRuns(p.root).rows)
+  assert.equal(inspect().status,'not-verified')
+  const context={...p.session.context,runId:randomUUID(),simulatorId:randomUUID()}
+  context.name='我的账单调试-'+context.runId
+  const another='.local/ios/tmp/ai-agent/ios-debug-another'
+  p.write(another+'/test-context.json',context)
+  proof({...p,base:another,session:{directory:path.join(p.root,another),context}},'otherkeyboard','case',
+    'DictionaryUITests/DictionaryTouchTests/test04CreateUnit',time+20,{baseline:'c'.repeat(64)})
+  assert.equal(inspect().status,'not-verified')
+  const fixed=proof(p,'keyboardfixed','case','DictionaryUITests/DictionaryTouchTests/test04CreateUnit',time+30,{baseline:'c'.repeat(64)})
+  const passed=inspect()
+  assert.equal(passed.status,'passed')
+  assert.ok(passed.proofs.filter(proof=>proof.id!==keyboard).every(proof=>proof.baseline==='b'.repeat(64)))
+  assert.equal(passed.proofs.find(proof=>proof.id===keyboard).run,fixed.run)
+  assert.equal(passed.proofs.find(proof=>proof.id===keyboard).prerequisite,true)
+  const source=fs.readFileSync(path.join(p.root,swiftFile),'utf8')
+  p.write(swiftFile,source.replace('func test00DebugKeyboardReady() {','func test00DebugKeyboardReady() { print("unreviewed")'))
+  proof(p,'unknownkeyboard','case','DictionaryUITests/DictionaryTouchTests/test04CreateUnit',time+40,{baseline:'c'.repeat(64)})
+  assert.equal(inspect().status,'not-verified')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(failed.run,'result.json'))).status,'failed')
+})
 function fixture(t, git = false) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-measurement-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -660,9 +757,12 @@ test('执行与消费边界：旧编码只在固定生产者匹配时复用，�
   assert.throws(()=>caseMeasurement(p.root,ids[0]),/编码材料损坏/)
 })
 
-test('受控 v1 提取：登记、封存及 Swift 用例依赖函数保持原实现，兼容材料只作为数据',()=>{
+test('受控 v1 冻结：历史登记封存及用例依赖仍匹配原摘要，新依赖不冒充旧编码',()=>{
   const require=createRequire(new URL('../../app/package.json',import.meta.url)),ts=require('typescript')
   const policy=JSON.parse(fs.readFileSync(path.join(repository,'config/ios-measurement-v1.json')))
+  const frozen=JSON.parse(fs.readFileSync(path.join(repository,'scripts/tests/fixtures/measurement-v1-producers.json')))
+  for(const[file,pin]of Object.entries(policy.producerPins))
+    assert.equal(createHash('sha256').update(frozen[file]).digest('hex'),pin,'冻结源码必须匹配原始固定摘要')
   const declarations=text=>{
     const parsed=ts.createSourceFile('source.mjs',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),out=new Map()
     for(const node of parsed.statements) {
@@ -676,7 +776,9 @@ test('受控 v1 提取：登记、封存及 Swift 用例依赖函数保持原实
     ['scripts/lib/ios-measurement-scope.mjs','scripts/lib/ios-execution-inputs.mjs',['maskSwift','swiftCaseInput','caseMeasurement','caseMeasurements','suiteMeasurement','uiExecutionInput','common']]
   ]) {
     const source=fs.readFileSync(path.join(repository,newFile),'utf8')
-    const old=declarations(policy.sources[oldFile].content),current=declarations(legacyProducerSource(newFile,source))
+    const original=legacyProducerSource(newFile,source)
+    if(newFile.endsWith('ios-execution-inputs.mjs'))assert.equal(original,undefined,'新的真实依赖划分不能冒充旧生产者')
+    const old=declarations(policy.sources[oldFile].content),current=declarations(original??frozen[newFile])
     for(const name of names)assert.equal(current.get(name),old.get(name),name)
   }
 })
@@ -707,6 +809,286 @@ test('UI 准备失败在基线之前：真实阶段重做可恢复，缓存/其�
   p.write(f.relative+'/result.json',{...failed,failure:{required:['case/'+ids[0]]}})
   recordLocal(p.root,f.run,{...failed,failure:{required:['case/'+ids[0]]}})
   assert.ok(partialFailureStatus(p.root,suite,environment,partialRuns(p.root)).failureTimes['case/'+ids[0]],'没有旧业务基线不能靠新基线修复')
+})
+
+test('准备阶段故障不扩散为用例失败，启动修复可换空基线但不能修复业务或数据失败', t => {
+  const p=fixture(t), time=Date.now()-1000, key='native-startup/DictionaryTouch/Release'
+  makeHashable(p)
+  const old=proof(p,'beforestartup','scenario','merge-cycle',time)
+  const failed=proof(p,'startupfailed','case',ids[0],time+10)
+  registerPartial(p.root,failed.run,failed.measurement)
+  const result={...failed.result,status:'failed',failure:{stage:'startup',required:[key]}}
+  p.write(failed.relative+'/result.json',result);recordLocal(p.root,failed.run,result)
+  const snapshot=()=>partialRuns(p.root)
+  assert.equal(aggregatePartials(p.root,suite,environment,snapshot().rows).status,'passed',
+    '旧业务证明不因启动失败被改成用例失败；启动屏障另行拦截')
+  assert.equal(partialFailureStatus(p.root,suite,environment,snapshot()).failureTimes[key],time+11)
+  const fixed=proof(p,'startupfixed','case',ids[1],time+20,{baseline:'c'.repeat(64)})
+  fixed.result.coverage.push(key)
+  fixed.result.timings.push({stage:'test',status:'passed',startedAt:time+20,coverage:['case/'+ids[1]]})
+  const publish=()=>{
+    fixed.result.measurementSeal=partialSeal(fixed.run,fixed.measurement,fixed.result)
+    p.write(fixed.relative+'/result.json',fixed.result)
+  }
+  publish()
+  assert.equal(partialFailureStatus(p.root,suite,environment,snapshot()).failureTimes[key],undefined)
+  for(const mutate of [r=>{r.timings.at(-1).status='skipped'},r=>{r.timings.at(-1).startedAt=time},
+    r=>{r.coverage=r.coverage.filter(k=>k!==key)}]) {
+    const saved=structuredClone(fixed.result);mutate(fixed.result);publish()
+    assert.ok(partialFailureStatus(p.root,suite,environment,snapshot()).failureTimes[key])
+    fixed.result=saved;publish()
+  }
+  for(const target of ['case/'+ids[0],'native-readback/DictionaryTouch/Release']) {
+    const actual={...result,failure:{required:[target]}}
+    p.write(failed.relative+'/result.json',actual);recordLocal(p.root,failed.run,actual)
+    assert.ok(partialFailureStatus(p.root,suite,environment,snapshot()).failureTimes[target])
+  }
+  assert.equal(JSON.parse(fs.readFileSync(path.join(old.run,'result.json'))).status,'passed')
+})
+
+test('基线恢复前初始化故障由同会话真实阶段修复，不重跑业务；基线后、缓存及其他归属仍拒绝', t => {
+  for (const variant of ['valid','reused-database','legacy','legacy-route','after-baseline','restore-started','missing-stop','cached','skipped','old-phase','foreign-device','foreign-session','tampered','case','readback']) {
+    const p=fixture(t),time=Date.now()-2000,key='native-initialize/DictionaryTouch/Release'
+    makeHashable(p)
+    const failed=proof(p,'initializefailed','case',ids[0],time,
+      {baseline:variant==='after-baseline'?'b'.repeat(64):undefined})
+    registerPartial(p.root,failed.run,failed.measurement)
+    const target=variant==='case'?'case/'+ids[0]:variant==='readback'?'native-readback/DictionaryTouch/Release':key
+    const result={...failed.result,status:'failed',failure:{stage:'initialize',required:[target]}}
+    for(const file of ['fixture.json','test.log','readback.log'])fs.unlinkSync(path.join(failed.run,file))
+    p.write(failed.relative+'/stop-reset.log','')
+    if(variant==='restore-started')p.write(failed.relative+'/baseline-restore.log','restore started')
+    if(variant==='missing-stop')fs.unlinkSync(path.join(failed.run,'stop-reset.log'))
+    p.write(failed.relative+'/result.json',result);recordLocal(p.root,failed.run,result)
+    const fixed=proof(p,'initializedothercase','case',ids[1],time+20,{baseline:'c'.repeat(64)})
+    if(variant==='foreign-device')fixed.measurement.simulatorId=randomUUID()
+    if(variant==='foreign-session')fixed.measurement.runId=randomUUID()
+    p.write(fixed.relative+'/local-measurement.json',fixed.measurement)
+    fixed.result.simulatorId=fixed.measurement.simulatorId;fixed.result.runId=fixed.measurement.runId
+    if(!['reused-database','legacy-route'].includes(variant))fixed.result.coverage.push(key)
+    if(variant!=='cached')fixed.result.timings.push({stage:'initialize',status:variant==='skipped'?'skipped':'passed',
+      startedAt:variant==='old-phase'?time-1:time+20,coverage:[key]})
+    fixed.result.measurementSeal=partialSeal(fixed.run,fixed.measurement,fixed.result)
+    p.write(fixed.relative+'/result.json',fixed.result)
+    if(variant==='tampered')fs.appendFileSync(path.join(fixed.run,'readback.log'),'tampered')
+    const single={...suite,scenario:undefined,case:ids[0]}
+    const snapshot=partialRuns(p.root)
+    if(variant.startsWith('legacy'))snapshot.legacyFailures.push({run:failed.run,completedAt:result.completedAt,
+      environment:result.environment,inputHash:result.inputHash,required:[target]})
+    if(variant==='legacy-route')snapshot.rows.find(row=>row.run===failed.run).recordedRequired=undefined
+    const assessed=partialFailureStatus(p.root,single,environment,snapshot)
+    assert.equal(assessed.failureTimes[target]===undefined,['valid','reused-database','legacy'].includes(variant),variant)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(failed.run,'result.json'))).status,'failed')
+    assert.ok(readState(p.root).localAttempts[failed.relative],'原始失败登记保留')
+  }
+})
+
+test('预启动尚未创建测试日志：精确启动超时观察只形成启动屏障，缺损或已开始用例仍保留原失败', t => {
+  for (const variant of ['valid','log','link','started','active','failed-case','phase','path','missing-observation',
+    'time','cancelled','unregistered','missing-failure','outer-program','outer-error','outer-cancelled','outer-owner']) {
+    const p=fixture(t),time=Date.now()-1000,key='native-startup/DictionaryTouch/Release'
+    makeHashable(p)
+    proof(p,'old','scenario','merge-cycle',time)
+    const f=proof(p,'prelaunch','case',ids[0],time+10)
+    registerPartial(p.root,f.run,f.measurement)
+    fs.unlinkSync(path.join(f.run,'test.log'))
+    const log=path.join(f.run,'test.log'),required=['case/'+ids[0]]
+    const phase={stage:'test',coverage:required,log,startedAt:time+10}
+    const observed={phaseStartedAt:phase.startedAt,phaseLog:log,startupFailed:true,anyStarted:false,failedCases:[]}
+    const result={...f.result,status:'failed',cancelled:false,
+      error:'测试启动阶段超时；构建和安装时间不计入该阶段。',failure:{stage:'test',required},
+      timings:[{...phase,status:'failed',finishedAt:f.result.completedAt}]}
+    if(variant==='log')p.write(f.relative+'/test.log','unknown execution\n')
+    if(variant==='link')fs.symlinkSync(path.join(f.run,'missing'),log)
+    if(variant==='started')observed.anyStarted=true
+    if(variant==='active')observed.active={id:ids[0]}
+    if(variant==='failed-case')observed.failedCases=[ids[0]]
+    if(variant==='phase')observed.phaseStartedAt--
+    if(variant==='path')observed.phaseLog=path.join(f.run,'other.log')
+    if(variant==='time')result.timings[0].finishedAt++
+    if(variant==='cancelled')result.cancelled=true
+    if(variant==='missing-failure')delete result.failure
+    const outer={scope:'invocation',run:path.dirname(path.join(p.root,f.measurement.invocation)),ownerPid:999998,
+      mode:'debug run',phase:'execution',status:'failed',cancelled:false,
+      startedAt:time+9,finishedAt:result.completedAt+1,error:result.error,
+      command:{program:'/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/Resources/bin/simctl',
+        pid:999997,status:'exited',exit:143,startedAt:phase.startedAt,completedAt:result.completedAt}}
+    if(variant==='outer-program')outer.command.program='/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild'
+    if(variant==='outer-error')outer.error='actual case failed'
+    if(variant==='outer-cancelled')outer.cancelled=true
+    if(variant==='outer-owner')outer.run=path.join(p.root,'other')
+    p.write(f.measurement.invocation,outer)
+    p.write(f.relative+'/progress.json',phase)
+    if(variant!=='missing-observation')p.write(f.relative+'/observation.json',observed)
+    p.write(f.relative+'/result.json',result)
+    recordLocal(p.root,f.run,result)
+    if(variant==='unregistered'){
+      const stateFile=path.join(p.root,'.local/ios/tmp/ai-agent/ios-verification-state.json')
+      const state=JSON.parse(fs.readFileSync(stateFile));delete state.localAttempts[f.relative];p.write(path.relative(p.root,stateFile),state)
+    }
+    const before=fs.readFileSync(path.join(f.run,'result.json')),beforeState=readState(p.root),snapshot=partialRuns(p.root)
+    const status=partialFailureStatus(p.root,suite,environment,snapshot)
+    const aggregate=aggregatePartials(p.root,suite,environment,snapshot.rows)
+    assert.equal(Boolean(status.failureTimes[key]),variant==='valid',variant)
+    assert.equal(Boolean(status.failureTimes['case/'+ids[0]]),variant!=='valid',variant)
+    assert.equal(aggregate.missingCases.includes(ids[0]),variant!=='valid',variant)
+    assert.deepEqual(fs.readFileSync(path.join(f.run,'result.json')),before,'不改写失败原报告')
+    assert.deepEqual(readState(p.root),beforeState,'消费不能修改原失败锁和登记')
+  }
+})
+
+function compilerCheck(p, time, name='compiler') {
+  const target='check/app-build'
+  const relative='.local/ios/tmp/ai-agent/ios-check-'+name, run=path.join(p.root,relative)
+  const invocation='.local/ios/tmp/ai-agent/ios-invocation-'+name+'/result.json'
+  const definition=checkDefinition(p.root,run,'app-build')
+  const terminal={scope:'invocation',mode:'debug check',status:'passed',ownerPid:999995,startedAt:time,finishedAt:time+30}
+  const result={scope:'partial',check:'app-build',status:'passed',options:{},inputHash:inputHash(p.root),
+    startedAt:time+1,completedAt:time+20,ownerPid:terminal.ownerPid,invocation,
+    command:{program:definition.program,args:definition.args,exit:0},coverage:[target],
+    timings:[{stage:'build',status:'passed',coverage:[target],startedAt:time+2,finishedAt:time+19,log:definition.log}]}
+  terminal.check={run:relative,name:result.check,inputHash:result.inputHash}
+  const publish=()=>{p.write(relative+'/result.json',result);p.write(invocation,terminal);p.write(relative+'/check.log','actual controlled build output\n')}
+  publish()
+  return {relative,run,invocation,result,terminal,publish}
+}
+
+test('独立构建真实成功可消费；外层失败、取消、错命令、旧输入和新失败均不能误放行', t => {
+  const p=fixture(t), time=Date.now()-1000, target='check/app-build'
+  makeHashable(p)
+  const {relative,run,result,terminal,publish}=compilerCheck(p,time)
+  const inputs=inputHash(p.root), failures={failureTimes:{[target]:time,['case/'+ids[0]]:time},repairs:[],errors:[]}
+  const inspect=()=>compilerStageRepairs(failures,standaloneCompilerProofs(p.root,inputs),inputs)
+  assert.equal(inspect().failureTimes[target],undefined)
+  assert.equal(inspect().failureTimes['case/'+ids[0]],time)
+  assert.equal(inspect().repairs[0].run,relative)
+  for(const mutate of [()=>{terminal.status='failed'},()=>{terminal.cancelled=true},()=>{terminal.mode='debug run'},
+    ()=>{terminal.check.run='another-check'},()=>{terminal.check.name='resources'},()=>{terminal.check.inputHash='0'.repeat(64)},
+    ()=>{result.cancelled=true},()=>{result.ownerPid=12345},()=>{result.command.exit=1},()=>{result.command.args=[]},
+    ()=>{result.timings[0].status='skipped'},()=>{result.timings[0].finishedAt=time+21},
+    ()=>{result.timings[0].log=path.join(p.root,'outside.log')},()=>{result.inputHash='0'.repeat(64)}]) {
+    const a=structuredClone(result),b=structuredClone(terminal);mutate();publish()
+    assert.equal(inspect().failureTimes[target],time)
+    for(const key of Object.keys(result))delete result[key]
+    Object.assign(result,a)
+    for(const key of Object.keys(terminal))delete terminal[key]
+    Object.assign(terminal,b);publish()
+  }
+  recordLocal(p.root,run,{...result,status:'failed',completedAt:time+40,failure:{required:[target]}})
+  const state=fs.readFileSync(path.join(p.root,'.local/ios/tmp/ai-agent/ios-verification-state.json'))
+  const failed=partialFailureStatus(p.root,suite,environment,partialRuns(p.root))
+  assert.equal(compilerStageRepairs(failed,standaloneCompilerProofs(p.root,inputs),inputs).failureTimes[target],time+40)
+  assert.deepEqual(fs.readFileSync(path.join(p.root,'.local/ios/tmp/ai-agent/ios-verification-state.json')),state)
+  p.write('app/src/baseline.ts','export const baseline = 2')
+  assert.deepEqual(standaloneCompilerProofs(p.root,inputHash(p.root)),[])
+})
+
+test('自动门禁消费独立构建修复且复用有效业务证明，更新的构建失败仍阻断旧成功', t => {
+  const p=fixture(t,true),time=Date.now()-2000,target='check/app-build'
+  makeHashable(p)
+  p.write('app/src/views/me/dictionaries/ProductMergeView.vue','<template>before</template>')
+  const base=p.commit()
+  p.write('app/src/views/me/dictionaries/ProductMergeView.vue','<template>after</template>')
+  const old=proof(p,'oldbusiness','scenario','merge-cycle',time)
+  const failed=proof(p,'compilerfailed','case',ids[0],time+10)
+  registerPartial(p.root,failed.run,failed.measurement)
+  const error={...failed.result,status:'failed',failure:{required:[target]}}
+  p.write(failed.relative+'/result.json',error);recordLocal(p.root,failed.run,error)
+  const gate=()=>automaticLocalGate(p.root,base,{readEnvironment:()=>environment}).result.suites.find(s=>s.suite==='ui-merge')
+  assert.equal(gate().status,'not-verified')
+  const check=compilerCheck(p,time+20)
+  const passed=gate()
+  assert.equal(passed.status,'passed')
+  assert.ok(passed.proofs.every(item=>item.run===old.run),'没有重跑或拼造业务证明')
+  assert.ok(passed.repairs.some(item=>item.run===check.relative && item.target===target))
+  const failure={...check.result,status:'failed',completedAt:time+60,failure:{required:[target]}}
+  recordLocal(p.root,check.run,failure)
+  assert.equal(gate().status,'not-verified','新失败不能回退此前成功构建')
+  compilerCheck(p,time+80,'latercompiler')
+  assert.equal(gate().status,'passed')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(failed.run,'result.json'))).status,'failed')
+})
+
+test('自动门禁按阶段阻断启动失败，修复后复用原业务基线且拒绝其他设备的启动成功', t => {
+  const p=fixture(t,true),time=Date.now()-1000,key='native-startup/DictionaryTouch/Release'
+  makeHashable(p)
+  p.write('app/src/views/me/dictionaries/ProductMergeView.vue','<template>before</template>')
+  const base=p.commit()
+  p.write('app/src/views/me/dictionaries/ProductMergeView.vue','<template>after</template>')
+  const old=proof(p,'oldbusiness','scenario','merge-cycle',time)
+  const failed=proof(p,'runnerfailed','case',ids[0],time+10)
+  registerPartial(p.root,failed.run,failed.measurement)
+  const result={...failed.result,status:'failed',failure:{stage:'startup',required:[key]}}
+  p.write(failed.relative+'/result.json',result);recordLocal(p.root,failed.run,result)
+  const gate=()=>automaticLocalGate(p.root,base,{readEnvironment:()=>environment}).result.suites.find(s=>s.suite==='ui-merge')
+  assert.equal(gate().status,'not-verified')
+  const success=(project,name)=>{
+    const fixed=proof(project,name,'case',ids[1],time+20,{baseline:'c'.repeat(64)})
+    fixed.result.coverage.push(key)
+    fixed.result.timings.push({stage:'test',status:'passed',startedAt:time+20,coverage:['case/'+ids[1]]})
+    fixed.result.measurementSeal=partialSeal(fixed.run,fixed.measurement,fixed.result)
+    p.write(fixed.relative+'/result.json',fixed.result)
+    return fixed
+  }
+  const context={...p.session.context,runId:randomUUID(),simulatorId:randomUUID()}
+  context.name='我的账单调试-'+context.runId
+  const other='.local/ios/tmp/ai-agent/ios-debug-another'
+  p.write(other+'/test-context.json',context)
+  success({...p,base:other,session:{directory:path.join(p.root,other),context}},'foreignstartup')
+  assert.equal(gate().status,'not-verified')
+  success(p,'fixedstartup')
+  const passed=gate()
+  assert.equal(passed.status,'passed')
+  assert.ok(passed.proofs.every(proof=>proof.run===old.run),'业务证据仍来自同一原始基线')
+  assert.ok(passed.repairs.some(repair=>repair.target===key))
+  assert.equal(JSON.parse(fs.readFileSync(path.join(failed.run,'result.json'))).status,'failed')
+})
+
+test('纯构建阶段跨用例复用真实当前源码检查，不跨会话，不修复业务或数据阶段', t => {
+  const p=fixture(t), time=Date.now()-1000, key='native-build/DictionaryTouch/Release'
+  makeHashable(p)
+  const single={...suite,scenario:undefined,case:ids[0]}
+  const f=proof(p,'buildfailure','case',ids[0],time)
+  registerPartial(p.root,f.run,f.measurement)
+  const failed={...f.result,status:'failed',failure:{required:[key]}}
+  p.write(f.relative+'/result.json',failed);recordLocal(p.root,f.run,failed)
+  const repaired=proof(p,'othercasebuild','case',ids[1],time+20,{baseline:'c'.repeat(64)})
+  repaired.result.sourceHash=sourceHash(p.root,JSON.stringify(environment))
+  repaired.result.coverage.push(key)
+  repaired.result.timings.push({status:'passed',startedAt:time+20,coverage:[key]})
+  const publish=()=>{repaired.result.measurementSeal=partialSeal(repaired.run,repaired.measurement,repaired.result);p.write(repaired.relative+'/result.json',repaired.result)}
+  publish()
+  const context={...p.session.context,runId:randomUUID(),simulatorId:randomUUID()}
+  context.name='我的账单调试-'+context.runId
+  const base='.local/ios/tmp/ai-agent/ios-debug-other'
+  p.write(base+'/test-context.json',context)
+  const other=proof({...p,base,session:{directory:path.join(p.root,base),context}},'otherbuild','case',ids[1],time+30)
+  other.result.sourceHash=sourceHash(p.root,JSON.stringify(environment))
+  other.result.coverage.push(key);other.result.timings.push({status:'passed',startedAt:time+30,coverage:[key]})
+  other.result.measurementSeal=partialSeal(other.run,other.measurement,other.result)
+  p.write(other.relative+'/result.json',other.result)
+  const status=()=>partialFailureStatus(p.root,single,environment,partialRuns(p.root))
+  assert.deepEqual(status().failureTimes,{})
+  for(const mutate of [r=>{r.sourceHash='0'.repeat(64)},r=>{r.timings.at(-1).status='skipped'},
+    r=>{r.timings.at(-1).startedAt=time-1},r=>{r.timings.at(-1).coverage=[]}]) {
+    const saved=structuredClone(repaired.result);mutate(repaired.result);publish()
+    assert.ok(status().failureTimes[key]);repaired.result=saved;publish()
+  }
+  p.write('app/src/baseline.ts','export const baseline = 2')
+  assert.ok(status().failureTimes[key],'编译后源码改变不能复用')
+  p.write('app/src/baseline.ts','export const baseline = 1')
+  const data=proof(p,'otherbaseline','case',ids[0],time+40,{baseline:'c'.repeat(64)})
+  data.result.sourceHash=sourceHash(p.root,JSON.stringify(environment))
+  const install='native-install/DictionaryTouch/Release/app'
+  data.result.coverage.push(install)
+  data.result.timings.push({status:'passed',startedAt:time+40,coverage:[install]})
+  data.result.measurementSeal=partialSeal(data.run,data.measurement,data.result)
+  p.write(data.relative+'/result.json',data.result)
+  for(const target of ['case/'+ids[0],'native-readback/DictionaryTouch/Release','native-install/DictionaryTouch/Release/app']) {
+    const failure={...failed,failure:{required:[target]}}
+    p.write(f.relative+'/result.json',failure);recordLocal(p.root,f.run,failure)
+    assert.ok(status().failureTimes[target],target+'仍保留原用例及基线约束')
+  }
 })
 
 test('兼容白名单不能只改登记数据重设生产者摘要，原始编码损坏及符号链接拒绝',t=>{
@@ -892,6 +1274,15 @@ function equivalentFixture(t, git=false) {
     p.write(file,fs.readFileSync(path.join(repository,file),'utf8'))
   for(const file of ['scripts/lib/ios-debug.mjs','scripts/fixtures/dictionary-touch.py','scripts/fixtures/ios_interaction.py'])
     p.write(file,fs.readFileSync(path.join(repository,file),'utf8'))
+  // Cross-encoding tests describe the immutable v1 issuer, not the new execution dependency format.
+  // Copy actual frozen bytes whose SHA is checked against the existing pins; never normalise current code into v1.
+  const frozen=JSON.parse(fs.readFileSync(path.join(repository,'scripts/tests/fixtures/measurement-v1-producers.json')))
+  for(const[file,source]of Object.entries(frozen))p.write(file,source)
+  const policy=JSON.parse(fs.readFileSync(path.join(p.root,'config/ios-measurement-v1.json')))
+  p.write('scripts/lib/ios-verification.mjs',policy.sources['scripts/lib/ios-verification.mjs'].content)
+  const ci=policy.sources['scripts/lib/ios-ci-run.mjs'].content, boundary=ci.indexOf('\n/** 逐份核实原报告')
+  assert.ok(boundary>0,'旧 CI 编码必须具有原始读取边界')
+  p.write('scripts/lib/ios-ci-run.mjs',ci.slice(0,boundary)+'\n// CI_CONSUMER_BOUNDARY: frozen v1 fixture\n'+ci.slice(boundary))
   makeHashable(p)
   return p
 }

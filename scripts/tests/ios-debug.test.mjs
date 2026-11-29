@@ -99,6 +99,42 @@ test('未启动原生 App 的准备故障和已进入夹具的拒绝不新增设
     assert.equal(needsSimulatorRecovery(root), false, name)
   }
 })
+test('已完成重启且尚未启动 App 的准备超时不重复冷启动，缺损、取消或已发出启动仍恢复', async t => {
+  for (const variant of ['valid','not-recovered','boot-failed','boot-missing','not-finished','cancelled',
+    'unfinished','wrong-log','bad-time','foreign-device','foreign-session','linked-log',
+    'app-launched','ui-launched','test-started','fixture-restored']) {
+    const root=temporary(t),old=path.join(root,'run-Old'),run=path.join(root,'run-Recovered')
+    fs.mkdirSync(old);fs.writeFileSync(path.join(old,'test.log'),'old failure')
+    fs.writeFileSync(path.join(old,'result.json'),JSON.stringify({status:'failed'}))
+    await new Promise(resolve=>setTimeout(resolve,5));fs.mkdirSync(run)
+    fs.writeFileSync(path.join(root,'test-context.json'),JSON.stringify({runId:'owned-run',simulatorId:'owned-device'}))
+    const time=Date.now()-1000,boot={stage:'boot',status:'passed',coverage:['native-boot'],
+      startedAt:time,finishedAt:time+10,log:path.join(run,'boot.log')}
+    const result={status:'failed',cancelled:false,recoveredDevice:true,failure:{stage:'initialize'},
+      completedAt:time+20,timings:[boot],runId:'owned-run',simulatorId:'owned-device',configuration:'Release',
+      executedCases:['DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady']}
+    for(const file of ['recover-device.log','stop-reset.log'])fs.writeFileSync(path.join(run,file),'')
+    fs.writeFileSync(boot.log,'Status=4294967295, isTerminal=YES\nFinished\n')
+    if(variant==='not-recovered')result.recoveredDevice=false
+    if(variant==='boot-failed')boot.status='failed'
+    if(variant==='boot-missing')fs.unlinkSync(boot.log)
+    if(variant==='not-finished')fs.writeFileSync(boot.log,'Waiting on System App')
+    if(variant==='cancelled')result.cancelled=true
+    if(variant==='wrong-log')boot.log=path.join(root,'unrelated.log')
+    if(variant==='bad-time')boot.finishedAt=result.completedAt+1
+    if(variant==='foreign-device')result.simulatorId='another-device'
+    if(variant==='foreign-session')result.runId='another-session'
+    if(variant==='linked-log'){
+      fs.renameSync(boot.log,path.join(root,'another.log'));fs.symlinkSync(path.join(root,'another.log'),boot.log)
+    }
+    for(const [kind,file]of [['app-launched','initialize-launch.log'],['ui-launched','ui-launch.log'],
+      ['test-started','test.log'],['fixture-restored','baseline-restore.log']])
+      if(variant===kind)fs.writeFileSync(path.join(run,file),'')
+    if(variant!=='unfinished')fs.writeFileSync(path.join(run,'result.json'),JSON.stringify(result))
+    assert.equal(needsSimulatorRecovery(root),variant!=='valid',variant)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(old,'result.json'))).status,'failed')
+  }
+})
 test('单用例/场景选择只带显式必要前置，拒绝任意过滤器与中断半流程', () => {
   assert.deepEqual(
     selection('--case', 'NativeTests/NativeSqliteTests/testRejectUnownedTestContexts', []).cases,
@@ -378,8 +414,12 @@ test('iOS 交互只读夹具：三单例/两组合先捕获后回读，不预写
 test('iOS 搜索触摸等待完整键盘并处理首次引导，不作废其他用例',()=>{
   const swift=fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift',import.meta.url),'utf8')
   const body=swift.slice(swift.indexOf('func test51IosKeyboardNavigation()'),swift.indexOf('func test52IosCandidatesAndDate()'))
-  assert.match(body,/search.tap\(\)[\s\S]*waitForExistence\(timeout: 3\)[\s\S]*completeKeyboardIntroductionIfPresent\(\)[\s\S]*XCTAssertGreaterThan\(app.keyboards.firstMatch.keys.count, 0\)[\s\S]*search.typeText\("中文输入"\)[\s\S]*expectValue\(search,"中文输入"\)/)
-  assert.match(body,/if orientation == \.portrait \{\s*completeKeyboardIntroductionIfPresent\(\)[\s\S]*dismissSearchKeyboard\(\)[\s\S]*search.tap\(\)[\s\S]*waitForExistence\(timeout: 3\)/)
+  assert.match(body,/activateWebContent\(\)\s*appears\("记一笔", timeout: 20\)[\s\S]*tap\("明细"\)/,'脚本已置前台也必须完成 WebKit 就绪后再点导航')
+  assert.match(body,/tapVisibleText\("搜索账目", containing: true\)[\s\S]*waitForExistence\(timeout: 3\)[\s\S]*completeKeyboardIntroductionIfPresent\(\)[\s\S]*XCTAssertGreaterThan\(app.keyboards.firstMatch.keys.count, 0\)[\s\S]*search.typeText\("中文输入"\)[\s\S]*expectValue\(search,"中文输入"\)/)
+  assert.doesNotMatch(body,/search.tap\(\)/,'搜索聚焦与已通过键盘前置共用真实正文触摸方式')
+  assert.match(body,/if orientation == \.portrait \{[\s\S]*tapVisibleText\("搜索账目", containing: true\)\s*\} else \{\s*search.coordinate\(withNormalizedOffset: CGVector\(dx: 0.5, dy: 0.5\)\).tap\(\)\s*\}/,'横屏已有查询时不等待已经隐藏的占位文字')
+  assert.match(body,/if orientation == \.portrait \{[\s\S]*if introduction.exists \|\| app.buttons\["Continue"\].exists \{ completeKeyboardIntroductionIfPresent\(\) \}/)
+  assert.doesNotMatch(body.slice(0,body.indexOf('search.typeText("中文输入")')),/dismissSearchKeyboard\(\)/,'首次输入前不重复收起及重聚焦，完整键盘和按键断言仍必需')
   assert.match(body,/if orientation == \.landscapeLeft \{ expectValue\(search,"中文输入"\) \}[\s\S]*if orientation == \.portrait \{\s*search.typeText\("中文输入"\)[\s\S]*else \{[\s\S]*search.typeText\(String\(repeating: XCUIKeyboardKey.delete.rawValue,count:4\)\)/)
   assert.match(body,/dismissSearchKeyboard\(\)[\s\S]*expectValue\(search,"中文输入"\)[\s\S]*guard let value = search.value as\? String else \{ return false \}[\s\S]*value.isEmpty \|\| value == search.placeholderValue[\s\S]*XCTWaiter.wait\(for:\[empty\],timeout:3\)/)
   assert.equal(body.match(/search.typeText\("中文输入"\)/g).length,1)
@@ -402,9 +442,18 @@ test('iOS 横屏候选完整组合保留键盘前置、边界及精确回读',()
   const body=swift.slice(start,end)
   assert.deepEqual(selection('--scenario','ios-interaction',[]).cases.map(id=>id.split('/').at(-1)),
     ['test51IosKeyboardNavigation','test52IosCandidatesAndDate','test53IosLandscapeCandidates'])
-  assert.match(body,/choice.frame.midY > top && choice.frame.midY < bottom/)
+  assert.match(body,/let top = clear.frame.maxY, bottom = input.frame.minY - 4/)
+  assert.match(body,/if center > top && center < bottom \{ break \}/)
+  assert.match(body,/let from = clear.frame.midY/)
+  assert.doesNotMatch(body,/let from = center >= bottom \? bottom-3/)
+  assert.match(body,/XCTAssertTrue\(choice.frame.midY > top && choice.frame.midY < bottom/)
+  assert.match(body,/let previous = input.value as\? String \?\? ""[\s\S]*input.coordinate\(withNormalizedOffset:CGVector\(dx:0.99,dy:0.5\)\).tap\(\)[\s\S]*app.typeText\(String\(repeating:XCUIKeyboardKey.delete.rawValue,count:previous.count\)\)[\s\S]*guard let value = input.value as\? String else \{ return false \}[\s\S]*value.isEmpty \|\| value == input.placeholderValue/)
+  assert.doesNotMatch(body,/input.tap\(\)|input.typeText\(/)
   assert.match(body,/XCTAssertTrue\(choice.isHittable,app.debugDescription\)[\s\S]*choice.tap\(\)[\s\S]*dismissSearchKeyboard\(\)[\s\S]*expectValue\(input,"工资"\)/)
   assert.match(body,/XCTAssertTrue\(save.exists && save.isHittable\)/)
+  const previous=swift.replace(body,body.replace('let top = clear.frame.maxY','let top = clear.frame.minY'))
+  for(const name of uiCases.filter(name=>name!=='test53IosLandscapeCandidates'))
+    assert.equal(swiftCaseInput(swift,name),swiftCaseInput(previous,name),name)
 })
 
 test('iOS 交互偏好元数据只允许本轮真实保存时间，缺失/非法/跨轮及无关改写仍拒绝',t=>{
@@ -614,12 +663,40 @@ test('连续保存后备注局部只重放已授权的一项前置，夹具不�
     assert.notEqual(execute('debug-check-income-note-after-save').status, 0, '原支出草稿不能丢失')
   } finally { db.close() }
 })
+test('底栏导航直接核对正式链接，不枚举全树或用截图绕过不可触摸状态', () => {
+  const swift=fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift',import.meta.url),'utf8')
+  const verify=source=>{
+    const body=source.slice(source.indexOf('private func tap(_ label:'),source.indexOf('private func tapVisibleText('))
+    assert.match(body,/"记一笔": "记一笔", "报表": "收支报表", "明细": "收支明细", "我的": "我的"/)
+    assert.match(body,/var controls = self.app.buttons.matching\(predicate\).allElementsBoundByIndex[\s\S]*if controls.isEmpty \{ controls = self.app.switches.matching\(predicate\).allElementsBoundByIndex \}[\s\S]*if controls.isEmpty \{ controls = self.app.links.matching\(predicate\).allElementsBoundByIndex \}[\s\S]*let candidates = controls.isEmpty \? self.matching\(label\).allElementsBoundByIndex : controls/)
+    assert.match(body,/if let navigationName \{[\s\S]*let links = self.app.links.matching\(NSPredicate\(format: "label == %@", navigationName\)\).allElementsBoundByIndex[\s\S]*guard let link = links.last\(where:[\s\S]*!frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&[\s\S]*frame.intersects\(self.app.frame\) && \$0.isHittable[\s\S]*target = link\s+return true\s+\}\s+var controls = self.app.buttons.matching\(predicate\).allElementsBoundByIndex/)
+  }
+  verify(swift)
+  for(const text of ['"明细": "收支明细"','links.last(where:', ' && $0.isHittable', 'frame.intersects(self.app.frame)', 'self.app.buttons.matching(predicate)', 'controls.isEmpty ? self.matching(label).allElementsBoundByIndex : controls'])
+    assert.throws(()=>verify(swift.replace(text,'')))
+})
+
+test('持久文字先查原生文本，保留原标签匹配、OCR 后备和条件等待预算', () => {
+  const swift=fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift',import.meta.url),'utf8')
+  const verify=source=>{
+    const body=source.slice(source.indexOf('private func appears('),source.indexOf('private func disappears('))
+    assert.match(body,/timeout: TimeInterval = 10/)
+    assert.match(body,/self.app.staticTexts.matching\(predicate\).firstMatch.exists \|\| self.matching\(label\).firstMatch.exists\s+\|\| self.visualText\(label, containing: containing\) != nil/)
+    assert.match(body,/XCTWaiter.wait\(for: \[ready\], timeout: timeout\)/)
+  }
+  verify(swift)
+  for(const text of ['self.app.staticTexts.matching(predicate).firstMatch.exists || ',
+    'self.visualText(label, containing: containing) != nil','XCTWaiter.wait(for: [ready], timeout: timeout)'])
+    assert.throws(()=>verify(swift.replace(text,'')))
+})
+
 test('原生收键盘有终态且重复调用无操作，输入窗口交接不重放保存或更改金额', () => {
   const swift = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
   const verify = source => {
     const native = source.slice(source.indexOf('private func dismissNativeKeyboard()'), source.indexOf('private func searchAndGoToLastPage('))
+    assert.match(native, /guard element.exists else \{ return false \}[\s\S]*let frame = element.frame[\s\S]*!frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&[\s\S]*frame.intersects\(self.app.frame\) && element.isHittable/)
     assert.match(native, /if app.keyboards.firstMatch.exists \{[\s\S]*done\?\.tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
-    assert.doesNotMatch(native, /swipe|typeText|else \{/)
+    assert.doesNotMatch(native, /swipe|typeText|\}\s*else \{/)
     for (const name of ['dismissSearchKeyboard','dismissEntryKeyboard'])
       assert.match(source, new RegExp('private func '+name+'\\(\\) \\{\\s*dismissNativeKeyboard\\(\\)\\s*\\}'))
     const handoff = source.slice(source.indexOf('func test16IncomeCFocusHandoff()'), source.indexOf('func test16IncomeContinueEdit()'))
@@ -630,6 +707,12 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
     assert.match(edit, /note.typeText\("T6 edited"\)[\s\S]*expectValue\(note, "T6 edited"\)[\s\S]*dismissEntryKeyboard\(\)[\s\S]*expectValue\(note, "T6 edited"\)[\s\S]*tap\("保存修改"\)/)
   }
   verify(swift)
+  for (const check of ['guard element.exists else { return false }', '!frame.isNull && ', '!frame.isInfinite && ',
+    'frame.width > 0 && ', 'frame.height > 0 &&', 'frame.intersects(self.app.frame) && ', ' && element.isHittable'])
+    assert.throws(() => {
+      const start = swift.indexOf('private func dismissNativeKeyboard()')
+      verify(swift.slice(0, start) + swift.slice(start).replace(check, ''))
+    }, check)
   assert.throws(() => verify(swift.replace('if app.keyboards.firstMatch.exists {', 'if true {')))
   assert.throws(() => verify(swift.replace('disappears(app.keyboards.firstMatch)', 'app.webViews.firstMatch.swipeUp()')))
   assert.throws(() => verify(swift.replace('expectValue(amount, original)', 'expectValue(amount, "")')))
@@ -674,6 +757,17 @@ test('金额空值断言拒绝不可读值，调整输入保持无关用例范�
   const checkIncome=source=>assert.match(source,/guard let old = amount.value as\? String, old.isEmpty \|\| old == amount.placeholderValue else \{[\s\S]*XCTFail\([\s\S]*return/)
   checkIncome(income)
   assert.throws(()=>checkIncome(income.replace('guard let old = amount.value as? String','if let old = amount.placeholderValue')))
+  const saved=swift.slice(swift.indexOf('private func expectSavedSummary('),swift.indexOf('func test15ExpensePrepareSave()'))
+  const checkSaved = source => {
+    assert.match(source, /for label in \["刚刚保存", title, description\][\s\S]*XCTAssertTrue\(app.staticTexts\[label\].waitForExistence\(timeout: 3\)/)
+    assert.match(source, /XCTAssertTrue\(undo.waitForExistence\(timeout: 3\)\)[\s\S]*XCTAssertTrue\(undo.isEnabled\)/)
+    assert.doesNotMatch(source, /appears\(|visualText\(/, '持久摘要不做 OCR')
+  }
+  checkSaved(saved)
+  assert.match(income,/expectSavedSummary\("测试工资 · \+¥1,000", "合成公司 · 工资 · 测试现金"\)/)
+  for (const text of ['XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 3)', 'XCTAssertTrue(undo.isEnabled)'])
+    assert.throws(() => checkSaved(saved.replace(text, '')))
+  assert.throws(() => checkSaved(saved + '\n appears("刚刚保存")'))
 
   const note=swift.slice(swift.indexOf('func test18ExpenseTemplateFill()'),swift.indexOf('func test19DisableTemplateUnit()'))
   assert.match(note,/guard let value = note.value as\? String else \{[\s\S]*XCTFail\([\s\S]*return[\s\S]*XCTAssertTrue\(value.isEmpty \|\| value == note.placeholderValue\)/)
@@ -763,7 +857,7 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
     const search = source.slice(source.indexOf('private func searchDictionary('), source.indexOf('private func dismissSearchKeyboard('))
     assert.match(search, /field.tap\(\)[\s\S]*XCTAssertTrue\(app.keyboards.firstMatch.waitForExistence\(timeout: 3\)\)[\s\S]*field.typeText\(text\)[\s\S]*dismissSearchKeyboard\(\)[\s\S]*expectValue\(field, text\)/)
     const dismissal = source.slice(source.indexOf('private func dismissNativeKeyboard()'), source.indexOf('private func dismissEntryKeyboard('))
-    assert.match(dismissal, /let first = buttons.firstMatch[\s\S]*if first.exists && first.isHittable \{[\s\S]*done = first[\s\S]*return true[\s\S]*done = buttons.allElementsBoundByIndex.last\(where: \{ \$0.isHittable \}\)/)
+    assert.match(dismissal, /let first = buttons.firstMatch[\s\S]*if tappable\(first\) \{[\s\S]*done = first[\s\S]*return true[\s\S]*done = buttons.allElementsBoundByIndex.last\(where: tappable\)/)
     assert.match(dismissal, /XCTWaiter.wait\(for: \[ready\], timeout: 3\)[\s\S]*done\?\.tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
   }
   assertKeyboard(swift)
@@ -778,11 +872,11 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
   assert.throws(() => assertKeyboard(swift.replace('        completeKeyboardIntroductionIfPresent()', '')))
   assert.throws(() => assertKeyboard(swift.replace('if visualText("Speed up your typing", containing: true) != nil {', 'if true {')))
   assert.throws(() => assertKeyboard(swift.replace('self.visualText("Speed up your typing", containing: true) == nil', 'true')))
-  assert.throws(() => assertKeyboard(swift.replace('if first.exists && first.isHittable {', 'if first.exists {')))
-  assert.throws(() => assertKeyboard(swift.replace('done = buttons.allElementsBoundByIndex.last(where: { $0.isHittable })', 'done = first')))
+  assert.throws(() => assertKeyboard(swift.replace('if tappable(first) {', 'if first.exists {')))
+  assert.throws(() => assertKeyboard(swift.replace('done = buttons.allElementsBoundByIndex.last(where: tappable)', 'done = first')))
   assert.throws(() => assertKeyboard(swift.replace('guard let value = field.value as? String else { return false }', 'let value = field.value as? String ?? ""')))
   const save = swift.slice(swift.indexOf('func test15ExpensePrepareSave()'), swift.indexOf('func test15ExpenseRestart()'))
-  assert.match(save, /tap\("保存支出"\)[\s\S]*appears\("刚刚保存"\)[\s\S]*appears\("测试苹果", containing: true\)[\s\S]*appears\("撤销"\)[\s\S]*app.terminate\(\)/)
+  assert.match(save, /tap\("保存支出"\)[\s\S]*expectSavedSummary\("测试苹果 · −¥15", "测试水果 · 测试现金"\)[\s\S]*app.terminate\(\)/)
   assert.throws(() => assertKeyboard(swift.replace('XCTWaiter.wait(for: [empty], timeout: 3)', 'XCTWaiter.wait(for: [], timeout: 3)')))
 })
 test('字典搜索完成原生编辑后精确回读，局部修改不作废收支与报表', () => {
@@ -810,9 +904,12 @@ test('T7 金额替换定位末尾并原生退格，双草稿覆盖零值和小�
   const validate = source => {
     const helper = source.slice(source.indexOf('private func replaceEntryField('), source.indexOf('private func dismissEntryKeyboard('))
     assert.match(helper, /guard let old = field.value as\? String/)
-    assert.match(helper, /field.coordinate\(withNormalizedOffset: CGVector\(dx: 0.99, dy: 0.5\)\).tap\(\)[\s\S]*field.typeText\(String\(repeating: XCUIKeyboardKey.delete.rawValue, count: max\(1, old.count\)\)\)/)
-    assert.match(helper, /field.tap\(\)[\s\S]*field.coordinate/)
-    assert.match(helper, /old.count\)\)\)[\s\S]*field.typeText\(value\)[\s\S]*dismissEntryKeyboard\(\)[\s\S]*expectValue\(field, value\)/)
+    assert.match(helper, /field.coordinate\(withNormalizedOffset: CGVector\(dx: 0.99, dy: 0.5\)\).tap\(\)[\s\S]*XCTAssertTrue\(app.keyboards.firstMatch.waitForExistence\(timeout: 3\)\)[\s\S]*XCTAssertGreaterThan\(app.keyboards.firstMatch.keys.count, 0\)[\s\S]*app.typeText\(String\(repeating: XCUIKeyboardKey.delete.rawValue, count: max\(1, old.count\)\) \+ value\)/)
+    assert.doesNotMatch(helper, /field.tap\(\)/, '键盘重排前只在末尾点按一次，不能再次消费过时控件坐标')
+    assert.equal(helper.match(/\.tap\(/g)?.length, 1)
+    assert.doesNotMatch(helper, /field.typeText\(/, '清空后不依赖旧 AX 节点的焦点标记')
+    assert.equal(helper.match(/app.typeText\(/g)?.length, 1, '一次原生键盘替换，不重放输入')
+    assert.match(helper, /old.count\)\) \+ value\)[\s\S]*dismissEntryKeyboard\(\)[\s\S]*expectValue\(field, value\)/)
     assert.doesNotMatch(helper, /press\(forDuration:|Select All|全选|typeKey\(|evaluateJavaScript/)
     const draft = source.slice(source.indexOf('func test22PrepareDualDrafts()'), source.indexOf('func test23SaveThemePreference()'))
     assert.match(draft, /replaceEntryField\("expense-paid-amount", "实付金额", "0"\)[\s\S]*replaceEntryField\("expense-paid-amount", "实付金额", "77"\)/)
@@ -822,7 +919,10 @@ test('T7 金额替换定位末尾并原生退格，双草稿覆盖零值和小�
   validate(swift)
   for (const [before, after] of [
     ['CGVector(dx: 0.99, dy: 0.5)', 'CGVector(dx: 0.5, dy: 0.5)'],
-    ['field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(1, old.count)))', ''],
+    ['app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(1, old.count)) + value)', ''],
+    ['XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))', ''],
+    ['XCTAssertGreaterThan(app.keyboards.firstMatch.keys.count, 0)', ''],
+    ['let field = entryField(id, label)', 'let field = entryField(id, label)\n        field.tap()'],
     ['expectValue(field, value)', '']
   ]) {
     // 同样的末尾点按也用于搜索准备；反例必须删除被测金额辅助方法的步骤。
@@ -1420,5 +1520,32 @@ test('容量冷启动自动化失败保留同一设备恢复需求，成功冷�
     fs.writeFileSync(path.join(run,'capacity-cold.log'),'cold')
     fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({ status }))
     assert.equal(needsSimulatorRecovery(root),status !== 'passed')
+  }
+})
+
+test('恢复入口两例独立选测，无键盘前置，真实换库及来源完整性回读不能省略', t => {
+  for(const [name,index] of [['test54InternalSnapshotRecovery',64],['test55StartupSnapshotRecovery',65]]) {
+    const selected=selection('--case','DictionaryUITests/DictionaryTouchTests/'+name,[])
+    assert.equal(selected.fixture,'data-'+index)
+    assert.deepEqual(selected.cases,['DictionaryUITests/DictionaryTouchTests/'+name])
+    const {file,receipt,execute}=touchFixture(temporary(t))
+    const init=new DatabaseSync(file)
+    init.prepare('INSERT INTO ledger_meta VALUES(1,8,?,1,1,?,?)').run(randomUUID(),'2026-11-21T01:00:00Z','2026-11-21T01:00:00Z');init.close()
+    const prepared=execute('debug-data-'+index)
+    assert.equal(prepared.status,0,prepared.stderr)
+    assert.notEqual(execute('debug-check-data-'+index).status,0,'未通过页面换库不能冒充恢复成功')
+    const source=JSON.parse(fs.readFileSync(receipt)),folder=path.dirname(path.dirname(path.dirname(file)))
+    const snapshot=path.join(folder,'Library/OfflineLedger/Snapshots',source.recoverySnapshot.id)
+    const changed=new DatabaseSync(file),dataset=randomUUID()
+    changed.prepare('UPDATE ledger_meta SET dataset_id=?').run(dataset)
+    changed.prepare('UPDATE ledger_draft SET dataset_id=?').run(dataset);changed.close()
+    if(index===65) {
+      assert.notEqual(execute('debug-check-data-'+index).status,0,'缺少真实原始保全文件必须拒绝')
+      fs.mkdirSync(path.join(folder,'Library/OfflineLedger/RecoveryRescue'),{recursive:true})
+      fs.writeFileSync(path.join(folder,'Library/OfflineLedger/RecoveryRescue/main.db'),'TEST-OWNED-RECOVERY-CORRUPTION')
+    }
+    assert.equal(execute('debug-check-data-'+index).status,0)
+    fs.appendFileSync(path.join(snapshot,'manifest.json'),' ')
+    assert.notEqual(execute('debug-check-data-'+index).status,0,'来源 manifest 漂移必须拒绝')
   }
 })

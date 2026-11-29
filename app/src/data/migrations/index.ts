@@ -31,7 +31,7 @@ export type Migration = Readonly<{
   schema: readonly SchemaObject[]
   data?: Readonly<{ source: string; apply: (sql: SqlSession) => Promise<void> }>
 }>
-/** 发布后仅追加；当前尚无正式发布的旧版本，原生测试使用受控旧版夹具。 */
+/** 发布后仅追加；已交付 build 3 / schema 9，冻结文件由 ios-release-baseline 校验。 */
 export const migrations: readonly Migration[] = [
   { version: 1, sql: initial, schema: initialSchema },
   { version: 2, sql: dictionaryGovernance, schema: dictionarySchema },
@@ -45,7 +45,7 @@ export const migrations: readonly Migration[] = [
   { version: 8, sql: reportDimensions, schema: reportSchema },
   { version: 9, sql: csvExport, schema: csvSchema },
 ]
-export const publishedSchemaVersions: readonly number[] = []
+export const publishedSchemaVersions: readonly number[] = [9]
 
 /** 旧迁移继续使用原 SQL 摘要；含数据步骤的新迁移同时锁定其代码与版本化算法。 */
 export function migrationDigest(migration: Migration): Promise<string> {

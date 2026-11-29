@@ -32,6 +32,8 @@ test('SPM 干净检出经真实 native:sync 初始化，重复同步及缺失骨
   const pkg = JSON.parse(fs.readFileSync(path.join(repository, 'app/package.json')))
   // 只替代未受影响的前端编译；SPM 准备、锁定 CLI 的 sync 与兼容适配均走真实脚本。
   pkg.scripts.build = 'node prepare-assets.cjs'
+  // 本例只验证 SPM，前端与版本预检由各自专项覆盖。
+  delete pkg.scripts.prebuild
   write(root, 'app/package.json', JSON.stringify(pkg))
   write(root, 'app/prepare-assets.cjs', "require('node:fs').mkdirSync('dist',{recursive:true});require('node:fs').writeFileSync('dist/index.html','<html>fixture</html>')")
   const dependencies = path.join(repository, 'app/node_modules'), modules = path.join(app, 'node_modules')

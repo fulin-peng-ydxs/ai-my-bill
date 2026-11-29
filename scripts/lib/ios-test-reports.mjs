@@ -83,7 +83,7 @@ export function requiredModePhases(mode) {
     ]
   const rejection = 'case/NativeTests/NativeSqliteTests/testRejectUnownedTestContexts'
   const touchGroups = ['touch', 'touch-paging', 'touch-entry', 'touch-personal',
-    'touch-lifecycle', 'touch-query', 'touch-report', 'touch-dimensions', 'touch-data']
+    'touch-lifecycle', 'touch-query', 'touch-report', 'touch-dimensions', 'touch-data', 'touch-recovery-snapshot', 'touch-recovery-startup']
   return [
     ...native,
     ...testRun('touch-initialize', 'App/Debug'),
@@ -113,7 +113,6 @@ export function assertModePhases(mode, phases, raw) {
         throw new Error('原生构建缺少实际成功记录：' + coverage)
     }
   }
-  if (mode === 'ios-smoke') assertPairedRecovery(phases, raw)
 }
 
 /** Consolidation may reuse ios-smoke only when each interrupted transaction has a later

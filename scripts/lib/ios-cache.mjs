@@ -18,7 +18,8 @@ export function contentHash(root, inputs, exclude = () => false) {
 
 export const assetOutputs = ['app/dist', 'app/ios/App/App/public',
   'app/ios/App/App/capacitor.config.json', 'app/ios/App/App/config.xml', 'app/ios/App/CapApp-SPM']
-const dependencies = ['app/package.json', 'app/package-lock.json']
+const dependencies = ['app/package.json', 'app/package-lock.json', 'config/ios-release.json',
+  'config/ios-release-baseline.json', 'scripts/ios-release.mjs', 'scripts/lib/ios-release.mjs']
 const shared = ['app/src', 'app/native-tests', 'app/test-support', ...dependencies]
 
 /** 构建依赖与验收输入分离：改定位器/夹具脚本不重打前端，仍使执行证据失效。 */

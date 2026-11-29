@@ -40,7 +40,7 @@ if interaction_match:
     run(bool(interaction_match[1]), Path(container), simulator_id, Path(receipt_file),
         [int(case) for case in interaction_match[2].split(',')])
     sys.exit(0)
-data_match = re.fullmatch(r'debug-(check-)?data-((?:5[3-9]|60)(?:,(?:5[3-9]|60))*)', mode)
+data_match = re.fullmatch(r'debug-(check-)?data-((?:5[3-9]|60|64|65)(?:,(?:5[3-9]|60|64|65))*)', mode)
 data_cases = [int(case) for case in data_match[2].split(',')] if data_match else []
 if data_match: mode = 'debug-check' if data_match[1] else 'prepare-data'
 report_match = re.fullmatch(r'debug-(check-)?report-((?:3[6-9]|(?:4[0-9]|5[0-2]))(?:,(?:3[6-9]|(?:4[0-9]|5[0-2])))*)', mode)
@@ -334,9 +334,15 @@ try:
     if mode == 'capture-data-defaults':
         from ios_data_management import capture_clear_defaults
         capture_clear_defaults(connection, receipt_path)
+    elif mode in ['prepare-recovery-64','prepare-recovery-65']:
+        from ios_data_management import prepare_recovery_snapshot
+        prepare_recovery_snapshot(connection,receipt_path,folder,mode.endswith('65'))
     elif mode == 'prepare-data':
         from ios_data_management import prepare
         prepare(connection, receipt_path, add_personal_items)
+        if any(case in data_cases for case in [64,65]):
+            from ios_data_management import prepare_recovery_snapshot
+            prepare_recovery_snapshot(connection,receipt_path,folder,65 in data_cases)
     elif mode == 'check-data' or (mode == 'debug-check' and data_cases):
         from ios_data_management import check
         check(connection, receipt_path, data_cases or list(range(53,60)), folder)

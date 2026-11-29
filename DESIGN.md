@@ -265,7 +265,7 @@ App 的 [designContract.spec.ts](app/src/app/designContract.spec.ts) 检查九�
 | 明细与回收站 | GlobalLedgerSearch、AppliedFilterBar、FilterSheet、SegmentedControl、AppStateBlock、LedgerContextActions、AppToast、LedgerListItem、IncrementalLedgerList；共享日期分组、请求代次/幂等、上下文和状态切换 |
 | 删除及恢复反馈 | 回收站行显示剩余天数和关联清理影响；删除Toast提供即时恢复，永久清理经AppDialog二次确认 |
 | 导出 | P4页头与P5数据设置共用DataExportAction、任务/取消/保存状态和AppToast；图标44×44px、设置整行披露；使用原生“文件” |
-| App 数据管理 | DataManagementActions 组合 AppDrawer、AppDialog、FormField、错误及状态提示；入口与交互遵守[iPhone 安装与页面状态](#iphone-安装与页面状态) |
+| App 数据管理 | DataManagementActions 与全局 LedgerRecoveryDialog 共用恢复底座，正常设置及启动错误使用同一恢复面板；快照列表消费 settings-disclosure-list；组合 AppDrawer、AppDialog、FormField、错误及状态提示；入口与交互遵守[iPhone 安装与页面状态](#iphone-安装与页面状态) |
 | 报表 | ChartPanel、TimeTrendPanel、ReportDimensionPanel共用useReportChart的ECharts SVG、非零尺寸初始化、ResizeObserver、主题token和减少动态；九类支出、五类收入维度共享排行/空态/截断/键盘与触摸下钻 |
 | 跨页状态 | 最近收支类型来自 SQLite 偏好；资金渠道/明细范围/报表范围/主题在“我的”统一维护；路由、重新打开及数据集变化共用未保存守卫；报表筛选只在应用后生效，scope切换清理不兼容条件，下钻保持URL上下文 |
 
@@ -422,7 +422,7 @@ App 动效数值的唯一事实源为 `app/src/styles/tokens.css`（旧 Web 使�
 - App 同数据集内切换已访问的登记页面，保留填写、展开、筛选与滚动状态，不直接卸载；支出/收入切换也保留各自表单。隐藏页的候选必须关闭，原生 dialog 退出顶层，导出轮询和图表观察器暂停；返回刷新可变数据，同条件本地服务异常保留已有结果并提示过期；替换条件失败显示区域错误。切换数据集清除页面缓存；备份密码不跨操作保留。
 - 首次进入页面从顶部开始；普通导航返回保留该页最新离开位置。报表下钻的返回位置只用于对应路由返回，数据刷新不得反复套用旧 URL 位置并覆盖之后的用户滚动。
 - 底部导航固定于视口，外壳按其含安全区的实际占用高度避让。新增保存动作位于 PageWorkspace 的正文滚动区外，参与 flex 布局并保持在导航上方；正文自动收缩，展开补充信息仍可完整滚到末尾，不使用覆盖定位、测高占位或重复底部留白。动作区域本身透明且无边框，主次按钮有明确底板/边框并与票据内部文字对齐。编辑及调整保存栏进入抽屉正文外的独立动作区，底部固定且不覆盖正文。筛选抽屉在手机键盘期间隐藏底部取消/应用栏；填报保存动作回到表单自然流，收起后恢复动作区，并结束 iOS 遗留的输入焦点，纠正外层平移和正文越界滚动，不重置有效正文位置。
-- 编辑控件聚焦且 visualViewport 相对布局视口实际收缩时隐藏手机底部导航，保存栏转为表单自然流、可滚动到达，避免导航和粘性保存栏挤占候选区域。键盘期间外壳跟随可见视口高度与顶部平移，聚焦字段仅在所属正文内滚动到可见范围，避免 iOS 再次顶起整页；键盘收起动画结束后恢复；页面缩放不误判为键盘。
+- 编辑控件聚焦且 visualViewport 相对布局视口实际收缩时隐藏手机底部导航，保存栏转为表单自然流、可滚动到达，避免导航和粘性保存栏挤占候选区域。键盘期间外壳跟随可见视口高度与顶部平移，聚焦字段仅在所属正文内滚动到可见范围，避免 iOS 再次顶起整页；键盘收起动画结束后恢复；完整键盘临时切到输入工具栏时保留当前编辑焦点与输入，不能在视口过渡中主动结束编辑；页面缩放不误判为键盘。
 - 条件切换时的辅助提示不得改变页头、工具栏或正文起点的位置。优先放入既有控件或提示同行；按状态显示时保留相同几何占位并隐藏不可见提示的可访问内容，禁止通过条件新增/移除说明段落推动整页。明细“30 天内可恢复”放在既有操作提示行右侧，切换前后工具栏及正文起点保持稳定。
 - 按钮、可点击卡片、链接和候选选项不允许原生长按选词/复制菜单；明细长按只打开业务操作面板。输入框、文本域和只读正文保留复制、粘贴及选择能力，不全局禁用浏览器编辑功能。
 - 非交互正文滚动容器保留键盘滚动入口，但不得用整块蓝框表示焦点；按钮、输入等操作控件继续提供可见键盘焦点。
@@ -543,7 +543,7 @@ App 动效数值的唯一事实源为 `app/src/styles/tokens.css`（旧 Web 使�
 | `ledger-entry` | 记一笔 | `quick-entry` | 选择日常模板或手动快速保存商品支出、金额收入 | `EntryReceipt` / `AmountField` / `EntryTypeSwitch` / `DailyEntryPicker` / `ProductCombobox` / `NameSuggestionCombobox` / `DictionaryCombobox` / `FundingChannelPicker` / `FormSection` / `FormDisclosure` / `SavedEntrySummary` / `EntrySaveBar` / `AppToast` |
 | `reports` | 收支报表 | `dashboard` | 分析收支、调整、时间趋势、收支多维与质量线索并下钻 | `GlobalLedgerSearch` / `MoneySummary` / `ChartPanel` / `TimeTrendPanel` / `ReportDimensionPanel` / `DictionaryFilterPicker` / `FilterSheet` |
 | `bill-details` | 收支明细 | `list` | 查询和纠正支出、收入及调整 | `GlobalLedgerSearch` / `LedgerListItem` / `LedgerContextActions` / `IncrementalLedgerList` / `DictionaryFilterPicker` / `FilterSheet` / `AppDrawer` |
-| `profile-settings` | 我的 | `settings` | 从单一“管理个人字典”入口进入八类维护，管理偏好和个人数据；App 增加完整备份、恢复和清空 | `PageWorkspace` / `PageHeading` / `SettingsGroup` / `SettingsDisclosureList` / `ThemeModeControl` / `DataExportAction` / `DataManagementActions` / `AppDrawer` / `AppDialog` |
+| `profile-settings` | 我的 | `settings` | 从单一“管理个人字典”入口进入八类维护，管理偏好和个人数据；App 增加完整备份、恢复和清空 | `PageWorkspace` / `PageHeading` / `SettingsGroup` / `SettingsDisclosureList` / `ThemeModeControl` / `DataExportAction` / `DataManagementActions` / `LedgerRecoveryDialog` / `AppDrawer` / `AppDialog` |
 | `personal-dictionaries` | 个人字典 | `settings` | 查看八类真实启用数与总数并进入对应维护页 | `PageWorkspace` / `PageHeading` / `DictionaryIndexPanel` / `AppStateBlock` |
 | `personal-dictionary-detail` | 字典维护 | `settings` | 按类型新增、改名、排序、停用和恢复；分类最多两级 | `GlobalLedgerSearch` / `SegmentedControl` / `AppDrawer` / `AppDialog` / `AppToast` / `ReorderList` / `DictionaryItemList` / `DictionaryListFooter` |
 <!-- page-registry:end -->
@@ -562,9 +562,9 @@ App 动效数值的唯一事实源为 `app/src/styles/tokens.css`（旧 Web 使�
 
 ### iPhone 安装与页面状态
 
-- App 通过 Xcode 签名安装，不显示 PWA 安装、网站地址或登录/账号操作入口。数据库初始化 loading/error 沿用 AppStateBlock；失败不挂载业务页、不清空账本，可重试错误提供重试，不兼容版本只提示升级。
+- App 通过 Xcode 签名安装，不显示 PWA 安装、网站地址或登录/账号操作入口。数据库初始化 loading/error 沿用 AppStateBlock；失败不挂载业务页、不清空账本，可重试错误提供重试，不兼容版本保留升级提示；错误页提供“恢复账本”进入共享面板，既有重试保留。
 - 旧身份、管理员和网页安装专用样式不进入随包资源；清理共享规则时保留个人页面的声明、媒体条件、顺序及选择器优先级，不能借退役改变原布局或焦点反馈。
 - 主导航仍为“记一笔、报表、明细、我的”，保留原图标、顺序和入口；字典从原“选项管理”进入。App 缓存由 datasetId 隔离，隐藏页关闭候选/原生弹层并暂停轮询和图表观察器；返回保留草稿与滚动，子层放弃只处理指定作用域。
 - App 的备份/恢复与清空沿用上表数据管理组件；恢复先展示对象范围再确认，清空说明内部快照及外部文件边界。取消原生文件面板只取消该次选择/保存；错误保留重试入口，密码不跨操作保留。
-- 小/默认/大 iPhone 及横屏沿用现有断点；安全区只分配一次，完整软键盘下输入、正文滚动与保存动作必须可达。实际操作使用独立模拟器；最终真机性能和安装验收另行执行。
+- 小/默认/大 iPhone 及横屏沿用现有断点；安全区只分配一次，完整软键盘下输入、正文滚动与保存动作必须可达。实际操作使用独立模拟器；性能、真机安装与人工业务验收分工见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。
 - 检查入口及证明边界见[开发验证规范](agent-works/testing/guide.md#工程检查)。设计门禁由 check:app 执行，原生导航/缓存/焦点/嵌套关闭由 check:ios-app:simulator 执行；原生触摸、键盘及实际布局还须直接操作验证。

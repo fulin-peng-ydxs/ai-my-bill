@@ -68,6 +68,89 @@ beforeEach(async () => {
 afterEach(async () => { for (const db of managers.splice(0)) await db.close(); vi.restoreAllMocks() })
 afterAll(() => state.fixture!.dispose())
 
+async function copyLedgerFixtureRows(sourceId: string, prefix: string, start: number, end: number) {
+  const columns = await database.read(sql => sql.query('PRAGMA table_info(ledger_entry)'))
+  const insert = `INSERT INTO ledger_entry(${columns.map(column => column.name).join(',')}) SELECT ${columns.map(column => column.name === 'id' ? '?' : column.name).join(',')} FROM ledger_entry WHERE id=?`
+  const ids = Array.from({ length: end-start }, (_, index) => prefix+String(start+index).padStart(8,'0'))
+  await database.write(async sql => {
+    for (const id of ids) await sql.run(insert,[id,sourceId])
+  })
+  return ids
+}
+
+describe('内部快照与启动失败恢复共用校验', () => {
+  it('build 3 快照只在副本校验，重映射草稿后恢复；来源不变', async () => {
+    const f = await entryFixture(database)
+    await f.service.createIncome(f.income,'snapshot-income')
+    const backup = await service.backup('password1'), source = capabilities.get(backup.id)!.bytes!
+    const id = crypto.randomUUID()
+    files.prepareSnapshot = vi.fn(async () => {
+      const operation = crypto.randomUUID(), name = 'restore_'+operation.replaceAll('-','')
+      writeFileSync(path(name),source)
+      return {id:operation,name}
+    })
+    files.releaseSnapshot = vi.fn(async () => {})
+    const candidate = await service.prepareSnapshot(id)
+    expect(candidate.manifest.tables.ledger_entry).toBe(1)
+    expect(candidate.targetDatasetId).not.toBe(backup.manifest.datasetId)
+    expect(capabilities.get(backup.id)!.bytes).toEqual(source)
+    await database.close()
+    writeFileSync(path(database.name),'controlled-corrupt-primary')
+    await expect(database.open()).rejects.toThrow()
+    await service.restore(candidate,undefined,true)
+    expect((await database.read(describeDatabase)).datasetId).toBe(candidate.targetDatasetId)
+    expect((await database.read(describeDatabase)).tables.ledger_entry).toBe(1)
+    expect(files.replaceLedger).toHaveBeenCalledWith(expect.objectContaining({unavailable:true}))
+    await service.restore(candidate,undefined,true)
+    expect(files.replaceLedger).toHaveBeenCalledOnce()
+    await service.discardPrepared(candidate)
+    expect(files.releaseSnapshot).toHaveBeenCalledWith({id})
+  })
+
+  it('无 manifest 的空快照不能补种成有效备份，失败释放钉住来源', async () => {
+    const id = crypto.randomUUID(), operation = crypto.randomUUID(), name = 'restore_'+operation.replaceAll('-','')
+    files.prepareSnapshot = vi.fn(async () => {writeFileSync(path(name),'');return {id:operation,name}})
+    files.releaseSnapshot = vi.fn(async () => {})
+    await expect(service.prepareSnapshot(id)).rejects.toMatchObject({code:'DATABASE_INCOMPATIBLE'})
+    expect(files.replaceLedger).not.toHaveBeenCalled()
+    expect(files.releaseSnapshot).toHaveBeenCalledExactlyOnceWith({id})
+    expect(existsSync(path(name))).toBe(false)
+  })
+
+  it('恢复关闭失败不调用原生替换；旧任务不跨恢复窗口写入', async () => {
+    const backup = await service.backup('password1'), candidate = await service.prepare(backup.id,'password1')
+    const close = vi.spyOn(state.fixture!.sqlite,'closeConnection').mockRejectedValueOnce(new Error('recovery-close-failure'))
+    await expect(service.restore(candidate,undefined,true)).rejects.toThrow('账本连接释放失败')
+    expect(files.replaceLedger).not.toHaveBeenCalled()
+    close.mockRestore()
+    await database.open()
+    expect((await database.read(describeDatabase)).datasetId).toBe(backup.manifest.datasetId)
+  })
+
+  it('换库准备期间取消会传到原生，等待迟到回执后清标记，重试不被旧取消拦截', async () => {
+    const backup=await service.backup('password1'),candidate=await service.prepare(backup.id,'password1')
+    const controller=new AbortController(), original=await database.read(describeDatabase)
+    let finish!:()=>void
+    vi.mocked(files.cancelTransfer).mockImplementationOnce(()=>new Promise<void>(resolve=>{finish=resolve}))
+    files.clearCancellation=vi.fn(async()=>{})
+    const replace=files.replaceLedger
+    files.replaceLedger=vi.fn(async()=>{
+      controller.abort()
+      throw new Error('controlled-native-precommit-cancel')
+    })
+    const task=service.restore(candidate,controller.signal)
+    const rejected=expect(task).rejects.toThrow('controlled-native-precommit-cancel')
+    await vi.waitFor(()=>expect(files.cancelTransfer).toHaveBeenCalledWith({id:candidate.id}))
+    expect(files.clearCancellation).not.toHaveBeenCalled()
+    finish();await rejected
+    expect(files.clearCancellation).toHaveBeenCalledExactlyOnceWith({id:candidate.id})
+    expect((await database.read(describeDatabase)).datasetId).toBe(original.datasetId)
+    files.replaceLedger=replace
+    await service.restore(candidate)
+    expect((await database.read(describeDatabase)).datasetId).toBe(candidate.targetDatasetId)
+  })
+})
+
 describe('本地导出与整库恢复', () => {
   it('CSV 沿用 39 列、BOM、引号换行与前导空白公式防护', async () => {
     expect(csvHeaders).toHaveLength(39)
@@ -89,7 +172,10 @@ describe('本地导出与整库恢复', () => {
   })
   it('同时间 401 条稳定分批；导出事务阻止穿插写入，桥调用按块而非逐行', async () => {
     const f = await entryFixture(database)
-    for (let i=0;i<401;i++) await f.service.createIncome({ ...f.income,incomeName: '分页'+i },'page-'+i)
+    const first = await f.service.createIncome({ ...f.income,incomeName: '分页' },'page-original')
+    // 分页夹具沿用真实保存的完整行；不让 401 次无关的保存事务耗尽导出用例预算。
+    const ids = [first.id,...await copyLedgerFixtureRows(first.id,'page-',0,400)]
+    expect((await database.read(sql => sql.query('SELECT count(DISTINCT business_time) AS times FROM ledger_entry')))[0]!.times).toBe(1)
     let pending: Promise<unknown> | undefined
     const append = files.appendTransfer
     files.appendTransfer = vi.fn(async options => {
@@ -102,6 +188,7 @@ describe('本地导出与整库恢复', () => {
     const text = capabilities.get(result.id)!.text
     expect(text).not.toContain('导出后新增')
     expect(new Set(text.split('\r\n').slice(1,-1).map(line => line.split(',')[0])).size).toBe(401)
+    expect(text.split('\r\n').slice(1,-1).map(line => JSON.parse(line.split(',')[0]!))).toEqual([...ids].sort())
     expect(vi.mocked(files.appendTransfer).mock.calls.length).toBeLessThan(30)
   })
   it('分批导出取消删除内部临时文件，原账目不改变', async () => {
@@ -356,13 +443,9 @@ it('文件操作后的重开保护失败不覆盖遗留句柄，普通重试重�
 it('CSV 实际索引计划及 VM 扫描量近线性增长，穷尽分支不重复扫描', async () => {
   const f = await entryFixture(database)
   const original = await f.service.createIncome(f.income,'profile-original')
-  const columns = await database.read(sql => sql.query('PRAGMA table_info(ledger_entry)'))
-  const insert = `INSERT INTO ledger_entry(${columns.map(column => column.name).join(',')}) SELECT ${columns.map(column => column.name === 'id' ? '?' : column.name).join(',')} FROM ledger_entry WHERE id=?`
   const profiles: ReturnType<typeof profileSqliteQueries>[] = []
   for (const [start,end] of [[0,999],[999,1999]]) {
-    await database.write(async sql => {
-      for (let index=start;index<end;index++) await sql.run(insert,['profile-'+String(index).padStart(8,'0'),original.id])
-    })
+    await copyLedgerFixtureRows(original.id,'profile-',start,end)
     const queries: RecordedQuery[] = [], plans: string[][] = []
     const observed = { readSnapshot: (work: Parameters<LedgerDatabase['readSnapshot']>[0],signal?: AbortSignal) => database.readSnapshot(sql => work({ ...sql,
       query: async (statement,values=[]) => {

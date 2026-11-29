@@ -1,6 +1,6 @@
 {
   "name": "@my-bill/ios",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -13,7 +13,8 @@
     "build": "npm run typecheck && vite build",
     "native:sync": "npm run build && node ../scripts/normalize-capacitor-spm.mjs --prepare && cap sync ios && node ../scripts/normalize-capacitor-spm.mjs",
     "probe:bundle": "vite build --config native-tests/vite.config.ts",
-    "ios:open": "cap open ios"
+    "ios:open": "cap open ios",
+    "prebuild": "node ../scripts/ios-release.mjs check"
   },
   "dependencies": {
     "@capacitor-community/sqlite": "8.1.1",

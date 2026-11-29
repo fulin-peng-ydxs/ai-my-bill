@@ -267,6 +267,7 @@ async function runCheck(args) {
     throw error
   }
   const inputs = inputHash(root)
+  if (invocation) invocation.check = { run: path.relative(root, run), name, inputHash: inputs }
   let environment
   const result = {
     scope: 'partial',
@@ -274,6 +275,8 @@ async function runCheck(args) {
     status: 'failed',
     inputHash: inputs,
     options: checkOptions,
+    invocation: invocation && path.relative(root, path.join(invocation.run, 'result.json')),
+    ownerPid: invocation?.ownerPid,
     coverage: selected.coverage,
     startedAt: Date.now()
   }
@@ -469,7 +472,7 @@ async function runPartial(session, selected, toolchain, requested) {
       result.recoveredDevice = true
     }
     await command('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], { log: path.join(run, 'boot.log') })
-    if (selected.capacity) {
+    if (selected.scheme === 'Capacity' && selected.capacity) {
       const { runScaleSimulator,readScaleCold } = await import('./lib/ios-scale-run.mjs')
       const scale = await runScaleSimulator({ root,run,session,selected,toolchain,command,tracked,prepareBuild })
       if (interrupted) throw new Error(`已取消：${interrupted}`)
@@ -599,6 +602,12 @@ async function runPartial(session, selected, toolchain, requested) {
     if (selected.fixture?.startsWith('data-'))
       await command('python3', ['-I', 'scripts/fixtures/ios-ui-baseline.py', 'arm-data',
         session.file, container, appHash, fixture, selected.fixture], { log: path.join(run, 'data-intent.log') })
+    if (selected.fixture === 'data-65') {
+      // 故障仅在基线/来源/换库意图完成登记后注入本轮已核验沙盒；不改变来源或报告。
+      const ownedLedger=path.join(container,'Library/OfflineLedger/ledgerSQLite.db')
+      if (fs.realpathSync(ownedLedger)!==ownedLedger) throw new Error('恢复故障目标不是受管普通文件。')
+      fs.writeFileSync(ownedLedger,'TEST-OWNED-RECOVERY-CORRUPTION')
+    }
     // 局部夹具已落盘且连接已关闭；让首屏与 runner 准备并行，避免重复冷启动挤占业务用例。
     if (ui) {
       const measured = JSON.parse(fs.readFileSync(path.join(run, 'local-measurement.json'), 'utf8'))

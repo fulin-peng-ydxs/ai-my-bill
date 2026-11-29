@@ -182,13 +182,13 @@
       "kind": "scenario",
       "scenario": "scale-10000",
       "runner": "macos",
-      "description": "10000 条独立 Release 模拟器原生、页面、冷启动与组合内存观测"
+      "description": "10000 条独立 Release 模拟器原生、页面、冷启动与组合内存观测及性能退化判定"
     },
     "scale-100000": {
       "kind": "scenario",
       "scenario": "scale-100000",
       "runner": "macos",
-      "description": "100000 条独立 Release 模拟器原生、页面、冷启动与组合内存观测"
+      "description": "100000 条独立 Release 模拟器原生、页面、冷启动与组合内存观测及性能退化判定"
     },
     "install-gate": {
       "kind": "installation",
@@ -204,6 +204,18 @@
       "kind": "secrets",
       "runner": "linux",
       "description": "显式固定 Gitleaks 全部已获取 Git 历史扫描"
+    },
+    "ui-recovery-snapshot": {
+      "kind": "ui",
+      "case": "DictionaryUITests/DictionaryTouchTests/test54InternalSnapshotRecovery",
+      "runner": "macos",
+      "description": "内部快照恢复"
+    },
+    "ui-recovery-startup": {
+      "kind": "ui",
+      "case": "DictionaryUITests/DictionaryTouchTests/test55StartupSnapshotRecovery",
+      "runner": "macos",
+      "description": "启动失败恢复"
     }
   },
   "profiles": {
@@ -440,9 +452,10 @@
         "app/src/views/LedgerView*",
         "app/src/components/Filter*",
         "app/src/components/*Search*",
-        "app/src/components/Ledger*.vue",
         "app/src/components/GlobalLedgerSearch.vue",
-        "app/src/api/ledgerEntries.ts"
+        "app/src/api/ledgerEntries.ts",
+        "app/src/components/LedgerContextActions.vue",
+        "app/src/components/LedgerListItem.vue"
       ],
       "suites": [
         "ui-query",
@@ -594,7 +607,9 @@
         "app/ios/App/App/LedgerFilesPlugin.swift",
         "app/ios/App/App/Info.plist",
         "app/src/data/entries/querySql.ts",
-        "app/src/data/ledgerDatabase.ts"
+        "app/src/data/ledgerDatabase.ts",
+        "app/src/components/LedgerRecoveryDialog.vue",
+        "app/src/platform/recoveryState.ts"
       ],
       "exclude": [
         "**/*.spec.ts"
@@ -675,6 +690,79 @@
       "suites": [
         "recovery"
       ]
+    },
+    {
+      "paths": [
+        "app/src/components/LedgerRecoveryDialog.vue",
+        "app/src/components/DataManagementActions.vue",
+        "app/src/platform/recoveryState.ts",
+        "app/src/platform/ledgerTransfers.ts",
+        "app/src/data/management/**",
+        "app/src/data/ledgerDatabase.ts",
+        "app/src/stores/bootstrap.ts",
+        "app/src/App.vue",
+        "app/ios/App/App/LedgerDataFiles.swift",
+        "app/ios/App/App/LedgerFilesPlugin.swift",
+        "app/src/components/AppShell.vue",
+        "app/src/components/AppDialog.vue",
+        "app/src/components/BottomNavigation.vue",
+        "app/src/components/ScrollRegion.vue",
+        "app/src/components/CompactSelect.vue",
+        "app/src/components/DateTimeControl.vue",
+        "app/src/components/DictionaryPicker.vue",
+        "app/src/components/FundingChannelPicker.vue",
+        "app/src/components/UnsavedChangesDialog.vue",
+        "app/src/styles/**",
+        "app/ios/App/UITests/**",
+        "app/ios/App/NativeTests/OwnedSimulatorTestContext.swift",
+        "app/src/components/AppStateBlock.vue",
+        "app/src/components/AppAsyncRegion.vue",
+        "app/src/components/AppRequestError.vue",
+        "app/src/components/CachedPageView.vue",
+        "app/src/components/AppToast.vue",
+        "app/src/components/ComboboxField.vue",
+        "app/src/components/DictionaryCombobox.vue",
+        "app/src/components/AnchoredDropdown.vue",
+        "app/src/components/PageWorkspace.vue",
+        "app/src/components/AppDrawer.vue",
+        "app/src/components/FormField.vue",
+        "app/src/composables/useDialogController.ts",
+        "app/src/composables/useKeyboardViewport.ts",
+        "app/src/components/AppOverlayContent.vue"
+      ],
+      "exclude": [
+        "**/*.spec.ts",
+        "**/*.d.ts"
+      ],
+      "suites": [
+        "ui-recovery-snapshot",
+        "ui-recovery-startup"
+      ]
+    },
+    {
+      "paths": [
+        "config/ios-release.json",
+        "config/ios-release-baseline.json",
+        "scripts/ios-release.mjs",
+        "scripts/lib/ios-release.mjs"
+      ],
+      "suites": [
+        "scripts",
+        "scripts-macos",
+        "app-common"
+      ]
+    },
+    {
+      "paths": [
+        "config/ios-simulator-performance.json",
+        "scripts/lib/ios-simulator-performance.mjs"
+      ],
+      "suites": [
+        "scripts",
+        "scripts-macos",
+        "scale-10000",
+        "scale-100000"
+      ]
     }
   ],
   "supersedes": {
@@ -704,7 +792,9 @@
       "ui-dictionary-7",
       "ui-report-dimensions",
       "ui-data-management",
-      "ui-ios-interaction"
+      "ui-ios-interaction",
+      "ui-recovery-snapshot",
+      "ui-recovery-startup"
     ]
   },
   "scriptSkips": {

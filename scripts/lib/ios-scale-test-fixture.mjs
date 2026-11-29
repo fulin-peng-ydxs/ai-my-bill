@@ -3,12 +3,15 @@ import { selection,sourceHash } from './ios-debug.mjs'
 import { readScaleCold,scaleMemoryReport } from './ios-scale-run.mjs'
 import { capacityReport } from './ios-capacity.mjs'
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
+import { simulatorPerformancePolicy, simulatorPerformance } from './ios-simulator-performance.mjs'
 
 /** Synthetic protocol data shared by tool regressions; never an actual capacity observation. */
 export function scaleProtocolFixture(root,toolchain,file,deviceId) {
   const selected=selection('--scenario','scale-10000',[])
   const original=capacityEvidenceFixture()
-  const receipt={...original.receipt,mode:'simulator',count:10000,...(deviceId?{deviceId}:{}),sourceHash:sourceHash(root,toolchain)}
+  const policy = simulatorPerformancePolicy()
+  const receipt={...original.receipt,environment:JSON.parse(toolchain),hardware:policy.hardware,
+    mode:'simulator',count:10000,...(deviceId?{deviceId}:{}),sourceHash:sourceHash(root,toolchain)}
   const common={runId:receipt.runId,sourceHash:receipt.sourceHash,artifactHash:receipt.artifactHash,count:10000}
   const fixture={...common,datasetId:'dataset',fixturePath:'fixture.sqlite'}
   const native={...original.observation,...common,mode:'simulator'}
@@ -25,6 +28,7 @@ export function scaleProtocolFixture(root,toolchain,file,deviceId) {
     'capacity-cold.log':coldEvents.map(x=>'IOS_CAPACITY_COLD_SAMPLE '+JSON.stringify(x)).join('\n')+'\n'+passed(selected.cases.slice(3))+success }
   fs.writeFileSync(file,logs['capacity-cold.log'])
   const report={...capacityReport(receipt,native),phase:'all',receipt,fixtureReceipt:fixture,pages,cold:readScaleCold(file),memory:scaleMemoryReport({...receipt,datasetId:fixture.datasetId},[1150,1600,3100].map(at=>({at,appPid:1,webPid:2,appBytes:21,webBytes:31})),[],1100,3250)}
+  report.performance = simulatorPerformance(report)
   const result={scope:'partial',status:'passed',requested:{kind:'scenario',name:'scale-10000'},executedCases:selected.cases,
     completedAt:3300,environment:toolchain,sourceHash:receipt.sourceHash,simulatorId:receipt.deviceId,coverage:selected.cases.map(x=>'case/'+x),
     timings:[[selected.cases.slice(0,1),1000,1100],[selected.cases.slice(1,2),1100,1200],[selected.cases.slice(2,3),1200,3000],[selected.cases.slice(3),3000,3200]].map(([ids,startedAt,finishedAt])=>({status:'passed',startedAt,finishedAt,coverage:ids.map(id=>'case/'+id)}))}
