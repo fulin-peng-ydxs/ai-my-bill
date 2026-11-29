@@ -108,9 +108,15 @@ async function cancelReadyCommand(p,label,{cleanupGraceMs,ignoreAbort=false}={})
 test('CI 必需阶段逐项缺失、错误阶段、原始日志缺失及无构建成功信号均拒绝，合法模式不误拦', () => {
   for (const mode of ['common', 'ios-build', 'ios-smoke', 'ios-touch']) {
     const phases = requiredModePhases(mode).map(([stage, coverage, basename], i) => ({
-      stage, coverage: [coverage], status: 'passed', log: basename ?? 'phase-' + i
+      stage, coverage: [coverage], status: 'passed', log: basename ?? 'phase-' + i,
+      startedAt: 100 + i * 10, finishedAt: 101 + i * 10,
+      expectedFailure: Boolean(basename?.startsWith('interruption-'))
     }))
     const logs = new Map(phases.map((p) => [p.log, '** TEST BUILD SUCCEEDED **\nphase completed\n']))
+    for (const phase of phases.filter(p => p.stage === 'test' && /^recovery-/.test(p.log))) {
+      const name = phase.coverage[0].slice('recovery/'.length)
+      logs.set(phase.log, `LEDGER_PROCESS_INTERRUPTION_RECOVERED ${name}\nTest Case '-[NativeTests.NativeSqliteTests testRecoverProcessInterruption]' passed\nExecuted 1 test, with 0 failures\n** TEST EXECUTE SUCCEEDED **\n`)
+    }
     const raw = (file) => {
       if (!logs.has(file)) throw new Error('missing raw log')
       return logs.get(file)
