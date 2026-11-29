@@ -5,9 +5,12 @@ import { execFileSync } from 'node:child_process'
 import { sourceIdentity } from './ios-ci-plan.mjs'
 import { hashPaths } from './ios-debug.mjs'
 import { runCommand } from './ios-processes.mjs'
-import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, archiveFiles } from './ios-release.mjs'
+import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, archiveFiles, assertBuildNotReused } from './ios-release.mjs'
 import { productionIdentity, readManualAcceptance } from './ios-manual-acceptance.mjs'
 import { assertArtifactSpace, registerArtifact, moveArtifact, publishArtifact, finishArtifact } from './ios-artifacts.mjs'
+
+// 保留既有消费方入口，准备与实际出包始终复用同一占号校验。
+export { assertBuildNotReused } from './ios-release.mjs'
 
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
@@ -153,24 +156,6 @@ function privateDirectory(root, segments) {
   }
   return current
 }
-export function assertBuildNotReused(root, version, source) {
-  for (const kind of ['releases', 'candidates']) assertBuildDirectory(root, kind, version, source)
-}
-
-function assertBuildDirectory(root, kind, version, source) {
-  const base = path.join(root, '.local/ios', kind)
-  if (!fs.existsSync(base)) return
-  for (const sha of fs.readdirSync(base).filter(name => /^[a-f0-9]{40}$/.test(name))) {
-    const sourceDirectory = path.join(base, sha)
-    if (fs.realpathSync(sourceDirectory) !== sourceDirectory) throw new Error('版本归档不能使用链接。')
-    for (const group of fs.readdirSync(sourceDirectory)) {
-      const match = /^(\d+\.\d+\.\d+)-(\d+)-(personal|development|ad-hoc)$/.exec(group)
-      if (match && (Number(match[2]) > version.build || Number(match[2]) === version.build && (sha !== source.commit || match[1] !== version.version)))
-        throw new Error('构建号已由其他源码使用，必须递增。')
-    }
-  }
-}
-
 /** Promote the tested bytes without compiling/signing another package or changing its original manifest. */
 export function promoteCandidate(root, directory, pr, signers, readPull = number => jsonText(execFileSync('gh',
   ['pr', 'view', number, '--json', 'state,headRefOid,mergeCommit,statusCheckRollup,url,baseRefName'],

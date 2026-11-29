@@ -3,9 +3,234 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, archiveFiles } from '../lib/ios-release.mjs'
+import { execFileSync } from 'node:child_process'
+import { synchronizeVersion, prepareRelease, assertBuildNotReused as sharedBuildGuard,
+  assertReleasePullRequest, verifyReleaseArchive, archiveFiles } from '../lib/ios-release.mjs'
 import { assertBuildNotReused, assertSigningTeam } from '../lib/ios-release-build.mjs'
 import { hashPaths } from '../lib/ios-debug.mjs'
+
+function versionFixture(t, { cli = false } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mybill-release-version-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const baseline = JSON.parse(fs.readFileSync('config/ios-release-baseline.json', 'utf8'))
+  for (const file of ['config/ios-release.json', 'config/ios-release-baseline.json', 'app/package.json',
+    'app/package-lock.json', 'app/ios/App/App.xcodeproj/project.pbxproj', ...Object.keys(baseline.files),
+    ...baseline.frozenSections.map(section => section.file)]) {
+    const target = path.join(root, file)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.copyFileSync(file, target)
+  }
+  if (cli) fs.cpSync('scripts', path.join(root, 'scripts'), { recursive: true })
+  return root
+}
+
+const versionPaths = ['config/ios-release.json', 'app/package.json', 'app/package-lock.json',
+  'app/ios/App/App.xcodeproj/project.pbxproj']
+
+function fixtureGit(root, ...args) {
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10000,
+    stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+}
+
+function commitVersions(root) {
+  fixtureGit(root, 'add', ...versionPaths)
+  fixtureGit(root, '-c', 'user.name=Release Test', '-c', 'user.email=release@example.invalid',
+    'commit', '--quiet', '-m', 'fixture version')
+  return fixtureGit(root, 'rev-parse', 'HEAD')
+}
+
+test('release：无 preparation 的旧版可同步已有同源版本，新分配不接管同源占号', t => {
+  const root = versionFixture(t)
+  fixtureGit(root, 'init', '--quiet', '--initial-branch=release-base')
+  const sha = commitVersions(root)
+  const base = path.join(root, '.local/ios/candidates', sha)
+  fs.mkdirSync(path.join(base, '0.2.0-4-personal'), { recursive: true })
+  assert.equal(synchronizeVersion(root, true).build, 4)
+  const occupied = path.join(base, '0.2.1-5-personal')
+  fs.mkdirSync(occupied)
+  const before = versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8'))
+  assert.throws(() => prepareRelease(root, { type: 'patch' }), /构建号/)
+  assert.deepEqual(versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8')), before)
+  fs.rmSync(occupied, { recursive: true })
+  assert.equal(prepareRelease(root, { type: 'patch' }).build, 5)
+})
+
+for (const kind of ['candidates', 'releases']) {
+  test(`release：跨分支 ${kind} 占号在版本写入前拒绝，冲突后全部配置及旧制品不变`, t => {
+    const root = versionFixture(t)
+    fixtureGit(root, 'init', '--quiet', '--initial-branch=release-base')
+    commitVersions(root)
+    fixtureGit(root, 'switch', '--quiet', '-c', 'other-release')
+    const occupied = prepareRelease(root, { type: 'patch' })
+    const sha = commitVersions(root)
+    const directory = path.join(root, '.local/ios', kind, sha, '0.2.1-5-personal')
+    fs.mkdirSync(directory, { recursive: true })
+    fs.writeFileSync(path.join(directory, 'App.bin'), 'immutable occupied build')
+    fixtureGit(root, 'switch', '--quiet', 'release-base')
+    const before = versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8'))
+    for (const options of [{ type: 'patch' }, { type: 'patch', from: '0.2.0/4' }]) {
+      assert.throws(() => prepareRelease(root, options), /构建号/)
+      assert.deepEqual(versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8')), before)
+    }
+    assert.throws(() => synchronizeVersion(root, true), /构建号/)
+    assert.deepEqual(versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8')), before)
+    assert.equal(fs.readFileSync(path.join(directory, 'App.bin'), 'utf8'), 'immutable occupied build')
+    assert.throws(() => assertBuildNotReused(root, occupied, {
+      commit: fixtureGit(root, 'rev-parse', 'HEAD'),
+    }), /构建号/)
+  })
+
+  test(`release：${kind} 同轮同版本同源码可重试，其他源码、版本及更高 build 仍拒绝`, t => {
+    const root = versionFixture(t)
+    const prepared = prepareRelease(root, { type: 'patch' })
+    fixtureGit(root, 'init', '--quiet', '--initial-branch=release-base')
+    const sha = commitVersions(root)
+    const base = path.join(root, '.local/ios', kind, sha)
+    fs.mkdirSync(path.join(base, '0.2.1-5-personal'), { recursive: true })
+    assert.deepEqual(prepareRelease(root, { type: 'patch' }), prepared)
+    assert.deepEqual(prepareRelease(root, { type: 'patch', from: '0.2.0/4' }), prepared)
+    assert.deepEqual(synchronizeVersion(root, true), prepared)
+    const before = versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8'))
+    const otherKind = kind === 'candidates' ? 'releases' : 'candidates'
+    for (const directory of [
+      path.join(root, '.local/ios', otherKind, 'b'.repeat(40), '0.2.1-5-personal'),
+      path.join(base, '0.3.0-5-personal'),
+      path.join(base, '0.3.0-6-personal'),
+    ]) {
+      fs.mkdirSync(directory, { recursive: true })
+      assert.throws(() => prepareRelease(root, { type: 'patch' }), /构建号/)
+      assert.throws(() => synchronizeVersion(root, true), /构建号/)
+      assert.deepEqual(versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8')), before)
+      fs.rmSync(directory, { recursive: true })
+    }
+    assert.equal(prepareRelease(root, { type: 'minor', from: '0.2.1/5' }).build, 6)
+  })
+}
+
+test('release：修复和功能更新自动计算，重放与普通同步不递增，下一轮显式匹配基准', t => {
+  const root = versionFixture(t)
+  const before = synchronizeVersion(root)
+  const patch = prepareRelease(root, { type: 'patch' })
+  assert.equal(patch.version, '0.2.1')
+  assert.equal(patch.build, 5)
+  assert.equal(patch.schemaVersion, before.schemaVersion)
+  assert.equal(patch.backupFormatVersion, before.backupFormatVersion)
+  assert.deepEqual(synchronizeVersion(root), patch)
+  assert.deepEqual(synchronizeVersion(root, true), patch)
+  assert.deepEqual(prepareRelease(root, { type: 'patch' }), patch)
+  assert.deepEqual(prepareRelease(root, { type: 'patch', from: '0.2.0/4' }), patch)
+  assert.throws(() => prepareRelease(root, { type: 'minor' }), /本轮已选择/)
+  const minor = prepareRelease(root, { type: 'minor', from: '0.2.1/5' })
+  assert.equal(minor.version, '0.3.0')
+  assert.equal(minor.build, 6)
+  assert.deepEqual(prepareRelease(root, { type: 'minor', from: '0.2.1/5' }), minor)
+  assert.throws(() => prepareRelease(root, { type: 'patch', from: '0.2.0/4' }), /过时命令/)
+  for (const file of ['app/package.json', 'app/package-lock.json']) {
+    const value = JSON.parse(fs.readFileSync(path.join(root, file)))
+    assert.equal(value.version, minor.version)
+    if (value.packages) assert.equal(value.packages[''].version, minor.version)
+  }
+  const project = fs.readFileSync(path.join(root, 'app/ios/App/App.xcodeproj/project.pbxproj'), 'utf8')
+  assert.equal([...project.matchAll(/MARKETING_VERSION = 0\.3\.0;/g)].length, 2)
+  assert.equal([...project.matchAll(/CURRENT_PROJECT_VERSION = 6;/g)].length, 2)
+})
+
+test('release：非法类型、过时基准、整数溢出和损坏准备记录拒绝且不写版本', t => {
+  const root = versionFixture(t)
+  const file = path.join(root, 'config/ios-release.json')
+  const original = fs.readFileSync(file, 'utf8')
+  for (const options of [{}, { type: 'major' }, { type: 'fix' }, { type: 'minor', from: '0.1.0/3' },
+    { type: 'patch', from: '0.2.0/04' }, { type: 'patch', from: '0.2.0/9007199254740992' }]) {
+    assert.throws(() => prepareRelease(root, options))
+    assert.equal(fs.readFileSync(file, 'utf8'), original)
+  }
+  const config = JSON.parse(original)
+  for (const changed of [{ ...config, build: Number.MAX_SAFE_INTEGER },
+    { ...config, version: '0.2.' + Number.MAX_SAFE_INTEGER }]) {
+    fs.writeFileSync(file, JSON.stringify(changed))
+    assert.throws(() => prepareRelease(root, { type: 'patch' }), /安全整数/)
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), changed)
+  }
+  fs.writeFileSync(file, original)
+  const prepared = prepareRelease(root, { type: 'patch' })
+  fs.writeFileSync(file, JSON.stringify({ ...prepared, build: prepared.build + 1 }))
+  assert.throws(() => synchronizeVersion(root), /准备记录/)
+})
+
+test('release：所有消费方先校验，部分同步中断可重试，版本锁不被并发覆盖', t => {
+  const root = versionFixture(t)
+  const file = path.join(root, 'app/ios/App/App.xcodeproj/project.pbxproj')
+  const original = fs.readFileSync(file, 'utf8')
+  const config = fs.readFileSync(path.join(root, 'config/ios-release.json'), 'utf8')
+  const packageBefore = fs.readFileSync(path.join(root, 'app/package.json'), 'utf8')
+  fs.writeFileSync(file, original.replaceAll('MARKETING_VERSION', 'MISSING_VERSION'))
+  assert.throws(() => prepareRelease(root, { type: 'patch' }), /数量不匹配/)
+  assert.equal(fs.readFileSync(path.join(root, 'config/ios-release.json'), 'utf8'), config)
+  assert.equal(fs.readFileSync(path.join(root, 'app/package.json'), 'utf8'), packageBefore)
+  fs.writeFileSync(file, original)
+  // 在真实写入路径注入最后提交失败：消费方已更新，权威版本仍旧；重试不跳号。
+  const rename = fs.renameSync
+  try {
+    fs.renameSync = (source, target) => {
+      if (target === path.join(root, 'config/ios-release.json')) throw new Error('injected config commit failure')
+      return rename(source, target)
+    }
+    assert.throws(() => prepareRelease(root, { type: 'patch' }), /injected config commit failure/)
+  } finally { fs.renameSync = rename }
+  assert.equal(fs.readFileSync(path.join(root, 'config/ios-release.json'), 'utf8'), config)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'app/package.json'))).version, '0.2.1')
+  assert.throws(() => synchronizeVersion(root), /版本漂移/)
+  assert.equal(prepareRelease(root, { type: 'patch' }).build, 5)
+  assert.equal(synchronizeVersion(root).build, 5)
+  const lock = path.join(root, '.local/ios/tmp/ai-agent/release-version.lock')
+  fs.mkdirSync(lock)
+  fs.writeFileSync(path.join(lock, 'owner'), 'another process')
+  assert.throws(() => prepareRelease(root, { type: 'patch', from: '0.2.1/5' }), /已被占用/)
+  assert.equal(fs.readFileSync(path.join(lock, 'owner'), 'utf8'), 'another process')
+  assert.equal(synchronizeVersion(root).build, 5)
+})
+
+test('release：真实 CLI 的准备、检查、重放与非法参数不启动构建或改写旧制品', t => {
+  const root = versionFixture(t, { cli: true })
+  assert.equal(assertBuildNotReused, sharedBuildGuard)
+  const old = path.join(root, '.local/ios/releases', 'a'.repeat(40), '0.1.0-3-development')
+  fs.mkdirSync(old, { recursive: true })
+  fs.writeFileSync(path.join(old, 'delivered.ipa'), 'immutable delivered bytes')
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, ['scripts/ios-release.mjs', ...args], {
+    cwd: root, encoding: 'utf8', timeout: 10000, env: { ...process.env, GITHUB_ACTIONS: 'false' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }))
+  assert.equal(run('prepare').build, 4)
+  const occupied = path.join(root, '.local/ios/candidates', 'd'.repeat(40), '0.3.0-5-personal')
+  fs.mkdirSync(occupied, { recursive: true })
+  const before = versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8'))
+  assert.throws(() => run('prepare', '--type', 'minor'), error =>
+    error.status === 1 && /构建号/.test(String(error.stderr)))
+  assert.deepEqual(versionPaths.map(file => fs.readFileSync(path.join(root, file), 'utf8')), before)
+  assert.ok(!fs.existsSync(path.join(root, '.local/ios/tmp/ai-agent/ios-command.lock')))
+  assert.ok(!fs.existsSync(path.join(root, '.local/ios/tmp/ai-agent/release-version.lock')))
+  fs.rmSync(path.join(root, '.local/ios/candidates'), { recursive: true })
+  assert.equal(run('prepare', '--type', 'minor').version, '0.3.0')
+  assert.equal(run('check').build, 5)
+  assert.equal(run('prepare', '--type', 'minor').build, 5)
+  assert.equal(run('prepare', '--type', 'patch', '--from', '0.3.0/5').version, '0.3.1')
+  assert.equal(run('prepare', '--type', 'patch', '--from', '0.3.0/5').build, 6)
+  for (const args of [['prepare', '--type'], ['prepare', '--type', 'patch', '--type', 'minor'],
+    ['prepare', '--from', '0.3.1/6'], ['check', '--type', 'minor']]) {
+    assert.throws(() => run(...args))
+    assert.equal(run('check').build, 6)
+  }
+  assert.equal(fs.readFileSync(path.join(old, 'delivered.ipa'), 'utf8'), 'immutable delivered bytes')
+  assert.ok(!fs.existsSync(path.join(root, '.local/ios/DerivedData')))
+  assert.ok(!fs.existsSync(path.join(root, '.local/ios/candidates')))
+  for (const kind of ['candidates', 'releases']) {
+    const group = path.join(root, '.local/ios', kind, 'b'.repeat(40), '0.3.1-6-personal')
+    fs.mkdirSync(group, { recursive: true })
+    assert.throws(() => assertBuildNotReused(root, { version: '0.3.1', build: 6 }, { commit: 'c'.repeat(40) }), /构建号/)
+    assert.doesNotThrow(() => assertBuildNotReused(root, { version: '0.3.1', build: 6 }, { commit: 'b'.repeat(40) }))
+    fs.rmSync(path.dirname(group), { recursive: true })
+  }
+})
 
 test('release：单一版本源、不可复用已交付构建号，冻结迁移和算法', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mybill-release-'))
@@ -133,9 +358,13 @@ test('release：恢复共享入口命中外部及两种内部恢复，纯出包�
     const selected = names(file)
     for (const name of ['ui-data-management', 'ui-recovery-snapshot', 'ui-recovery-startup']) assert.ok(selected.includes(name), file + ' ' + name)
   }
-  const tools = names('scripts/lib/ios-release-build.mjs')
-  assert.ok(tools.includes('scripts'))
-  assert.ok(tools.every(name => !name.startsWith('ui-') && !['touch', 'native-build', 'native-sqlite', 'recovery', 'simulator-boot'].includes(name)))
+  for (const file of ['scripts/lib/ios-release-build.mjs', 'scripts/lib/ios-release.mjs', 'scripts/ios-release.mjs']) {
+    const tools = names(file)
+    // 版本/归档校验选 macOS 工具组（包含常规脚本），纯构建适配沿用基础脚本组。
+    assert.ok(tools.includes(file.endsWith('ios-release-build.mjs') ? 'scripts' : 'scripts-macos'), file)
+    assert.ok(tools.every(name => !name.startsWith('ui-') &&
+      !['touch', 'native-build', 'native-sqlite', 'recovery', 'simulator-boot'].includes(name)), file)
+  }
   assert.ok(r.supersedes.touch.includes('ui-recovery-snapshot') && r.supersedes.touch.includes('ui-recovery-startup'))
 })
 
