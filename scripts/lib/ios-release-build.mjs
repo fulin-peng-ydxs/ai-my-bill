@@ -6,6 +6,8 @@ import { sourceIdentity } from './ios-ci-plan.mjs'
 import { hashPaths } from './ios-debug.mjs'
 import { runCommand } from './ios-processes.mjs'
 import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, archiveFiles } from './ios-release.mjs'
+import { productionIdentity, readManualAcceptance } from './ios-manual-acceptance.mjs'
+import { assertArtifactSpace, registerArtifact, moveArtifact, publishArtifact, finishArtifact } from './ios-artifacts.mjs'
 
 const json = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
@@ -14,20 +16,24 @@ const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null
 export async function buildRelease(root, options, { command = runCommand, readCommand = (program, args) =>
   execFileSync(program, args, { cwd: root, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim() } = {}) {
   const until = Date.now() + 20 * 60_000
-  const { pr, team, device, signing } = options
-  if (process.platform !== 'darwin' || !/^\d+$/.test(pr ?? '') || !/^[A-Z0-9]{10}$/.test(team ?? '') ||
+  const { team, device, signing } = options
+  const stage = options.stage ?? 'candidate'
+  if (stage !== 'candidate' || process.platform !== 'darwin' || !/^[A-Z0-9]{10}$/.test(team ?? '') ||
     !/^[a-fA-F0-9-]{20,64}$/.test(device ?? '') || !['personal', 'development', 'ad-hoc'].includes(signing))
-    throw new Error('archive 需要 Mac、PR 编号、Team、设备 UDID 和 personal|development|ad-hoc 签名类型。')
+    throw new Error('candidate 需要 Mac、Team、设备 UDID 和 personal|development|ad-hoc 签名类型；正式归档使用 promote。')
   const version = synchronizeVersion(root), source = sourceIdentity(root)
+  assertArtifactSpace(root, { release: true, estimateBytes: 2 * 1024 ** 3 })
   if (readCommand('git', ['status', '--porcelain', '--untracked-files=normal'])) throw new Error('请先提交版本和源码，出包不接受未提交改动。')
-  const pull = jsonText(readCommand('gh', ['pr', 'view', pr, '--json', 'state,headRefOid,mergeCommit,statusCheckRollup,url,baseRefName']))
-  const gates = assertReleasePullRequest(pull, source.commit)
+  // A signed review candidate must exist before pre-push human acceptance. It is never a gated release.
+  const productionInput = productionIdentity(root).input
   assertBuildNotReused(root, version, source)
   assertSigningTeam(root, team)
-  const base = privateDirectory(root, ['.local', 'ios', 'releases', source.commit, `${version.version}-${version.build}-${signing}`])
+  const base = privateDirectory(root, ['.local', 'ios', 'candidates', source.commit, `${version.version}-${version.build}-${signing}`])
   const artifactId = new Date().toISOString().replaceAll(/[:.]/g, '-') + '-' + randomUUID()
   const pending = path.join(base, '.pending-' + artifactId), final = path.join(base, artifactId)
   fs.mkdirSync(pending, { mode: 0o700 })
+  const artifact = registerArtifact(root, path.relative(root, pending), { kind: 'candidate' })
+  let completed = false, primary
   const controller = new AbortController(), stop = () => controller.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
@@ -64,7 +70,7 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     fs.cpSync(app, path.join(pending, 'App.app'), { recursive: true, errorOnExist: true, force: false })
     const candidate = {
       schema: 1, source, configuration: 'Release', workingTree: false, debugger: false, appId: version.bundleId,
-      version: version.version, buildVersion: String(version.build), teamId: team, deviceId: device,
+      version: version.version, buildVersion: String(version.build), teamId: team, deviceId: device, productionInput,
       artifactHash: hashPaths(path.join(pending, 'App.app'), ['.']), signingPath: signing, finalDelivery: false
     }
     write(path.join(pending, 'candidate.json'), candidate)
@@ -79,14 +85,17 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     const files = archiveFiles(pending)
     write(path.join(pending, 'release.json'), {
       schema: 1, artifactId, createdAt: new Date().toISOString(), source, ...version, signing,
-      profileExpiresAt: signature.profileExpiresAt, artifactHash: candidate.artifactHash, toolchain, pr: { url: pull.url, gates }, finalDelivery: false,
-      verified: ['PR 双门禁', 'Release 资源门禁', '真实签名、Team、目标设备授权及描述文件有效期'],
+      profileExpiresAt: signature.profileExpiresAt, artifactHash: candidate.artifactHash, toolchain,
+      stage, productionInput, finalDelivery: false,
+      verified: ['Release 资源门禁', '真实签名、Team、目标设备授权及描述文件有效期'],
       unverified: ['当前候选真机功能、安装及覆盖升级', '独立新装', '真机 1 万/10 万条量化性能', ...(signing === 'personal' ? ['付费签名'] : [])], files
     })
     verifyReleaseArchive(pending)
     if (controller.signal.aborted || Date.now() > until) throw new Error('出包已取消或超过整轮执行预算，未发布归档。')
     if (fs.existsSync(final)) throw new Error('归档目标已存在，禁止覆盖。')
     fs.renameSync(pending, final)
+    if (artifact) moveArtifact(root, artifact, path.relative(root, final))
+    completed = true
     return final
   } catch (error) {
     let failure = error
@@ -95,10 +104,15 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     } catch (summary) {
       failure = new AggregateError([error, summary], '出包失败且失败摘要写入未完成。')
     }
-    throw new Error('候选出包未完成；保留本轮诊断：' + pending, { cause: failure })
+    primary = new Error('候选出包未完成；保留本轮诊断：' + pending, { cause: failure })
+    throw primary
   } finally {
-    process.removeListener('SIGINT', stop)
-    process.removeListener('SIGTERM', stop)
+    try { if (artifact) finishArtifact(root, artifact, { failed: !completed }) }
+    catch (error) { throw primary ? new AggregateError([primary, error], '出包和产物登记收尾均失败。') : error }
+    finally {
+      process.removeListener('SIGINT', stop)
+      process.removeListener('SIGTERM', stop)
+    }
   }
 }
 
@@ -140,7 +154,11 @@ function privateDirectory(root, segments) {
   return current
 }
 export function assertBuildNotReused(root, version, source) {
-  const base = path.join(root, '.local/ios/releases')
+  for (const kind of ['releases', 'candidates']) assertBuildDirectory(root, kind, version, source)
+}
+
+function assertBuildDirectory(root, kind, version, source) {
+  const base = path.join(root, '.local/ios', kind)
   if (!fs.existsSync(base)) return
   for (const sha of fs.readdirSync(base).filter(name => /^[a-f0-9]{40}$/.test(name))) {
     const sourceDirectory = path.join(base, sha)
@@ -151,4 +169,54 @@ export function assertBuildNotReused(root, version, source) {
         throw new Error('构建号已由其他源码使用，必须递增。')
     }
   }
+}
+
+/** Promote the tested bytes without compiling/signing another package or changing its original manifest. */
+export function promoteCandidate(root, directory, pr, signers, readPull = number => jsonText(execFileSync('gh',
+  ['pr', 'view', number, '--json', 'state,headRefOid,mergeCommit,statusCheckRollup,url,baseRefName'],
+  { cwd: root, encoding: 'utf8', timeout: 30000 }))) {
+  const manifest = verifyReleaseArchive(directory), production = productionIdentity(root)
+  if (execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8', timeout: 10000 }).trim())
+    throw new Error('正式归档要求干净提交。')
+  const pull = readPull(pr), gates = assertReleasePullRequest(pull, production.commit)
+  const acceptance = readManualAcceptance(root, { ...production, required: true }, signers)
+  if (acceptance.payload.artifactHash !== manifest.artifactHash || Date.parse(manifest.profileExpiresAt) <= Date.now())
+    throw new Error('正式归档必须采用已人工验收且签名有效的同一制品。')
+  const base = privateDirectory(root, ['.local', 'ios', 'releases', production.commit,
+    `${manifest.version}-${manifest.build}-${manifest.signing}`])
+  const saveDelivery = (id, final) => {
+    const deliveries = privateDirectory(root, ['.local', 'ios', 'deliveries']), file = path.join(deliveries, id + '.json')
+    if (fs.existsSync(file)) {
+      const original = json(file)
+      if (original.artifactHash !== manifest.artifactHash || original.source?.commit !== production.commit ||
+          original.pr?.url !== pull.url) throw new Error('已有交付关联不匹配，拒绝覆盖。')
+    } else write(file, { schema: 1, artifact: path.relative(root, final),
+      artifactHash: manifest.artifactHash, acceptedRecord: acceptance, source: production,
+      pr: { url: pull.url, gates }, createdAt: new Date().toISOString() })
+    return final
+  }
+  for (const id of fs.readdirSync(base).filter(name => /^[a-f0-9-]{36}$/.test(name))) {
+    const existing = path.join(base, id)
+    if (verifyReleaseArchive(existing).artifactHash === manifest.artifactHash) return saveDelivery(id, existing)
+  }
+  assertArtifactSpace(root, { release: true, estimateBytes: manifest.files.reduce((n, file) => n + file.bytes, 0) })
+  const staging = privateDirectory(root, ['.local', 'ios', 'candidates', production.commit,
+    `${manifest.version}-${manifest.build}-${manifest.signing}`])
+  const id = randomUUID(), pending = path.join(staging, '.pending-' + id), final = path.join(base, id)
+  fs.mkdirSync(pending, { mode: 0o700 })
+  const artifact = registerArtifact(root, path.relative(root, pending), { kind: 'candidate' })
+  let published = false
+  try {
+    fs.cpSync(directory, pending, { recursive: true, errorOnExist: true, force: false })
+    verifyReleaseArchive(pending)
+    fs.renameSync(pending, final)
+    publishArtifact(root, artifact, path.relative(root, final))
+    published = true
+    return saveDelivery(id, final)
+  } catch (error) {
+    if (!published && fs.existsSync(pending)) write(path.join(pending, 'failed.json'), {
+      status: 'failed', source: { commit: production.commit }, message: error.message
+    })
+    throw error
+  } finally { if (!published) finishArtifact(root, artifact, { failed: true }) }
 }

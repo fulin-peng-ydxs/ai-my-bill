@@ -170,6 +170,7 @@ export function sourceIdentity(root) {
     'config/ios-release-baseline.json',
     'config/ios-simulator-performance.json',
     'config/ios-security-exceptions.json',
+    'config/ios-artifacts.json',
     'package.json',
     '.nvmrc',
     'DESIGN.md',

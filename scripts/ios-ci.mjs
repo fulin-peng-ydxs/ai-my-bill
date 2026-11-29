@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { randomUUID } from 'node:crypto'
 import { createPlan, registry, executionMatrix, assertPlan, remoteSuite } from './lib/ios-ci-plan.mjs'
 import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand } from './lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs } from './lib/ios-ci.mjs'
@@ -8,9 +9,17 @@ import { localGate } from './lib/ios-local-gate.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
 import { registryDocumentation } from './lib/ios-ci-docs.mjs'
 import { executeLocalGroup } from './lib/ios-local-delivery.mjs'
+import { leaseArtifact, finishArtifact, releaseArtifact, registerResultBundles } from './lib/ios-artifacts.mjs'
 
 const root = fs.realpathSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'))
 const args = process.argv.slice(2)
+const artifacts = new Map()
+const useArtifact = (directory, produced = false) => {
+  if (process.env.GITHUB_ACTIONS === 'true' || !fs.existsSync(path.join(root, 'config/ios-artifacts.json'))) return
+  const relative = path.relative(root, directory)
+  const id = leaseArtifact(root, relative)
+  if (id) artifacts.set(id, { relative, produced })
+}
 const guardRemote = directory => {
   if(process.env.GITHUB_ACTIONS!=='true')return
   const plan=assertPlan(root,JSON.parse(fs.readFileSync(path.join(directory,'ci-plan.json'),'utf8')))
@@ -63,9 +72,10 @@ try {
   } else if (['signing-check','install-gate'].includes(mode)) {
     const names = mode==='signing-check' ? ['--app','--candidate','--output'] : ['--input','--output']
     if (names.some(name=>!options[name])) throw new Error('缺少可信手动入口参数。')
-    const parent = path.join(root,'.local/ios/tmp/ai-agent')
-    fs.mkdirSync(parent,{recursive:true,mode:0o700})
-    const directory = fs.mkdtempSync(path.join(parent,'ios-gate-'))
+    // Reuse the creator-only registration and producer finalizer. Historical ios-gate
+    // directories remain unowned; a manual gate never starts maintenance or a device.
+    const directory = resultsDirectory(root, '.local/ios/tmp/ai-agent/ios-ci-manual-gate-' + randomUUID(), true)
+    useArtifact(directory, true)
     await runCommand(root,process.execPath,['scripts/ios-'+mode+'.mjs',...names.map(name=>options[name])],path.join(directory,'gate.log'),120000)
     console.log('GATE_RESULT='+path.resolve(options['--output']))
   } else if (mode === 'check' || mode === 'list') {
@@ -102,6 +112,7 @@ try {
         ? `.local/ios/tmp/ai-agent/ios-ci-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`
         : `.local/ios/tmp/ai-agent/ios-ci-${Date.now()}-${process.pid}`)
     const absolute = resultsDirectory(root, directory, true)
+    useArtifact(absolute, true)
     fs.writeFileSync(path.join(absolute, 'ci-plan.json'), JSON.stringify(plan, null, 2), {
       flag: 'wx',
       mode: 0o600
@@ -127,8 +138,11 @@ try {
     if (!options['--results'])
       throw new Error('run/result 必须指定 --results，不隐式启动或覆盖旧运行。')
     const directory = resultsDirectory(root, options['--results'])
+    if (mode !== 'run') useArtifact(directory)
     if (mode === 'archive') {
-      console.log(archiveGroup(root, directory, options['--group'], options['--attempt']))
+      const archive = archiveGroup(root, directory, options['--group'], options['--attempt'])
+      useArtifact(archive)
+      console.log(archive)
     } else if (mode === 'run') {
       guardRemote(directory)
       if (process.env.GITHUB_ACTIONS === 'true' && options['--from']) throw new Error('远端不消费本机局部修复路径。')
@@ -168,4 +182,20 @@ try {
 } catch (error) {
   console.error(errorMessage(error))
   process.exitCode = 1
+} finally {
+  for (const [id, { relative, produced }] of artifacts) {
+    try {
+      if (produced) {
+        let failure
+        try { registerResultBundles(root, relative, Boolean(process.exitCode)) }
+        catch (error) { failure = error }
+        try { finishArtifact(root, id, { failed: Boolean(process.exitCode) || Boolean(failure) }) }
+        catch (error) { failure = failure ? new AggregateError([failure, error], '附件及生产终态收尾均失败') : error }
+        if (failure) throw failure
+      } else releaseArtifact(root, id)
+    } catch (error) {
+      console.error('CI 产物收尾失败：' + errorMessage(error))
+      process.exitCode ||= 1
+    }
+  }
 }

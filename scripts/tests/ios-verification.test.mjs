@@ -5,6 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { spawnSync, spawn } from 'node:child_process'
+import { registerArtifact } from '../lib/ios-artifacts.mjs'
 import { selection, APP_ID, RUNTIME, DEVICE_TYPE, uiCases, uiScenarios } from '../lib/ios-debug.mjs'
 import { executionMatrix, registry, selectSuites } from '../lib/ios-ci-plan.mjs'
 import {
@@ -979,6 +980,37 @@ test('场景名参与失败及成功证据，crud 不能修复 template-tie，�
   requireEvidence(p.root, repaired.run, inputHash(p.root), environment)
   const allowed = beginFull(p.root, 'ios-smoke', repaired, H, process.pid, p.context())
   finishFull(p.root, allowed)
+})
+
+test('产物登记：受控完整 CLI 成功和失败均登记 ios-full，保留原失败锁，不调用实际 Apple 工具', t => {
+  const p = project(t), native = 'NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection'
+  for (const exit of [0, 1]) {
+    p.write('scripts/lib/ios-app-full.sh', '#!/bin/bash\nexit ' + exit + '\n')
+    const result = p.run(['ios-smoke', '--from', p.evidence(native).run], { GITHUB_ACTIONS: 'false' })
+    assert.equal(result.status, exit, result.stderr)
+    const attempt = readState(p.root).attempts['ios-smoke']
+    const index = JSON.parse(fs.readFileSync(path.join(p.root, '.local/ios/maintenance/artifacts.json')))
+    const registered = index.records.find(row => row.path === path.relative(p.root, attempt.run))
+    assert.equal(registered.kind, 'log')
+    assert.equal(registered.state, 'ready')
+    assert.equal(registered.failed, exit === 1)
+    assert.equal(attempt.status, exit === 0 ? 'passed' : 'failed')
+    assert.equal(JSON.parse(fs.readFileSync(path.join(attempt.run, 'result.json'))).status, attempt.status)
+  }
+})
+
+test('受控真实关闭入口删除本轮缓存后成功收尾，重复关闭幂等，不操作宿主模拟器', t => {
+  const p = project(t)
+  const relative = path.relative(p.root, p.session)
+  p.write(relative + '/DerivedData/build', 'controlled cache')
+  registerArtifact(p.root, relative, { kind: 'session', active: false })
+  registerArtifact(p.root, relative + '/DerivedData', { kind: 'cache', active: false })
+  for (let index = 0; index < 2; index++) {
+    const result = p.run(['debug', 'close', '--session', p.session], { GITHUB_ACTIONS: 'false' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(p.session, 'test-context.json'))).state, 'closed')
+    assert.equal(fs.existsSync(path.join(p.session, 'DerivedData')), false)
+  }
 })
 
 test('多份证据逐份校验，拒绝重复/空集合/过多/旧输入回执', (t) => {

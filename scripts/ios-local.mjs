@@ -12,6 +12,7 @@ import { executeLocalGroup } from './lib/ios-local-delivery.mjs'
 import { writeJson } from './lib/ios-verification.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
 import { installLocalHooks, managedHookOrigin } from './lib/ios-local-hooks.mjs'
+import { manualRequirement, readManualAcceptance } from './lib/ios-manual-acceptance.mjs'
 
 const root = fs.realpathSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'))
 const gitDirectory = git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
@@ -67,12 +68,18 @@ function refreshPullRequest(config) {
 
 function preparePublication(config) {
   const base = baseSha(config, true), required = requiredLocalSuites(root, base, git(root, 'rev-parse', 'HEAD'))
+  const manual = manualRequirement(root, base)
   let failureMessage
-  if (required.length) {
+  if (required.length || manual.required) {
+    let manualAcceptance, manualError
+    try { manualAcceptance = readManualAcceptance(root, manual, { [config.signer.keyId]: config.signer.publicKey }) }
+    catch (error) { manualError = errorMessage(error) }
     const previousNotesSha = git(root, 'ls-remote', config.remote, notesRef).split(/\s/)[0] || null
-    const envelope = sealEvidence(root, base, config.repository, config.signer.keyId, loadSigner(config.signer), Date.now(), { publishFailure: true, previousNotesSha })
+    const envelope = sealEvidence(root, base, config.repository, config.signer.keyId, loadSigner(config.signer), Date.now(), {
+      publishFailure: true, previousNotesSha, manualAcceptance, manualError
+    })
     publishEnvelope(root, config.remote, envelope, { [config.signer.keyId]: config.signer.publicKey })
-    if (envelope.payload.status !== 'passed') failureMessage = '本地专项缺失或失效：' + required.map(s => s.name).join(', ')
+    if (envelope.payload.status !== 'passed') failureMessage = manualError || '本地专项缺失或失效：' + required.map(s => s.name).join(', ')
   }
   if (failureMessage) {
     let publication
@@ -121,10 +128,13 @@ async function main() {
     if (mode === 'pre-commit') { checkStagedRegistry(); console.log('提交轻量检查通过；未启动模拟器。'); return }
     if (mode === 'post-commit') {
       const base = baseSha(config), head = git(root, 'rev-parse', 'HEAD'), required = requiredLocalSuites(root, base, head)
+      const manual = manualRequirement(root, base, head)
       writeJson(path.join(gitDirectory, 'codex/local-candidate.json'), {
-        head, base, required: required.map(s => s.name), status: required.length ? 'pending-verification' : 'not-required'
+        head, base, required: required.map(s => s.name), manual,
+        status: required.length || manual.required ? 'pending-verification' : 'not-required'
       })
-      console.log('提交已保存；本地专项：' + (required.map(s => s.name).join(', ') || '不适用') + '。推送前核验证据，未启动模拟器。')
+      console.log('提交已保存；本地专项：' + (required.map(s => s.name).join(', ') || '不适用') +
+        '；人工真机验收：' + (manual.required ? '推送前必需' : '不适用') + '。未启动设备。')
       return
     }
     const updates = input.trim().split('\n').filter(Boolean).map(line => line.split(/\s+/))
@@ -142,7 +152,17 @@ async function main() {
   }
   if (args.length) throw new Error('该本地命令不接受额外参数。')
   if (mode === 'status') {
-    console.log(JSON.stringify(automaticLocalGate(root, baseSha(config)).result, null, 2)); return
+    const base = baseSha(config), result = automaticLocalGate(root, base).result, manual = manualRequirement(root, base)
+    result.manualAcceptance = { required: manual.required, status: manual.required ? 'pending' : 'not-required' }
+    try {
+      readManualAcceptance(root, manual, { [config.signer.keyId]: config.signer.publicKey })
+      if (manual.required) result.manualAcceptance.status = 'passed'
+    } catch (error) {
+      result.status = 'incomplete';
+      result.manualAcceptance.error = errorMessage(error)
+    }
+    console.log(JSON.stringify(result, null, 2));
+    return
   }
   if (mode === 'verify') {
     const base = baseSha(config, true)
@@ -159,6 +179,7 @@ async function main() {
     }
     gate = automaticLocalGate(root, base)
     if (gate.result.status !== 'passed') throw new Error(gate.result.error)
+    readManualAcceptance(root, manualRequirement(root, base), { [config.signer.keyId]: config.signer.publicKey })
     console.log('必需本地专项通过；有效证据已复用。'); return
   }
   if (mode === 'push') {

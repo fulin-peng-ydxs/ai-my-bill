@@ -49,6 +49,7 @@ import { errorMessage } from './lib/ios-errors.mjs'
 import { partialMeasurement, finishPartialMeasurement, registerPartial } from './lib/ios-local-partials.mjs'
 import { resolveSimctl } from './lib/ios-simctl.mjs'
 import { assertBootStatus } from './lib/ios-boot-proof.mjs'
+import { registerArtifact, registerResultBundles, leaseArtifact, leaseArtifactInputs, closeArtifactSession, finishArtifact, releaseArtifact, maintainArtifacts, assertArtifactSpace, planArtifactCleanup } from './lib/ios-artifacts.mjs'
 import { cachedLayer, layerInputs, assetOutputs, installationMatches,
   inspectInstallation, recordInstallation, forgetInstallation } from './lib/ios-cache.mjs'
 
@@ -59,6 +60,24 @@ let activeCleanup
 let phaseObserver
 let deadline
 let invocation
+const artifactIds = []
+const artifactLeases = []
+const artifactRuns = []
+let artifactInput
+const retentionEnabled = fs.existsSync(path.join(root, 'config/ios-artifacts.json')) && process.env.GITHUB_ACTIONS !== 'true'
+function ownedTemporary(parent, prefix, kind = 'log') {
+  const directory = fs.mkdtempSync(path.join(parent, prefix))
+  if (retentionEnabled) {
+    const relative = path.relative(root, directory)
+    // Capture once before execution, outside immutable reports. Unknown input remains protected.
+    if (kind === 'log' && !artifactInput) {
+      try { artifactInput = inputHash(root) } catch { /* Minimal diagnostic fixtures may lack inputs. */ }
+    }
+    artifactIds.push(registerArtifact(root, relative, { kind, ...(kind === 'log' ? { input: artifactInput } : {}) }))
+    if (kind === 'log') artifactRuns.push(relative)
+  }
+  return directory
+}
 let interrupted
 let terminationGraceMs = 10_000
 for (const signal of ['SIGINT', 'SIGTERM'])
@@ -208,6 +227,24 @@ const simctl = (...args) => command('xcrun', ['simctl', ...args])
 const writeContext = (session) =>
   fs.writeFileSync(session.file, JSON.stringify(session.context), { mode: 0o600 })
 const inventory = async () => JSON.parse((await simctl('list', 'devices', '--json')).text)
+async function closeDebugSession(directory) {
+  const session = readSession(temporary, directory, true)
+  if (session.context.state !== 'closed') {
+    const devices = await inventory()
+    const exists = Object.values(devices.devices).flat().some(d => d.udid === session.context.simulatorId)
+    if (exists) {
+      const device = assertDevice(session.context, devices)
+      if (!['Shutdown', 'Booted'].includes(device.state)) await simctl('shutdown', device.udid)
+      await simctl('delete', device.udid)
+    }
+    session.context.state = 'closed'
+    delete session.context.scenario
+    writeContext(session)
+  }
+  fs.rmSync(path.join(session.directory, 'DerivedData'), { recursive: true, force: true })
+  forgetInstallation(session)
+  if (retentionEnabled) closeArtifactSession(root, path.relative(root, directory))
+}
 async function selectDeveloperTools() {
   if (
     process.platform === 'darwin' &&
@@ -252,7 +289,7 @@ async function runCheck(args) {
       throw new Error('debug check 参数无效。')
     options[args[i]] = args[i + 1]
   }
-  const run = fs.mkdtempSync(path.join(temporary, 'ios-check-'))
+  const run = ownedTemporary(temporary, 'ios-check-')
   const name = options['--check']
   const checkOptions = Object.fromEntries(
     Object.entries(options)
@@ -341,6 +378,16 @@ function needsRepair(key, environment) {
 }
 async function prepareBuild(session, selected, run, toolchain) {
   const derived = path.join(session.directory, 'DerivedData', selected.capacity ? 'Capacity-'+selected.configuration : selected.configuration)
+  if (retentionEnabled) {
+    const cache = path.relative(root, path.join(session.directory, 'DerivedData'))
+    if (!fs.existsSync(path.join(root, cache))) {
+      fs.mkdirSync(path.join(root, cache), { recursive: true })
+      artifactIds.push(registerArtifact(root, cache, { kind: 'cache' }))
+    } else {
+      const id = leaseArtifact(root, cache)
+      if (id) artifactLeases.push(id)
+    }
+  }
   const products = path.join(derived, 'Build/Products')
   const fingerprint = sourceHash(root, toolchain)
   const layers = {}
@@ -396,7 +443,7 @@ async function prepareBuild(session, selected, run, toolchain) {
 async function runPartial(session, selected, toolchain, requested) {
   const device = assertDevice(session.context, await inventory())
   const needsRecovery = needsSimulatorRecovery(session.directory)
-  const run = fs.mkdtempSync(path.join(session.directory, 'run-'))
+  const run = ownedTemporary(session.directory, 'run-')
   const started = Date.now()
   let result = {
     scope: 'partial',
@@ -775,14 +822,20 @@ async function main(args) {
           scope: 'engineering',
           ownerPid: process.pid,
           startedAt: Date.now(),
-          run: fs.mkdtempSync(path.join(temporary, 'ios-command-'))
+          run: ownedTemporary(temporary, 'ios-command-')
         }
+    if (guarded && retentionEnabled) {
+      const relative = path.relative(root, attempt.run)
+      artifactIds.push(registerArtifact(root, relative, { kind: 'log', input: artifactInput }))
+      artifactRuns.push(relative)
+    }
     if (!guarded) writeJson(path.join(attempt.run, 'active.json'), { mode: args[0], ownerPid: process.pid })
     const observer = observeFull({ ...attempt, root, evidenceRoot: temporary })
     // 设备可借用，验收范围与资源生成不能借用局部结果；子流程再次核对真实设备后才重置 App。
     try {
       if (invocation) invocation.phase = 'execution'
       if (guarded) console.log(`完整验收记录：${attempt.run}`)
+      const nativeDirectory = retentionEnabled ? ownedTemporary(temporary, 'native-') : ''
       await command('bash', ['-s', '--', args[0]], {
         timeout: totalBudgetFor(args[0]),
         inherit: true,
@@ -790,6 +843,7 @@ async function main(args) {
         observer,
         env: {
           ...process.env,
+          MYBILL_NATIVE_ARTIFACT: nativeDirectory,
           MYBILL_FULL_SESSION: session?.directory ?? '',
           MYBILL_FULL_ATTEMPT: attempt.run
         }
@@ -842,12 +896,13 @@ async function main(args) {
   }
   const toolchain = managing ? '' : await nativeToolchain()
   if (args[1] === 'create') {
+    if (retentionEnabled) assertArtifactSpace(root, { createSession: true })
     const boot = args[2] === '--boot' && (args.length === 3 || (args.length === 5 && args[3] === '--after-boot' && ['suspend','close'].includes(args[4])))
     if (args.length !== 2 && !boot) throw new Error('create 仅接受 --boot [--after-boot suspend|close]，不接受已有设备或会话参数。')
     const afterBoot=boot && args[4]
     // 只读检查首次启动组件；不接受许可或安装组件，且不把它强加给纯脚本检查。
     if (boot && simctlExecution?.mode!=='installed-binary') await command('xcodebuild',['-checkFirstLaunchStatus'])
-    const directory = fs.mkdtempSync(path.join(temporary, 'ios-debug-'))
+    const directory = ownedTemporary(temporary, 'ios-debug-', 'session')
     const runId = randomUUID()
     const context = {
       kind: 'ios-debug',
@@ -1001,24 +1056,11 @@ async function main(args) {
   }
   if (args[1] === 'close') {
     if (session.context.state === 'closed') {
+      await closeDebugSession(session.directory)
       console.log('会话已关闭。')
       return
     }
-    const devices = await inventory()
-    const exists = Object.values(devices.devices)
-      .flat()
-      .some((d) => d.udid === session.context.simulatorId)
-    if (exists) {
-      const device = assertDevice(session.context, devices)
-      if (!['Shutdown','Booted'].includes(device.state)) await simctl('shutdown', device.udid)
-      await simctl('delete', device.udid)
-    }
-    session.context.state = 'closed'
-    delete session.context.scenario
-    writeContext(session)
-    // 缓存只属于本会话，关闭时回收；日志和 xcresult 按证据生命周期保留。
-    fs.rmSync(path.join(session.directory, 'DerivedData'), { recursive: true, force: true })
-    forgetInstallation(session)
+    await closeDebugSession(session.directory)
     console.log('本轮调试设备和构建缓存已清理，证据保留。')
     return
   }
@@ -1043,22 +1085,58 @@ try {
   )
   const args = process.argv.slice(2)
   const mode = args[0] ?? 'common'
-  if (mode !== 'debug' || args[1] !== 'list') {
-    const budget = totalBudgetFor(mode)
-    deadline = createDeadline(budget)
-    invocation = {
-      scope: 'invocation',
-      ownerPid: process.pid,
-      mode: args.slice(0, mode === 'debug' ? 2 : 1).join(' ') || 'common',
-      phase: 'preflight',
-      startedAt: Date.now(),
-      status: 'running',
-      run: fs.mkdtempSync(path.join(temporary, 'ios-invocation-'))
+  if (mode === 'artifacts') {
+    if (args.length !== 2 || !['plan', 'gc'].includes(args[1])) throw new Error('用法：artifacts plan|gc')
+    if (args[1] === 'gc' && process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不执行本地产物清理。')
+    if (args[1] === 'plan') console.log(JSON.stringify(planArtifactCleanup(root), null, 2))
+    else {
+      await selectDeveloperTools()
+      console.log(JSON.stringify(await maintainArtifacts(root, { force: true, closeSession: closeDebugSession }), null, 2))
     }
-    writeJson(path.join(invocation.run, 'result.json'), { ...invocation, deadline: deadline.snapshot() })
+  } else {
+    if (mode !== 'debug' || args[1] !== 'list') {
+      const budget = totalBudgetFor(mode)
+      deadline = createDeadline(budget)
+      invocation = {
+        scope: 'invocation',
+        ownerPid: process.pid,
+        mode: args.slice(0, mode === 'debug' ? 2 : 1).join(' ') || 'common',
+        phase: 'preflight',
+        startedAt: Date.now(),
+        status: 'running',
+        run: ownedTemporary(temporary, 'ios-invocation-')
+      }
+      writeJson(path.join(invocation.run, 'result.json'), { ...invocation, deadline: deadline.snapshot() })
+      if (retentionEnabled) {
+        const builds = ['common', 'ios-build', 'ios-smoke', 'ios-touch'].includes(mode) || args[1] === 'run' ||
+          args[1] === 'check' && ['app-build', 'probe-build', 'native-build'].includes(args[args.indexOf('--check') + 1])
+        const packagedResources = args[1] === 'check' && args[args.indexOf('--check') + 1] === 'resources' &&
+          args.includes('--target') && ['simulator', 'device'].includes(args[args.indexOf('--target') + 1])
+        // A package resource check reads existing build output without building. Protect
+        // that input before gc, but do not renew SourcePackages or impose build space.
+        const cacheInputs = builds ? ['.local/ios/DerivedData', '.local/ios/SourcePackages'] :
+          packagedResources ? ['.local/ios/DerivedData'] : []
+        artifactLeases.push(...leaseArtifactInputs(root, [...cacheInputs,
+          ...(args.includes('--session') ? [path.relative(root, path.resolve(args[args.indexOf('--session') + 1]))] : [])]))
+        // Maintenance failures cannot turn an executed test into success or hide its primary failure.
+        try { await maintainArtifacts(root, { closeSession: async directory => {
+            await selectDeveloperTools();
+            await closeDebugSession(directory)
+          } }) }
+        catch (error) { console.error('产物维护未完成，保留对象：' + errorMessage(error)) }
+        if (builds)
+          assertArtifactSpace(root)
+        for (const relative of builds ? ['.local/ios/DerivedData', '.local/ios/SourcePackages'] : []) {
+          if (!fs.existsSync(path.join(root, relative))) {
+            fs.mkdirSync(path.join(root, relative), { recursive: true })
+            artifactIds.push(registerArtifact(root, relative, { kind: 'cache' }))
+          }
+        }
+      }
+    }
+    await main(args)
+    if (invocation) invocation.status = 'passed'
   }
-  await main(args)
-  if (invocation) invocation.status = 'passed'
 } catch (error) {
   if (invocation) {
     invocation.status = 'failed'
@@ -1076,6 +1154,19 @@ try {
         deadline: deadline.snapshot()
       })
   } finally {
+    const close = action => {
+      try { action() }
+      catch (error) {
+        console.error('产物登记收尾失败：' + errorMessage(error))
+        process.exitCode ||= 1
+      }
+    }
+    for (const relative of artifactRuns)
+      close(() => registerResultBundles(root, relative, invocation?.status !== 'passed'))
+    for (const id of new Set(artifactIds))
+      close(() => finishArtifact(root, id, { failed: invocation?.status !== 'passed' }))
+    for (const id of new Set(artifactLeases))
+      close(() => releaseArtifact(root, id))
     if (locked) fs.rmSync(lock, { recursive: true })
   }
 }
