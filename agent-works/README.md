@@ -5,7 +5,7 @@
 | [README](../README.md) | 离线 App 使用、安装与开发入口 |
 | [AGENTS](../AGENTS.md) | 工程、协作与文档维护规则 |
 | [DESIGN](../DESIGN.md) | 保留原页面的视觉、交互、组件与响应式契约 |
-| [总体架构](architecture/architecture-decisions.md) | 原生入口、SQLite 生命周期、本地业务/文件闭环及契约 |
+| [总体架构](architecture/architecture-decisions.md) | 原生入口、SQLite 生命周期、本地业务/文件闭环及验证工具机制 |
 | [环境配置](architecture/environment-configuration.md) | 工具链、测试配置、私密材料与证据位置 |
 | [开发验证规范](testing/guide.md) | 选测、CI、失败锁、模拟器与真机边界 |
 
