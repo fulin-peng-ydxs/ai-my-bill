@@ -16,6 +16,30 @@ export async function seedCapacity(database: LedgerDatabase, count: number) {
   if (count !== 10_000 && count !== 100_000) throw new Error('容量夹具仅允许 1 万/10 万条')
   if (!/^probe_scale_[a-f0-9]{32}_main$/.test(database.name)) throw new Error('容量夹具拒绝正式或非受管数据库')
   check((await database.read(sql => sql.query('SELECT count(*) AS n FROM ledger_entry')))[0]?.n === 0,'容量夹具拒绝非空数据库')
+  const previousCache = (await database.read(sql => sql.query('PRAGMA cache_size')))[0]?.cache_size
+  check(typeof previousCache === 'number' && Number.isSafeInteger(previousCache) && Math.abs(previousCache) <= 2147483647, '容量夹具无法核对原缓存设置')
+  let failure: unknown
+  try {
+    // 大量日期/字典索引随机写入会耗尽默认小缓存。仅构造隔离夹具时借用 64 MiB，
+    // 测量前恢复并释放缓存页，不改变正式连接或用预热后的大缓存改善业务指标。
+    await database.read(sql => sql.run('PRAGMA cache_size=-65536'))
+    return await seedCapacityRows(database, count)
+  } catch (error) {
+    failure = error
+    throw error
+  } finally {
+    try {
+      await database.read(async sql => {
+        await sql.run(`PRAGMA cache_size=${previousCache}`)
+        await sql.run('PRAGMA shrink_memory')
+      })
+    } catch (cleanup) {
+      throw new AggregateError(failure ? [failure, cleanup] : [cleanup], '容量夹具缓存收尾失败')
+    }
+  }
+}
+
+async function seedCapacityRows(database: LedgerDatabase, count: number) {
   const f = await entryFixture(database)
   const expense = await f.service.createExpense(f.expense, 'scale-expense')
   const income = await f.service.createIncome(f.income, 'scale-income')
@@ -23,6 +47,14 @@ export async function seedCapacity(database: LedgerDatabase, count: number) {
   await database.write(async sql => {
     const columns = (await sql.query('PRAGMA table_info(ledger_entry)')).map(row => String(row.name))
     check(columns.every(name => /^[a-z_]+$/.test(name)), '无法识别账目列')
+    // 合成大样本不逐行维护所有检索索引。只借出非唯一索引，在同一事务按原 DDL
+    // 恢复；主键/唯一约束始终有效，任一步失败由正式写事务恢复原 schema 和数据。
+    const indices = await sql.query('PRAGMA index_list(ledger_entry)')
+    const nonUnique = new Set(indices.filter(row => row.unique === 0).map(row => String(row.name)))
+    const definitions = (await sql.query("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name='ledger_entry' AND sql IS NOT NULL ORDER BY name"))
+      .filter(row => nonUnique.has(String(row.name)))
+    check(definitions.every(row => /^[a-z_]+$/.test(String(row.name)) && typeof row.sql === 'string'), '容量夹具无法保全索引定义')
+    for (const index of definitions) await sql.run(`DROP INDEX "${index.name}"`)
     for (let start = 2; start < count; start += 500) {
       const end = Math.min(count - 1, start + 499)
       const expressions = columns.map(name => name === 'id'
@@ -41,6 +73,7 @@ export async function seedCapacity(database: LedgerDatabase, count: number) {
     await sql.run(`UPDATE ledger_entry SET lifecycle_status='TRASHED',deleted_at=?,
       purge_after=? WHERE id LIKE '00000000-%' AND CAST(substr(id,-12) AS INTEGER)%10=0`,[retentionAnchor,purgeAfter])
     await sql.run("UPDATE ledger_meta SET history_start='2025-11-18T00:00:00.000Z'")
+    for (const index of definitions) await sql.run(String(index.sql))
     check((await sql.query('PRAGMA integrity_check'))[0]?.integrity_check === 'ok', '容量夹具损坏')
     check((await sql.query('PRAGMA foreign_key_check')).length === 0, '容量夹具存在孤儿')
     check((await sql.query('SELECT count(*) AS n FROM ledger_entry'))[0]?.n === count, '容量夹具数量不符')

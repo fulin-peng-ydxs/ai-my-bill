@@ -14,6 +14,7 @@ import { CostMedian, ExactMean, fraction } from './reportMath'
 import { dimensionBaselineScenario, dimensionQualityScenario, dimensionUpgradeScenario, dimensionFilters, expenseDimensions, incomeDimensions } from '../../../test-support/dimensionReportScenarios'
 import { entryFixture } from '../../../test-support/entryScenarios'
 import { profileSqliteQueries, type RecordedQuery } from '../../../test-support/sqliteQueryProfile'
+import { compileLedgerFilter } from '../entries/querySql'
 let db: LedgerDatabase, serial = 0
 beforeEach(async () => {
   db = new LedgerDatabase(`dimension_${++serial}`)
@@ -294,4 +295,101 @@ describe('T11 多维原生查询', () => {
       query: '跨组候选', startDate: '2026-11-19' }, undefined, undefined, 'QUALITY')).expense!
     expect(report.points.some(point => point.entryId === target.id && point.warning === '异常高价线索')).toBe(false)
   })
+})
+
+it('维度续页保持筛选与日期上界，实际查询计划及扫描量近线性增长', async () => {
+  const profiles = []
+  for (const count of [2048,4096]) {
+    await db.close()
+    db = new LedgerDatabase(`dimension_seek_${++serial}`)
+    await db.open()
+    const f = await entryFixture(db,new Date('2026-11-20T01:00:00Z'))
+    const income = await f.service.createIncome(f.income,'seek-source')
+    await f.service.createExpense(f.expense,'seek-expense-noise')
+    await db.write(async sql => {
+      const columns = (await sql.query('PRAGMA table_info(ledger_entry)')).map(row => String(row.name))
+      expect(columns.every(column => /^[a-z_]+$/.test(column))).toBe(true)
+      // 同一天、同一时刻的多页记录强制使用完整尾游标；范围外记录验证不能放宽原筛选。
+      const expressions = columns.map(column => column === 'id'
+        ? "printf('00000000-0000-4000-8000-%012d',n)" : column === 'business_date'
+          ? `CASE WHEN n=${count+1} THEN '2026-11-18' WHEN n=${count+2} THEN '2026-11-21' ELSE l.business_date END`
+          : `l."${column}"`)
+      await sql.run(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<?)
+        INSERT INTO ledger_entry(${columns.map(column => `"${column}"`).join(',')})
+        SELECT ${expressions.join(',')} FROM seq JOIN ledger_entry l ON l.id=?`,[count+2,income.id])
+    })
+    const queries: RecordedQuery[] = [], plans: string[][] = [], ids: string[] = []
+    const observed: Pick<LedgerDatabase,'read'> = { read: (work,signal) => db.read(sql => work({ ...sql,
+      query: async (statement,values = []) => {
+        const rows = await sql.query(statement,values)
+        if (statement.startsWith('SELECT id,business_time,business_date,created_at,') && statement.includes('LIMIT 256')) {
+          queries.push({statement,values:[...values],rows:rows.length})
+          ids.push(...rows.map(row => String(row.id)))
+          plans.push((await sql.query('EXPLAIN QUERY PLAN '+statement,values)).map(row => String(row.detail)))
+        }
+        return rows
+      },
+    }),signal) }
+    const filters = {
+      scope:'INCOME',query:'测试',range:'CUSTOM',startDate:'2026-11-19',endDate:'2026-11-20',
+    } as const
+    const report = await new ReportQueryService(observed,() => f.now).snapshot(filters,undefined,undefined,'FREQUENCY')
+    expect(report.income!.points).toHaveLength(1)
+    expect(report.income!.points[0]!.itemCount).toBe(count+1)
+    expect(queries.reduce((sum,query) => sum+query.rows,0)).toBe(count+1)
+    expect(new Set(ids).size).toBe(count+1)
+    const filtered = await new ReportQueryService(db,() => f.now).snapshot({ ...filters,
+      fundingChannelId:f.funding.id,payerId:f.payer.id,incomeName:'测试工资',
+    },undefined,undefined,'FREQUENCY')
+    expect(filtered).toEqual(report)
+    const profile = profileSqliteQueries(state.fixture!.databasePath(db.name),queries)
+    expect(profile.rows).toEqual(queries.map(query => query.rows))
+    for (const plan of [...plans,...profile.plans]) {
+      expect(plan.some(detail => /SEARCH l USING INDEX ledger_query_(?:type|order)\b/.test(detail)),plan.join('\n')).toBe(true)
+      expect(plan.some(detail => /SCAN l|TEMP B-TREE/.test(detail)),plan.join('\n')).toBe(false)
+    }
+    profiles.push(profile)
+    process.stdout.write('DIMENSION_PAGINATION_PROFILE '+JSON.stringify({count,steps:profile.steps,queries:queries.length})+'\n')
+  }
+  expect(profiles[1]!.steps).toBeLessThan(profiles[0]!.steps*2.5)
+})
+
+it('内部续页游标不得越过原日期边界，分页不改变条件签名', () => {
+  const filters = {type:'INCOME',lifecycle:'ACTIVE',query:'测试',range:'CUSTOM',startDate:'2026-11-19',endDate:'2026-11-20'} as const
+  const now = new Date('2026-11-20T01:00:00Z')
+  const first = compileLedgerFilter(filters,now)
+  const after = compileLedgerFilter(filters,now,['2026-11-20','2026-11-20T01:00:00Z','2026-11-20T01:00:00Z','row-id'])
+  expect(after.signature).toBe(first.signature)
+  for (const date of ['2026-11-18','2026-11-21'])
+    expect(() => compileLedgerFilter(filters,now,[date,'time','created','id'])).toThrow('分页位置不在当前日期范围')
+})
+
+it('普通维度只传必要字段，价格精度与收入频次结果保持一致', async () => {
+  const f = await entryFixture(db,new Date('2026-11-20T01:00:00Z'))
+  await f.service.createExpense(f.expense,'projection-expense')
+  await f.service.createIncome(f.income,'projection-income')
+  const columns: Record<string,string[]> = {}
+  let active = ''
+  const observed: Pick<LedgerDatabase,'read'> = { read: (work,signal) => db.read(sql => work({ ...sql,
+    query: async (statement,values) => {
+      const rows = await sql.query(statement,values)
+      if (rows.length && statement.startsWith('SELECT id,business_time,business_date,created_at,') && statement.includes('LIMIT 256'))
+        columns[active] = Object.keys(rows[0]!)
+      return rows
+    },
+  }),signal) }
+  const query = new ReportQueryService(observed,() => f.now)
+  active = 'PRICE'
+  const price = (await query.snapshot(dimensionFilters,undefined,undefined,'PRICE')).expense!.points[0]!
+  expect(price.amount).toBe('12.35')
+  expect(price.detail).toContain('平均实际单位成本 12.00')
+  expect(columns.PRICE).toEqual(expect.arrayContaining(['amount_text','price_text','quantity_text','unit_name_snapshot']))
+  expect(columns.PRICE!.length).toBeLessThanOrEqual(12)
+  active = 'INCOME_FREQUENCY'
+  const frequency = (await query.snapshot({ ...dimensionFilters,scope:'INCOME' },undefined,undefined,'FREQUENCY')).income!.points[0]!
+  expect(frequency.amount).toBe('1.00')
+  expect(frequency.itemCount).toBe(1)
+  expect(frequency.detail).toContain('累计收入 ¥1000.00')
+  expect(columns.INCOME_FREQUENCY).toContain('income_name')
+  expect(columns.INCOME_FREQUENCY!.length).toBeLessThanOrEqual(8)
 })
