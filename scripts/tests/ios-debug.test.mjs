@@ -709,7 +709,7 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
   const verify = source => {
     const native = source.slice(source.indexOf('private func dismissNativeKeyboard()'), source.indexOf('private func searchAndGoToLastPage('))
     assert.match(native, /guard element.exists else \{ return false \}[\s\S]*let frame = element.frame[\s\S]*!frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&[\s\S]*frame.intersects\(self.app.frame\) && element.isHittable/)
-    assert.match(native, /if app.keyboards.firstMatch.exists \{[\s\S]*done\?\.tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
+    assert.match(native, /if app.keyboards.firstMatch.exists \{[\s\S]*guard let done else \{ return \}[\s\S]*let window = app.frame[\s\S]*let visible = done.frame.intersection\(window\)[\s\S]*guard window.width > 0 && window.height > 0 && !visible.isNull && !visible.isEmpty else[\s\S]*XCTFail\([\s\S]*return[\s\S]*let point = CGVector\(dx: \(visible.midX - window.minX\) \/ window.width,[\s\S]*dy: \(visible.midY - window.minY\) \/ window.height\)[\s\S]*app.coordinate\(withNormalizedOffset: point\).tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
     assert.doesNotMatch(native, /swipe|typeText|\}\s*else \{/)
     for (const name of ['dismissSearchKeyboard','dismissEntryKeyboard'])
       assert.match(source, new RegExp('private func '+name+'\\(\\) \\{\\s*dismissNativeKeyboard\\(\\)\\s*\\}'))
@@ -729,6 +729,12 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
     }, check)
   assert.throws(() => verify(swift.replace('if app.keyboards.firstMatch.exists {', 'if true {')))
   assert.throws(() => verify(swift.replace('disappears(app.keyboards.firstMatch)', 'app.webViews.firstMatch.swipeUp()')))
+  for (const source of [
+    swift.replace('let visible = done.frame.intersection(window)', 'let visible = done.frame'),
+    swift.replace('&& !visible.isNull && !visible.isEmpty', ''),
+    swift.replace('app.coordinate(withNormalizedOffset: point).tap()', 'done.tap()'),
+    swift.replace('(visible.midX - window.minX) / window.width', 'visible.midX / window.width'),
+  ]) assert.throws(() => verify(source), '可见区域校验、中心坐标换算和真实触摸不能退回无效 AX 命中点')
   assert.throws(() => verify(swift.replace('expectValue(amount, original)', 'expectValue(amount, "")')))
   const target = swift.indexOf('func test16IncomeContinueEdit()')
   assert.throws(() => verify(swift.slice(0,target) + swift.slice(target).replace('expectValue(note, "T6 edited")', '')))

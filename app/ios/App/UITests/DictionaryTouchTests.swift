@@ -550,7 +550,17 @@ final class DictionaryTouchTests: XCTestCase {
                 return done != nil
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "原生键盘缺少可触摸的完成按钮")
-            done?.tap()
+            guard let done else { return }
+            let window = app.frame
+            let visible = done.frame.intersection(window)
+            guard window.width > 0 && window.height > 0 && !visible.isNull && !visible.isEmpty else {
+                XCTFail("原生键盘完成按钮没有可见点按区域")
+                return
+            }
+            // AX activation point 可能为 {-1,-1}；使用当前可见按钮中心执行真实触摸。
+            let point = CGVector(dx: (visible.midX - window.minX) / window.width,
+                                 dy: (visible.midY - window.minY) / window.height)
+            app.coordinate(withNormalizedOffset: point).tap()
             disappears(app.keyboards.firstMatch)
         }
     }
