@@ -1580,11 +1580,13 @@ final class DictionaryTouchTests: XCTestCase {
         appears("校验备份")
     }
     func test44DataCsv() {
-        dataAction("导出数据")
+        // 明细和我的都含同名导出入口；复用可见控件选择器，避免缓存页面的首个 AX 节点。
+        tap("我的")
+        tap("导出数据")
         cancelNativeFile()
-        dataAction("导出数据")
+        tap("导出数据")
         saveNativeFile(Self.csvFileStem)
-        dataStatusText("已导出")
+        appears("已导出", containing: true)
         print("DATA_MANAGEMENT_TOUCH_CSV_SAVED")
     }
     func test45DataBackupCancel() {
