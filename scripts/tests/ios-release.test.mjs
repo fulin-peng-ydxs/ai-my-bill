@@ -20,6 +20,12 @@ function versionFixture(t, { cli = false } = {}) {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.copyFileSync(file, target)
   }
+  // 发布协议验证固定的历史起点，不继承工作仓库当前发布轮的 preparation。
+  const configFile = path.join(root, 'config/ios-release.json')
+  const config = JSON.parse(fs.readFileSync(configFile, 'utf8'))
+  delete config.preparation
+  fs.writeFileSync(configFile, JSON.stringify({ ...config, version: '0.2.0', build: 4 }))
+  synchronizeVersion(root, true)
   if (cli) fs.cpSync('scripts', path.join(root, 'scripts'), { recursive: true })
   return root
 }
@@ -38,6 +44,21 @@ function commitVersions(root) {
     'commit', '--quiet', '-m', 'fixture version')
   return fixtureGit(root, 'rev-parse', 'HEAD')
 }
+
+test('release：历史版本夹具不继承当前发布轮且同步全部版本消费方', t => {
+  const original = versionPaths.map(file => fs.readFileSync(file, 'utf8'))
+  const root = versionFixture(t)
+  const config = synchronizeVersion(root)
+  assert.equal(config.version, '0.2.0')
+  assert.equal(config.build, 4)
+  assert.equal(config.preparation, undefined)
+  for (const file of ['app/package.json', 'app/package-lock.json']) {
+    const value = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'))
+    assert.equal(value.version, config.version)
+    if (value.packages) assert.equal(value.packages[''].version, config.version)
+  }
+  assert.deepEqual(versionPaths.map(file => fs.readFileSync(file, 'utf8')), original)
+})
 
 test('release：无 preparation 的旧版可同步已有同源版本，新分配不接管同源占号', t => {
   const root = versionFixture(t)
@@ -232,27 +253,19 @@ test('release：真实 CLI 的准备、检查、重放与非法参数不启动�
   }
 })
 
-test('release：单一版本源、不可复用已交付构建号，冻结迁移和算法', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mybill-release-'))
+test('release：单一版本源、不可复用已交付构建号，冻结迁移和算法', t => {
+  const root = versionFixture(t)
   const baseline = JSON.parse(fs.readFileSync('config/ios-release-baseline.json', 'utf8'))
-  try {
-    for (const file of ['config/ios-release.json', 'config/ios-release-baseline.json', 'app/package.json', 'app/package-lock.json', 'app/ios/App/App.xcodeproj/project.pbxproj', ...Object.keys(baseline.files), ...baseline.frozenSections.map(section => section.file)]) {
-      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
-      fs.copyFileSync(file, path.join(root, file))
-    }
-    assert.equal(synchronizeVersion(root).build, 4)
-    const configFile = path.join(root, 'config/ios-release.json'), config = JSON.parse(fs.readFileSync(configFile))
-    fs.writeFileSync(configFile, JSON.stringify({ ...config, build: 3 }))
-    assert.throws(() => synchronizeVersion(root), /构建号已交付/)
-    fs.writeFileSync(configFile, JSON.stringify({ ...config, version: '0.2.1', build: 5 }))
-    assert.throws(() => synchronizeVersion(root), /版本漂移/)
-    synchronizeVersion(root, true)
-    assert.equal(synchronizeVersion(root).build, 5)
-    fs.appendFileSync(path.join(root, Object.keys(baseline.files)[0]), '\n-- changed')
-    assert.throws(() => synchronizeVersion(root), /不可修改/)
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-  }
+  assert.equal(synchronizeVersion(root).build, 4)
+  const configFile = path.join(root, 'config/ios-release.json'), config = JSON.parse(fs.readFileSync(configFile))
+  fs.writeFileSync(configFile, JSON.stringify({ ...config, build: 3 }))
+  assert.throws(() => synchronizeVersion(root), /构建号已交付/)
+  fs.writeFileSync(configFile, JSON.stringify({ ...config, version: '0.2.1', build: 5 }))
+  assert.throws(() => synchronizeVersion(root), /版本漂移/)
+  synchronizeVersion(root, true)
+  assert.equal(synchronizeVersion(root).build, 5)
+  fs.appendFileSync(path.join(root, Object.keys(baseline.files)[0]), '\n-- changed')
+  assert.throws(() => synchronizeVersion(root), /不可修改/)
 })
 
 test('release：双门禁拒绝失败、取消、跳过、缺失和错误源码，不消费旧 PR 成功', () => {
