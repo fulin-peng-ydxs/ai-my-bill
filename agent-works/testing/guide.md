@@ -399,7 +399,14 @@ signing-check 核对真实 App 字节、Bundle/版本/Team、证书/权限与描
 | 无保护日志/成功附件 | 常规 7 天，日志/截图/覆盖率合计 1 GiB；有效引用、原始证据及必要失败记录保护 |
 | 补充 xcresult | 7 天及 3 GiB；成功目标须全部已失效，无混合有效目标或未知状态。已修复失败至少保留 30 天，不能覆盖其他强保护 |
 | 无引用候选 | 常规 14 天；失败 pending 超 7 天只回收可重建大文件，失败记录及日志保留 |
-| 有效证据/发布包 | 证据 8 GiB 预警，候选/正式合计 10 GiB 预警、预计 15 GiB 阻止新增；不强删有效证据或正式包，须人工迁移或决定 |
+| 旧续签维护包 | 同设备/同 App 有更晚成功安装、旧签名已过期且无有效引用时，回收 App 字节；原清单、签名及安装关联保留 |
+| 有效证据/原正式交付包 | 证据 8 GiB 预警，候选/正式合计 10 GiB 预警、预计 15 GiB 阻止新增；不强删有效证据或正式包，须人工迁移或决定 |
+
+历史初始化使用 `npm run artifacts:ios -- inventory` 生成逐对象清单，随后用 `initialize INVENTORY_JSON --catalog-only` 核对纳管后的回收候选，再执行 `initialize INVENTORY_JSON`。清单限定本项目、协议、目录身份和原始年龄；执行前重读占用及元数据，变化即停止。初始化不生成成功结果、不解除失败锁，不把未知目录或活跃会话当垃圾；清单外的历史临时副本须单独核实引用、用途和占用后处理。日常 gc 仍不自动接管未登记对象。
+
+续签收尾的材料来源、准备及重试统一见[续签收尾输入与操作](#续签收尾输入与操作)。归档完成后释放临时副本和保护，后续诊断按上述保留策略管理。
+
+旧续签回收纳入每日维护、低空间维护、显式 `gc` 及续签收尾后的维护，共用每批 20 项/10 秒预算。`plan` 的 `renewals` 展示候选与保护状态；`last-cleanup.json` 的 `reclaimedRenewals` 记录结果。替代依据为同设备/同 App 的实际成功安装时间与制品摘要，覆盖普通新版本安装；当前手机使用包即使过期也必须保留；登记的观测边界及外部安装后的核对见[安装登记与设备核对](#安装登记与设备核对)。旧收尾重放不回退当前登记。验收、交付、文档、制品来源及未完成续签的有效引用均保护；未知、损坏或时序有歧义时保留。回收中断保留意图并在后续维护续作，原报告和失败锁不改；`release:ios -- verify DIRECTORY` 对已回收维护包返回 `renewal-reclaimed`，不再视为完整可安装制品。机制见[签名维护收尾](../architecture/release-architecture.md#机制签名维护收尾)，定向回归见 [ios-artifact-initialization.test.mjs](../../scripts/tests/ios-artifact-initialization.test.mjs)。
 
 压力下可提前回收无保护对象，天数不是最低保证。未知/未登记历史目录、账本、用户文件、外部备份、凭据/证书及旧端资料不自动接管。新目录由生产入口登记，借用租约与生产成功/失败独立，释放占用不能清除原失败；强杀遗留租约/锁先查归属，不自动夺锁。明确关闭的本会话及已删子缓存可幂等收尾，不扩展到其他文件。
 
@@ -408,9 +415,109 @@ signing-check 核对真实 App 字节、Bundle/版本/Team、证书/权限与描
 ```bash
 npm run artifacts:ios -- plan    # 只读候选、保护原因与预警
 npm run artifacts:ios -- gc      # 显式受管清理，不能据此接管历史目录
+# 初始化清单为本地私有 JSON；用 --silent 保持重定向输出为纯 JSON
+npm --silent run artifacts:ios -- inventory > "$INVENTORY_JSON"
+npm run artifacts:ios -- initialize "$INVENTORY_JSON" --catalog-only
+npm run artifacts:ios -- initialize "$INVENTORY_JSON"
 ```
 
 预警见输出 warnings 和 `.local/ios/maintenance/last-cleanup.json`；普通 App/发布命令尚未统一显示，暂无桌面/手机通知。预警本身不失败，准入硬限制另判。每批最多 20 个对象并受调度预算约束；清理前重验身份/引用/租约，失败保留主因和收尾异常，后续按归属续作，不能把执行失败改为成功。规则回归入口 [ios-artifacts.test.mjs](../../scripts/tests/ios-artifacts.test.mjs)，不以测试为由清理本机历史数据。
+
+### 安装登记与设备核对
+
+`installed-apps.json` 保存本机通过项目 `install` 成功安装并启动，或 `retain-renewal` 完成实际安装/就绪材料核验后确认的设备/App 绑定。它不持续读取手机，无法自动感知 Xcode、Device Hub 等外部安装或系统还原。没有外部变更迹象、受管操作连续时可复用有效记录，无需为日常检查反复连接手机。
+
+保护要求仍是：原正式交付包、手机实际正在使用的包及有效引用均不得回收，当前包过期也不解除保护。发现未登记安装或有具体迹象表明登记与手机不一致时，清理前按以下顺序核对：
+
+1. 暂停显式 `gc`、历史初始化执行，以及可能触发自动维护的 App/发布命令，保留相关本地签名包和原始安装材料。只读规划和制品完整性查询可继续；单凭旧登记、版本号相同或签名过期不能判定可删。
+2. 在 Xcode 或设备只读信息中确认目标设备及 Bundle、版本/build，并与本次实际安装使用的签名包、成功安装回执和就绪材料对应。可在已配对且解锁的设备上读取 App 信息；下列命令只查询，不安装或启动 App：
+
+   ```bash
+   xcrun devicectl --timeout 30 --json-output - device info apps \
+     --device "$IPHONE_UDID" --bundle-id com.mybill.offline
+   ```
+
+   `IPHONE_UDID` 为本轮核对的实际设备标识。设备列表中的版本/build 只作辅助，不能据此反推出包的 `artifactHash`；无法连接、缺少原始签名包/回执或信息冲突时，保持未确认并保留所有可能相关的包。
+3. 若证据表明只是启动了已有 App、未发生安装替换，且实际包与有效登记一致，可继续复用该登记。确有未登记安装时，核对本身不会自动写回登记；只有能将当前包绑定到本地制品，并通过只读 `plan` 确认当前包不在回收候选中，才可按已有授权通过受管 `install` 或同源续签收尾形成新记录。覆盖安装会实际更换 App，不能当作只读核对步骤。
+
+现有工具没有外部安装的一键补登记或暂停回收开关，上述暂停由执行者落实。受管安装/收尾命令也会先运行维护；当前包仍在候选中或无法可靠绑定时，不直接调用这些命令，先保留资料并解决安全登记/保护缺口。不得手改 `installed-apps.json`、替换旧回执或删除候选来消除冲突。所有真机核对结束仍按[真机操作收尾](#真机操作收尾)关闭预览；技术核对不代替人工业务验收。
+
+### 续签收尾输入与操作
+
+本节维护 `retain-renewal` 的输入契约，适用于原生产内容不变的签名维护。执行者为本机续签脚本或负责操作的开发者/AI；用户处理系统授权，业务反馈继续走人工验收流程。当前命令只消费已完成的操作材料，没有一键续签和采集全部材料的入口；不得用自填成功记录补齐缺失的实际安装或就绪事实。签名身份与安装前置沿用 [README](../../README.md#签名安装与首次使用)。
+
+1. 在仓库根目录、项目 Node 环境中准备本轮私有目录。以下代码只登记目录准备成功，并设置收尾前保护，不签名、不安装、不生成验收通过。将输出路径保存为 `MAINTENANCE_DIRECTORY`；后续写入该目录，不能借用其他任务目录。
+
+   ```bash
+   node --input-type=module <<'JS'
+   import fs from 'node:fs'
+   import path from 'node:path'
+   import { registerArtifact, finishArtifact } from './scripts/lib/ios-artifacts.mjs'
+   const root = fs.realpathSync(process.cwd())
+   let base = root
+   for (const part of ['.local', 'ios', 'tmp', 'ai-agent']) {
+     base = path.join(base, part)
+     if (!fs.existsSync(base)) fs.mkdirSync(base, { mode: 0o700 })
+     if (fs.realpathSync(base) !== base || !fs.lstatSync(base).isDirectory()) throw new Error('维护路径不安全')
+   }
+   const directory = fs.mkdtempSync(path.join(base, 'ios-command-'))
+   const id = registerArtifact(root, path.relative(root, directory), { kind: 'log', protected: true })
+   finishArtifact(root, id, { failed: false, protected: true })
+   console.log(directory)
+   JS
+   ```
+
+2. 保持原交付归档不变，把完成真实续签的副本放到本轮 `App.app`。JSON 使用 UTF-8，时间为带时区的 ISO 字符串；原包身份从归档文件读取，不根据外层源码目录名猜测。材料及来源如下，字段与采集命令在表后说明。
+
+   | 材料 | 来源与用途 |
+   | --- | --- |
+   | `App.app/` | 原交付包的真实续签副本，生产内容、Bundle、版本/build、Team 与目标设备授权保持一致 |
+   | `signature-renewal.json` | 续签执行者记录原包关联、本轮包摘要和实际签名有效期 |
+   | `maintenance-installation.json` | 执行者记录本次安装开始时间、设备与真实执行状态 |
+   | `device-install.json` | devicectl 实际成功安装的原始 JSON 输出 |
+   | `readiness-observation.json` | 观察者根据真实页面、设备进程及预览关闭状态记录就绪事实 |
+   | 可选原始诊断 | 安装/启动 JSON 和日志，保留首次拒绝或失败的原件 |
+
+   **签名关联字段**
+
+   - `kind` 为 `signature-maintenance`；`originalArtifact` 为原归档绝对路径，`originalArtifactHash` 取原 release.json 的 `artifactHash`。
+   - `productionInput`、`source`、`appId`、`version` 取原 candidate.json 的同名值，`build` 取其 `buildVersion`。
+   - `app` 为本轮 App.app 绝对路径；`artifactHash` 用项目 `hashPaths(app, ['.'])` 计算；`profileExpiresAt` 取真实描述文件的 UTC 到期时间。收尾会再次独立验签。
+
+   **安装摘要及原始输出**
+
+   安装前记录实际 `startedAt`、本轮 `artifactHash`、原 `productionInput`、`device`（原候选 deviceId）及实际 `uninstalled=false`。安装/启动结束后，`status` 按实际结果取 `installed`、`launched` 或 `failed`；首次失败保持原状态，后续就绪另记。
+
+   `DEVICE_UDID` 必须与原候选相符。以下命令分别采集安装、启动和进程信息；安装输出必须包含真实成功结果、命令参数及安装 URL。固定输入 `device-install.json` 必须是成功回执的原样输出或逐字副本，不能手工拼接成功；如需重试，先以独立文件名保留失败原件，不覆盖它。
+
+   ```bash
+   xcrun devicectl --json-output "$MAINTENANCE_DIRECTORY/device-install.json" \
+     device install app --device "$DEVICE_UDID" "$MAINTENANCE_DIRECTORY/App.app"
+   xcrun devicectl --json-output "$MAINTENANCE_DIRECTORY/device-launch.json" \
+     device process launch --device "$DEVICE_UDID" --terminate-existing com.mybill.offline
+   xcrun devicectl --json-output "$MAINTENANCE_DIRECTORY/device-processes.json" \
+     device info processes --device "$DEVICE_UDID"
+   ```
+
+   启动输出及 `device-install.log`、`device-launch.log` 作为可选原始诊断保留；首次拒绝/失败不覆盖，后续操作使用其他文件名。
+
+   **就绪观察字段**
+
+   真实打开目标 App，确认页面就绪及对应设备进程，完成[真机操作收尾](#真机操作收尾)后，由观察者记录：
+
+   - `kind=signature-maintenance-readiness`、`status=opened` 和实际 `observedAt`。
+   - `process` 原样取目标 App 的设备进程记录，须含真实 `executable` 和 `processIdentifier`；executable 对应成功安装 URL 下的 App。
+   - `preview` 仅在停止共享并看到 View Screen 后取 `stopped; View Screen visible`。该文件不承载业务验收通过结论。
+
+3. 材料齐备后执行收尾：
+
+   ```bash
+   npm run release:ios -- retain-renewal "$MAINTENANCE_DIRECTORY"
+   ```
+
+   成功判据是输出新的 releases 维护归档路径、续签索引绑定相同包、临时 App 副本移除且整目录保护解除；不递增版本/build，不代填人工反馈。它另行调用受管回收；若提示“续签已归档，产物回收未完成”，先核对输出归档及 `last-cleanup.json`，只重试回收，不重新安装。
+
+缺材料、包/设备不符或验签失败时保留源包和保护，补齐真实缺项后在同一目录重试。发布中断沿用自动生成的 closeout intent/记录，不编辑这些文件，也不改旧原始报告。已成功安装且就绪的目录只重试收尾，无需重复手机操作；已回收的历史包仅保留关联，不能作为重新安装输入。
 
 ## 页面复测方式与选择
 

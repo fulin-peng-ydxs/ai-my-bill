@@ -5,6 +5,7 @@ import { verifyReleaseArchive } from './lib/ios-release.mjs'
 import fs from 'node:fs'
 import { installReviewCandidate, recordManualAcceptance, readInstallation } from './lib/ios-manual-acceptance.mjs'
 import { loadSigner } from './lib/ios-local-signing.mjs'
+import { renewalReclamation } from './lib/ios-renewal-cleanup.mjs'
 import { execFileSync } from 'node:child_process'
 import { maintainArtifacts, leaseArtifact, leaseArtifactInputs, registerArtifact, releaseArtifact } from './lib/ios-artifacts.mjs'
 
@@ -17,7 +18,7 @@ let commandLock, ownsLock = false
 const cacheLeases = []
 try {
   const command = process.argv[2]
-  if (['prepare', 'archive', 'candidate', 'install', 'accept', 'promote'].includes(command)) {
+  if (['prepare', 'archive', 'candidate', 'install', 'accept', 'promote', 'retain-renewal'].includes(command)) {
     if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不执行版本准备、本机签名、安装、人工登记或发布归档。')
     commandLock = path.join(root, '.local/ios/tmp/ai-agent/ios-command.lock')
     fs.mkdirSync(path.dirname(commandLock), { recursive: true, mode: 0o700 })
@@ -35,7 +36,7 @@ try {
     }
     // Install/accept/promote must protect their exact input before daily/low-space gc.
     // Formal releases and legacy candidates are not adopted into the registry.
-    if (['install', 'accept', 'promote', 'archive'].includes(command) && process.argv[3])
+    if (['install', 'accept', 'promote', 'archive', 'retain-renewal'].includes(command) && process.argv[3])
       cacheLeases.push(...leaseArtifactInputs(root, [path.relative(root, path.resolve(process.argv[3]))]))
     if (['promote', 'archive'].includes(command) && process.argv[5] === '--final' && process.argv[6])
       cacheLeases.push(...leaseArtifactInputs(root, [path.relative(root, path.resolve(process.argv[6]))]))
@@ -56,11 +57,25 @@ try {
     }
     console.log(JSON.stringify(prepareRelease(root, options)))
   } else if (command === 'verify' && process.argv.length === 4) {
-    const manifest = verifyReleaseArchive(path.resolve(process.argv[3]))
-    console.log(JSON.stringify({
-      status: 'integrity-verified', artifactId: manifest.artifactId, version: manifest.version, build: manifest.build,
-      profileExpiresAt: manifest.profileExpiresAt, signatureExpired: Date.parse(manifest.profileExpiresAt) <= Date.now(), finalDelivery: manifest.finalDelivery
-    }))
+    const directory = path.resolve(process.argv[3])
+    const reclamation = renewalReclamation(root, path.relative(root, directory))
+    if (reclamation) {
+      console.log(JSON.stringify({ ...reclamation, status: 'renewal-' + reclamation.state, installable: false }))
+    } else {
+      const manifest = verifyReleaseArchive(directory)
+      console.log(JSON.stringify({
+        status: 'integrity-verified', artifactId: manifest.artifactId, version: manifest.version, build: manifest.build,
+        profileExpiresAt: manifest.profileExpiresAt, signatureExpired: Date.parse(manifest.profileExpiresAt) <= Date.now(), finalDelivery: manifest.finalDelivery
+      }))
+    }
+  } else if (command === 'retain-renewal' && process.argv.length === 4) {
+    const { retainSignatureRenewal } = await import('./lib/ios-signature-maintenance.mjs')
+    console.log(await retainSignatureRenewal(root, process.argv[3]))
+    const cleanup = await maintainArtifacts(root, { force: true })
+    if (cleanup.errors?.length) {
+      console.error('续签已归档，产物回收未完成：' + cleanup.errors.map(item => item.error).join('；'))
+      process.exitCode = 1
+    }
   } else if (command === 'candidate') {
     const args = process.argv.slice(3), options = {}
     for (let index = 0;index < args.length;index += 2) {
@@ -82,7 +97,7 @@ try {
     const s = signer(), { promoteCandidate } = await import('./lib/ios-release-build.mjs')
     console.log(promoteCandidate(root, path.resolve(process.argv[3]), process.argv[4], { [s.keyId]: s.publicKey }, undefined,
       { finalDirectory: path.resolve(process.argv[6]) }))
-  } else throw new Error('用法：release:ios -- prepare [--type patch|minor [--from VERSION/BUILD]]|check|verify DIRECTORY|candidate --team TEAM --device UDID --signing personal|development|ad-hoc|install DIRECTORY|accept DIRECTORY FEEDBACK_JSON INSTALLATION_JSON|promote DIRECTORY PR_NUMBER --final FINAL_DIRECTORY（archive 为 promote 别名，不再重新签名构建）')
+  } else throw new Error('用法：release:ios -- prepare [--type patch|minor [--from VERSION/BUILD]]|check|verify DIRECTORY|candidate --team TEAM --device UDID --signing personal|development|ad-hoc|install DIRECTORY|accept DIRECTORY FEEDBACK_JSON INSTALLATION_JSON|promote DIRECTORY PR_NUMBER --final FINAL_DIRECTORY|retain-renewal MAINTENANCE_DIRECTORY（archive 为 promote 别名，不再重新签名构建）')
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1

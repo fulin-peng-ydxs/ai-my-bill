@@ -6,6 +6,7 @@ import { verifyReleaseArchive } from './ios-release.mjs'
 import { writeJson } from './ios-verification.mjs'
 import { runCommand } from './ios-processes.mjs'
 import { referencedMarkdown } from './ios-markdown-inputs.mjs'
+import { recordInstalledApplication } from './ios-renewal-cleanup.mjs'
 
 const hash = value => createHash('sha256').update(value).digest('hex')
 const git = (root, ...args) => execFileSync('git', args, {
@@ -190,7 +191,7 @@ export async function installReviewCandidate(root, directory, signer, privateKey
     writeJson(index, [...rows, { input, file, candidate: path.relative(root, directory) }])
     committed = true
   } finally { if (committed) fs.rmdirSync(lock) }
-  const until = Date.now() + 180000
+  const startedAt = Date.now(), until = startedAt + 180000
   for (const [name, args] of [
     ['install', ['device', 'install', 'app', '--device', candidate.deviceId, path.join(directory, 'App.app')]],
     ['launch', ['device', 'process', 'launch', '--device', candidate.deviceId, '--terminate-existing', candidate.appId]]
@@ -202,10 +203,13 @@ export async function installReviewCandidate(root, directory, signer, privateKey
   // The package must still be the exact installed package after asynchronous native operations.
   if (verifyReleaseArchive(directory).artifactHash !== manifest.artifactHash) throw new Error('安装期间候选变化。')
   const payload = { status: 'launched', artifactHash: manifest.artifactHash, source: manifest.source.commit,
-    deviceHash: hash(candidate.deviceId), completedAt: Date.now() }
+    deviceHash: hash(candidate.deviceId), startedAt, completedAt: Date.now() }
   const installation = { payload, signature: sign(null, Buffer.from(JSON.stringify(payload)), privateKey).toString('base64'), keyId: signer.keyId }
   const file = path.join(run, 'installation.json')
   fs.writeFileSync(file, JSON.stringify(installation), { flag: 'wx', mode: 0o600 })
+  recordInstalledApplication(root, { kind: 'candidate', deviceId: candidate.deviceId, appId: candidate.appId,
+    artifactHash: manifest.artifactHash, startedAt, confirmedAt: payload.completedAt,
+    proof: { file: path.relative(root, file), sha256: hash(fs.readFileSync(file)), publicKey: signer.publicKey } })
   return file
 }
 

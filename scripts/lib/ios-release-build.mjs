@@ -9,6 +9,7 @@ import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, arc
 import { productionIdentity, readManualAcceptance } from './ios-manual-acceptance.mjs'
 import { assertArtifactSpace, registerArtifact, moveArtifact, publishArtifact, finishArtifact } from './ios-artifacts.mjs'
 import { verifyFinalCandidate } from './ios-release-final.mjs'
+import { renewalReclamation } from './ios-renewal-cleanup.mjs'
 
 // 保留既有消费方入口，准备与实际出包始终复用同一占号校验。
 export { assertBuildNotReused } from './ios-release.mjs'
@@ -185,6 +186,7 @@ export function promoteCandidate(root, directory, pr, signers, readPull = number
   }
   for (const id of fs.readdirSync(base).filter(name => /^[a-f0-9-]{36}$/.test(name))) {
     const existing = path.join(base, id)
+    if (renewalReclamation(root, path.relative(root, existing))) continue
     if (verifyReleaseArchive(existing).artifactHash === manifest.artifactHash) return saveDelivery(id, existing)
   }
   assertArtifactSpace(root, { release: true, estimateBytes: manifest.files.reduce((n, file) => n + file.bytes, 0) })

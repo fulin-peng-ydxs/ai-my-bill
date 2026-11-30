@@ -52,6 +52,7 @@ import { partialMeasurement, finishPartialMeasurement, registerPartial } from '.
 import { resolveSimctl } from './lib/ios-simctl.mjs'
 import { assertBootStatus } from './lib/ios-boot-proof.mjs'
 import { registerArtifact, registerResultBundles, leaseArtifact, leaseArtifactInputs, closeArtifactSession, finishArtifact, releaseArtifact, maintainArtifacts, assertArtifactSpace, planArtifactCleanup } from './lib/ios-artifacts.mjs'
+import { historicalArtifactInventory, initializeHistoricalArtifacts } from './lib/ios-artifact-initialization.mjs'
 import { cachedLayer, layerInputs, assetOutputs, installationMatches,
   inspectInstallation, recordInstallation, forgetInstallation } from './lib/ios-cache.mjs'
 
@@ -1107,13 +1108,21 @@ try {
   const args = process.argv.slice(2)
   const mode = args[0] ?? 'common'
   if (mode === 'artifacts') {
-    if (args.length !== 2 || !['plan', 'gc'].includes(args[1])) throw new Error('用法：artifacts plan|gc')
-    if (args[1] === 'gc' && process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不执行本地产物清理。')
-    if (args[1] === 'plan') console.log(JSON.stringify(planArtifactCleanup(root), null, 2))
-    else {
-      await selectDeveloperTools()
-      console.log(JSON.stringify(await maintainArtifacts(root, { force: true, closeSession: closeDebugSession }), null, 2))
-    }
+    const action = args[1]
+    if (action === 'inventory' && args.length === 2) {
+      console.log(JSON.stringify(historicalArtifactInventory(root), null, 2))
+    } else if (action === 'initialize' && (args.length === 3 || args.length === 4 && args[3] === '--catalog-only')) {
+      if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不初始化本机历史产物。')
+      console.log(JSON.stringify(await initializeHistoricalArtifacts(root,
+        JSON.parse(fs.readFileSync(path.resolve(args[2]), 'utf8')), { catalogOnly: args[3] === '--catalog-only' }), null, 2))
+    } else if (args.length === 2 && ['plan', 'gc'].includes(action)) {
+      if (action === 'gc' && process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不执行本地产物清理。')
+      if (action === 'plan') console.log(JSON.stringify(planArtifactCleanup(root), null, 2))
+      else {
+        await selectDeveloperTools()
+        console.log(JSON.stringify(await maintainArtifacts(root, { force: true, closeSession: closeDebugSession }), null, 2))
+      }
+    } else throw new Error('用法：artifacts plan|gc|inventory|initialize INVENTORY_JSON')
   } else {
     if (mode !== 'debug' || args[1] !== 'list') {
       const budget = totalBudgetFor(mode)

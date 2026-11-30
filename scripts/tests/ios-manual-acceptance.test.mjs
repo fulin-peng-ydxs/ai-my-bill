@@ -274,6 +274,10 @@ test('真机候选：只消费实际 install/launch 成功、签名安装记录�
   }
   const file = await installReviewCandidate(p.root, c.dir, p.signer, p.pair.privateKey, command)
   assert.equal(readInstallation(file, p.signers).artifactHash, c.data.artifactHash)
+  const installedFile = path.join(p.root, '.local/ios/maintenance/installed-apps.json')
+  const installed = fs.readFileSync(installedFile, 'utf8')
+  assert.equal(JSON.parse(installed).records[0].artifactHash, c.data.artifactHash)
+  assert.equal(JSON.parse(installed).records[0].proof.file, path.relative(p.root, file))
   const requirement = { ...productionIdentity(p.root), required: true }
   assert.throws(() => readManualAcceptance(p.root, requirement, p.signers), /未通过/, '安装启动不能代填人工成功')
   recordManualAcceptance(p.root, c.dir, feedback, readInstallation(file, p.signers), p.signer, p.pair.privateKey)
@@ -288,6 +292,7 @@ test('真机候选：只消费实际 install/launch 成功、签名安装记录�
   assert.throws(() => readInstallation(file, p.signers), /签名/)
   await assert.rejects(installReviewCandidate(p.root, c.dir, p.signer, p.pair.privateKey,
     async () => { throw new Error('install failed') }), /install failed/)
+  assert.equal(fs.readFileSync(installedFile, 'utf8'), installed, '失败安装不能替换已确认的手机使用包')
   assert.throws(() => readManualAcceptance(p.root, requirement, p.signers), /未通过/, '新安装失败不能继续使用旧人工通过')
 })
 

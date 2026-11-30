@@ -52,9 +52,9 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 ## 签名安装与首次使用
 
-在 Mac 上安装匹配的 Xcode 和 iOS SDK 后，运行 `npm run ios:open`，也可直接打开 `app/ios/App/App.xcodeproj`。在 App → Signing & Capabilities 中选择自己的 Team，连接并解锁 iPhone、完成系统要求的信任与开发者模式，然后由 Xcode 构建安装。账号、密码和系统授权只在 Apple/Xcode 界面操作。本次交付采用免费签名，付费日常签名转后续事项；`build:ios-app` 生成未签名产物，不能直接安装。
+在 Mac 上安装匹配的 Xcode 和 iOS SDK 后，运行 `npm run ios:open`，也可直接打开 `app/ios/App/App.xcodeproj`。在 App → Signing & Capabilities 中选择自己的 Team，连接并解锁 iPhone、完成系统要求的信任与开发者模式，然后由 Xcode 构建安装。账号、密码和系统授权只在 Apple/Xcode 界面操作。本次交付采用免费签名，付费日常签名转后续事项；`build:ios-app` 生成未签名产物，不能直接安装。直接通过 Xcode、Device Hub 等安装不会自动更新项目安装登记；后续清理前按[安装登记与设备核对](agent-works/testing/guide.md#安装登记与设备核对)处理。
 
-待验候选位于 `.local/ios/candidates/`，已交付制品及校验清单位于 `.local/ios/releases/`，与 Git 源码和原始备份分开保存，不上传凭据或设备描述文件。开发签名包只适用于描述文件覆盖的设备及有效期；重新构建后核对 Bundle ID 与 Team，优先覆盖安装保留容器。到期无法打开时，在 Mac/Xcode 完成有效签名后覆盖安装，不通过卸载解决；签名身份改变时先使用外部完整备份走迁移恢复。免费账号的有效期以实际 profile 为准，不能假定每次构建都会自动延长。当前 0.2.0/build4 的免费描述文件有效至 2026-11-30 10:39:12（北京时间）；到期维护沿用上述重新签名并覆盖安装路径。
+待验候选位于 `.local/ios/candidates/`，已交付制品及校验清单位于 `.local/ios/releases/`，与 Git 源码和原始备份分开保存，不上传凭据或设备描述文件。开发签名包只适用于描述文件覆盖的设备及有效期；重新构建后核对 Bundle ID 与 Team，优先覆盖安装保留容器。到期无法打开时，在 Mac/Xcode 完成有效签名后覆盖安装，不通过卸载解决；签名身份改变时先使用外部完整备份走迁移恢复。免费账号的有效期以实际 profile 为准，不能假定每次构建都会自动延长。已归档的 0.2.0/build4 原包描述文件有效至 2026-11-30 10:39:12（北京时间）；续签制品的位置及有效期读取本机 `.local/ios/maintenance/signature-renewals.json`，不以原包日期推断手机当前签名。
 
 从图标进入后先等待本地账本初始化，成功后显示“记一笔、报表、明细、我的”。新账本可从“选项管理”维护字典，再录入一笔收支并在明细中核对。打开失败保留原账本，沿页面提示重试；不删除数据库解决版本不兼容。
 
@@ -99,6 +99,8 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 `FINAL_DIRECTORY` 为本地 `final` 计划执行并汇总通过的结果目录，操作见[最终验收范围](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)。缺失或过时结果须补齐实际缺项，不修改旧报告。
 
 `promote`（别名 `archive`，参数同为候选目录、PR 编号及 `--final` 目录）核验当前生产内容、人工结果、完整 final 原件与真实双门禁，直接归档同一制品，不重新编译或重签。旧的 `archive --pr ... --team ...` 构建方式已由 candidate→install→accept→promote 取代。正式制品保存在 `.local/ios/releases/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`；原始候选清单和字节不改写，另在 `.local/ios/deliveries/` 保存门禁及人工验收关联。重签产生新制品，不覆盖已交付包；不自动上传公开 Release。
+
+已交付内容只续签时，按[续签收尾输入与操作](agent-works/testing/guide.md#续签收尾输入与操作)准备本轮材料，再执行 `npm run release:ios -- retain-renewal "$MAINTENANCE_DIRECTORY"`。当前收尾命令消费已有的实际签名、安装及就绪材料，签名和采集由续签执行者完成。成功后输出独立的签名维护制品路径、释放临时保护并执行受管回收；沿用原版本/build 和原业务范围，不登记新的业务验收。旧续签包回收条件见[产物保留规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
 
 纯测试、文档和开发工具改动不触发手机业务验收；生产内容未变时复用有效结论。准确分流与失败处理见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。产物保留参数在 [ios-artifacts.json](config/ios-artifacts.json)，可先用 `npm run artifacts:ios -- plan` 查看，只在明确执行 `gc` 或后续开发命令的受管维护中回收符合策略的对象；历史未登记数据保持保护，详见[保留与清理规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
 
