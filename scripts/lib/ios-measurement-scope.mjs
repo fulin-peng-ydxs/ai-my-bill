@@ -7,6 +7,7 @@ import { assertNpmSources } from './ios-ci.mjs'
 import { swiftCaseInput, ciProducerInput } from './ios-execution-inputs.mjs'
 import { bootProgramInput } from './ios-boot-scope.mjs'
 import { cliWithoutCheckMetadata, failureOnlyVerificationChange } from './ios-success-path-compat.mjs'
+import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
 export { swiftCaseInput, caseMeasurement, caseMeasurements, suiteMeasurement } from './ios-execution-inputs.mjs'
 
 const swiftPath = 'app/ios/App/UITests/DictionaryTouchTests.swift'
@@ -53,7 +54,7 @@ export function runtimeEquivalent(file, before, after) {
 }
 
 /** Refine path matches, never remove common checks; unavailable source falls back to all matches. */
-export function relevantChange(suite, file, changes, root) {
+export function relevantChange(suite, file, changes, root, dependencies) {
   if (suite.kind === 'environment' && file === 'scripts/lib/ios-app-full.sh') {
     const program = root && path.join(root, 'scripts/ios-app.mjs')
     const source = changes?.get('scripts/ios-app.mjs')?.after ??
@@ -62,6 +63,7 @@ export function relevantChange(suite, file, changes, root) {
   }
   const change = changes?.get(file)
   if (!change || change.before === null || change.after === null) return true
+  if (dependencies?.get(file) ?? testOnlyDependencyChange(file, change.before, change.after, { root, changes })) return false
   if (suite.kind === 'environment' && file === 'scripts/ios-app.mjs') {
     const originalBefore = bootProgramInput(change.before), originalAfter = bootProgramInput(change.after)
     if (originalBefore !== undefined && originalAfter !== undefined && originalBefore === originalAfter) return false

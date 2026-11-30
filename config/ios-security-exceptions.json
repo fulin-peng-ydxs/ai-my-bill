@@ -7,6 +7,13 @@
       "lineSha256": "71241cf0e2f15d4c72fa41f62f8ed1c094bd9f60982b966bea3ec9da4bb515ae",
       "reason": "原页面设计基线 tokens.css 的 SHA-256 摘要，非凭据；仅允许此行原始字节。",
       "expires": "2027-11-25"
+    },
+    {
+      "path": "scripts/lib/ios-ui-dependencies.mjs",
+      "rule": "generic-api-key",
+      "lineSha256": "b4f0fd90ea64ee87d9f5880698534ef75dd73e0d81f71901af99ea30847c0794",
+      "reason": "已审查 XCUITest test46DataWrongPassword 的代码 SHA-256 摘要，非密码或凭据；仅允许此行原始字节。",
+      "expires": "2027-11-30"
     }
   ]
 }

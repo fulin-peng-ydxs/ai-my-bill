@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks'
 import { assertPlan, assertMeasuredPlan, digest, executionMatrix } from './ios-ci-plan.mjs'
 import { measurementHost } from './ios-evidence-inputs.mjs'
 import { audit, auditDependencies } from './ios-audit.mjs'
-import { inputHash, requireEvidence, writeJson } from './ios-verification.mjs'
+import { inputHash, requireEvidence, writeJson, vitestTargets } from './ios-verification.mjs'
 import { contentHash } from './ios-cache.mjs'
 import { selection, nativeCases, uiCases,readSession,DEVICE_TYPE } from './ios-debug.mjs'
 import { assertScriptReport, assertModePhases } from './ios-test-reports.mjs'
@@ -17,6 +17,7 @@ import { runCommand } from './ios-processes.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { assertBootStatus } from './ios-boot-proof.mjs'
 import { registerArtifact } from './ios-artifacts.mjs'
+import { readCommonChecks, validateCommonChecks, validateCommonReuse, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
 
@@ -99,7 +100,7 @@ function collectEvidence(root, directory, proof, role) {
   })
 }
 
-/** 同一组复用本轮独立模拟器；完整入口继续要求新局部证据并自行执行全部原门禁。 */
+/** 同组复用独立模拟器；仅公共工程阶段可复用，完整原生/业务范围及失败锁保持。 */
 export async function executeGroup(root, directory, group, { command = runCommand,session:borrowedSession, evidence = [] } = {}) {
   const groupStarted = performance.now()
   const plan = assertPlan(root, read(path.join(directory, 'ci-plan.json')))
@@ -129,6 +130,25 @@ export async function executeGroup(root, directory, group, { command = runComman
     mode: 0o600
   })
   let session = borrowedSession, error, closeAttempted = false
+  let commonSource
+  // Only consume an already completed group from this exact plan and this actual host.
+  for (const suite of plan.suites.filter(item => ['engineering', 'full'].includes(item.kind))) {
+    const receiptFile = path.join(directory, suite.name, 'receipt.json')
+    if (!fs.existsSync(receiptFile)) continue
+    const receipt = read(receiptFile)
+    if (receipt.platform !== process.platform || receipt.node !== process.version) continue
+    try {
+      const completed = read(path.join(directory, `group-${suite.runner}.json`))
+      if (receipt.plan !== plan.id || receipt.definition !== digest(suite) || receipt.status !== 'passed' ||
+          receipt.exit !== 0 || completed.plan !== plan.id || completed.status !== 'passed') continue
+      validateReports(root, path.join(directory, suite.name), suite, receipt, plan)
+      const original = receipt.reports.find(report => report.primary && report.role === 'primary')
+      const source = path.dirname(path.join(root, '.local/ios/tmp/ai-agent', original.origin))
+      readCommonChecks(root, source)
+      commonSource = source
+      break
+    } catch { /* Missing/stale local output is a cache miss; it cannot establish a passed suite. */ }
+  }
   const needsSession = suites.some(s => ['full','ui','scenario'].includes(s.kind))
   const closeSession = async () => {
     if(!session || closeAttempted)return
@@ -229,9 +249,14 @@ export async function executeGroup(root, directory, group, { command = runComman
           )
         } else {
           let proof
+          if (commonSource && ['engineering', 'full'].includes(suite.kind)) {
+            try { readCommonChecks(root, commonSource) }
+            catch { commonSource = undefined } // stale outputs require real checks, never a synthetic cache hit
+          }
           if (suite.kind === 'check')
             proof = marker(await exec(['debug', 'check', '--check', suite.check]), 'EVIDENCE')
-          if (suite.kind === 'engineering') proof = marker(await exec([suite.mode]), 'CI_RESULT')
+          if (suite.kind === 'engineering') proof = marker(await exec([suite.mode,
+            ...(commonSource ? ['--common-from', commonSource] : [])]), 'CI_RESULT')
           if (suite.kind === 'scenario') proof = marker(await exec(['debug','run','--session',await ensureSession(),'--scenario',suite.scenario]),'EVIDENCE')
           if (suite.kind === 'ui')
             proof = marker(
@@ -246,7 +271,7 @@ export async function executeGroup(root, directory, group, { command = runComman
               'EVIDENCE'
             )
           if (suite.kind === 'full') {
-            const local = marker(
+            const local = commonSource ?? marker(
               await exec([
                 'debug',
                 'check',
@@ -259,12 +284,16 @@ export async function executeGroup(root, directory, group, { command = runComman
               'EVIDENCE'
             )
             receipt.reports.push(...collectEvidence(root, dest, local, 'precondition'))
+            const repairs = [...new Set([...evidence.map(repair => path.resolve(root, repair)),
+              ...(commonSource ? readCommonChecks(root, commonSource).repairs.map(repair => path.resolve(root, repair.run)) : [])])]
+            if (repairs.length > 31) throw new Error('完整入口最多附加 31 份真实局部修复来源。')
             // Preserve every repair proof; the full entry rechecks scope, time, environment and failure locks.
-            for (const [index, repair] of evidence.entries())
+            for (const [index, repair] of repairs.entries())
               receipt.reports.push(...collectEvidence(root, dest, path.resolve(root, repair), 'repair-' + index))
             proof = marker(
               await exec([suite.mode, '--session', await ensureSession(), '--from', local,
-                ...evidence.flatMap(repair => ['--from', path.resolve(root, repair)])]),
+                ...(commonSource ? ['--common-from', commonSource] : []),
+                ...repairs.flatMap(repair => ['--from', repair])]),
               'CI_RESULT'
             )
           }
@@ -282,6 +311,15 @@ export async function executeGroup(root, directory, group, { command = runComman
         assertPlan(root, plan)
         // 执行组内即拒绝不完整报告，避免在已知缺口后继续启动其他专项；汇总仍独立复核。
         validateReports(root, dest, suite, receipt,plan)
+        if (!commonSource && ['engineering', 'full'].includes(suite.kind)) {
+          const primary = receipt.reports.find(report => report.primary && report.role === 'primary')
+          const source = path.dirname(path.join(root, '.local/ios/tmp/ai-agent', primary.origin))
+          // Legacy results without common metadata remain valid but cannot suppress execution.
+          if (read(path.join(source, 'result.json')).commonChecks) {
+            readCommonChecks(root, source)
+            commonSource = source
+          }
+        }
         remaining()
         receipt.status = 'passed'
         receipt.exit = 0
@@ -317,6 +355,9 @@ export async function executeGroup(root, directory, group, { command = runComman
 }
 
 // CI_CONSUMER_BOUNDARY: result validation below does not change executed native commands.
+
+// This module only reads durable negatives; it does not issue commands or mutate execution state.
+import { assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
 import { assertPairedRecovery } from './ios-test-reports.mjs'
 import { assertUiReadback } from './ios-ui-readback.mjs'
 import { validateLocalPartial } from './ios-local-partials.mjs'
@@ -340,6 +381,8 @@ function assertOriginalPartial(root,directory,receipt,result) {
 
 /** 逐份核实原报告；只收集到成功 exit 或手填 passed 不能补足实际执行证据。 */
 function validateReports(root, directory, suite, receipt,plan) {
+  let commonRepairs = []
+  assertRecoveryFailureBarrier(root, suite, receipt.startedAt)
   if (!receipt.reports?.length) throw new Error('缺少实际报告。')
   const primary = []
   for (const report of receipt.reports) {
@@ -456,14 +499,29 @@ function validateReports(root, directory, suite, receipt,plan) {
       .map((r) => read(path.join(directory, r.path)))
     if (
       prerequisites.length !== 1 ||
-      prerequisites[0].scope !== 'partial' ||
       prerequisites[0].status !== 'passed' ||
-      prerequisites[0].check !== 'app-tests' ||
-      prerequisites[0].inputHash !== result.inputHash
+      !(prerequisites[0].scope === 'partial' && prerequisites[0].check === 'app-tests' &&
+        prerequisites[0].inputHash === result.inputHash || prerequisites[0].commonChecks &&
+        prerequisites[0].commonChecks.input === result.inputHash && result.commonReuse?.sourceResult &&
+        digest(result.commonReuse.sourceResult) === result.commonReuse.resultHash &&
+        digest(prerequisites[0]) === digest(JSON.parse(result.commonReuse.sourceResult)))
     )
       throw new Error('完整验收缺少同输入的实际局部前置回执。')
+    if (prerequisites[0].commonChecks) {
+      const priorRaw = file => {
+        const marker = '.local/ios/tmp/ai-agent/'
+        if (!file?.includes(marker)) throw new Error('公共前置报告路径无效。')
+        const origin = file.slice(file.lastIndexOf(marker) + marker.length)
+        const report = receipt.reports.find(item => item.role === 'precondition' && item.origin === origin)
+        if (!report) throw new Error('公共前置原件缺失。')
+        return plainFile(path.join(directory, report.path)).toString()
+      }
+      validateCommonChecks(root, prerequisites[0], priorRaw, receipt.platform)
+    }
   }
   if (['engineering', 'full'].includes(suite.kind)) {
+    commonRepairs = validateCommonReuse(root, result, phaseRaw)
+    if (suite.mode === 'ios-build') assertEngineeringFailureBarrier(root, [result])
     assertModePhases(suite.mode, result.timings, phaseRaw)
     const tests = result.timings.find((p) => p.coverage?.includes('check/app-tests'))
     const scripts = result.timings.find((p) => p.coverage?.includes('check/script-tests'))
@@ -473,7 +531,7 @@ function validateReports(root, directory, suite, receipt,plan) {
       !(vitest.numTotalTests > 0) ||
       vitest.numPassedTests !== vitest.numTotalTests ||
       vitest.numFailedTests !== 0 ||
-      vitest.numPendingTests !== 0
+      vitest.numPendingTests !== 0 || vitestTargets(vitest, root).failed.length > 0
     )
       throw new Error('App 单测报告为空或执行不完整。')
     scriptSummary(phaseRaw(scripts?.log))
@@ -540,6 +598,7 @@ function validateReports(root, directory, suite, receipt,plan) {
     assertUiReadback(selection('--' + kind, target, []), plainFile(path.join(directory, readback.path)).toString())
     assertOriginalPartial(root,directory,receipt,result)
   }
+  return commonRepairs
 }
 
 /** Re-read one immutable suite without requiring unrelated suites to stay current or rewriting reports. */
@@ -566,7 +625,7 @@ export function validateSuiteEvidence(root, directory, plan, suite, { reuse = fa
   const group = read(path.join(directory, `group-${suite.runner}.json`))
   if (group.plan !== plan.id || group.status !== 'passed')
     throw new Error('执行组未完成或清理失败。')
-  validateReports(root, dest, suite, receipt,plan)
+  return validateReports(root, dest, suite, receipt,plan)
 }
 
 /** 计划与实际逐项对账；未知/缺失/失败/取消/旧版本/篡改报告均不通过，不覆盖原失败回执。 */

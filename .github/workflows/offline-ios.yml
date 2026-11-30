@@ -1,10 +1,8 @@
 name: offline-ios
 
-# PR 常规始终含固定 actionlint/Gitleaks；设备操作仅在本地。
-# 生产 App 改动的人工真机结论由独立可信 local-evidence 工作流核验。
-# script-tests 自动发现产物保留及人工验收边界回归；只操作合成目录，不清理 runner 之外的本机产物。
-# 强保护/修复组合、幂等关闭及租约失败保留走同一工具回归，不增加设备或完整验收作业。
-# 同一回归还覆盖有效 xcresult、只读包缓存、手动门禁登记及异常收尾。
+# PR 执行固定安全基础项与按变更命中的常规检查，设备专项仅在本地。
+# 工具回归自动发现依赖用途与生命周期、样式作用域、各消费入口失败屏障及外层终态测试；仅操作合成目录。
+# 生产 App 的人工验收和本地结果由独立可信 local-evidence 工作流核验。
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, edited]
@@ -96,6 +94,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     # 同组顺序执行常规检查；统一进程清理保留主失败及补偿失败，不启动模拟器。
+    # script-tests 自动发现加载器作用域、配置选测及各消费入口编译修复的正反例；不另启原生专项。
     # 正式执行/清理预算不变；受控回归仅独立缩短清理宽限，等待就绪后取消。
     timeout-minutes: ${{ matrix.timeout }}
     steps:

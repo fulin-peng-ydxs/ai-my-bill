@@ -37,6 +37,8 @@ try {
     // Formal releases and legacy candidates are not adopted into the registry.
     if (['install', 'accept', 'promote', 'archive'].includes(command) && process.argv[3])
       cacheLeases.push(...leaseArtifactInputs(root, [path.relative(root, path.resolve(process.argv[3]))]))
+    if (['promote', 'archive'].includes(command) && process.argv[5] === '--final' && process.argv[6])
+      cacheLeases.push(...leaseArtifactInputs(root, [path.relative(root, path.resolve(process.argv[6]))]))
     if (command !== 'prepare') {
       try { await maintainArtifacts(root) }
       catch (error) { console.error('产物维护未完成，保护对象保留：' + error.message) }
@@ -75,10 +77,12 @@ try {
     const s = signer(), installation = readInstallation(path.resolve(process.argv[5]), { [s.keyId]: s.publicKey })
     const feedback = JSON.parse(fs.readFileSync(path.resolve(process.argv[4]), 'utf8'))
     console.log(recordManualAcceptance(root, path.resolve(process.argv[3]), feedback, installation, s, loadSigner(s)).payload.result)
-  } else if (['promote', 'archive'].includes(command) && process.argv.length === 5 && /^[1-9]\d*$/.test(process.argv[4])) {
+  } else if (['promote', 'archive'].includes(command) && process.argv.length === 7 &&
+      /^[1-9]\d*$/.test(process.argv[4]) && process.argv[5] === '--final') {
     const s = signer(), { promoteCandidate } = await import('./lib/ios-release-build.mjs')
-    console.log(promoteCandidate(root, path.resolve(process.argv[3]), process.argv[4], { [s.keyId]: s.publicKey }))
-  } else throw new Error('用法：release:ios -- prepare [--type patch|minor [--from VERSION/BUILD]]|check|verify DIRECTORY|candidate --team TEAM --device UDID --signing personal|development|ad-hoc|install DIRECTORY|accept DIRECTORY FEEDBACK_JSON INSTALLATION_JSON|promote DIRECTORY PR_NUMBER（archive 为 promote 别名，不再重新签名构建）')
+    console.log(promoteCandidate(root, path.resolve(process.argv[3]), process.argv[4], { [s.keyId]: s.publicKey }, undefined,
+      { finalDirectory: path.resolve(process.argv[6]) }))
+  } else throw new Error('用法：release:ios -- prepare [--type patch|minor [--from VERSION/BUILD]]|check|verify DIRECTORY|candidate --team TEAM --device UDID --signing personal|development|ad-hoc|install DIRECTORY|accept DIRECTORY FEEDBACK_JSON INSTALLATION_JSON|promote DIRECTORY PR_NUMBER --final FINAL_DIRECTORY（archive 为 promote 别名，不再重新签名构建）')
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1

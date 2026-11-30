@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { assertScriptReport } from './ios-test-reports.mjs'
 
 /** App 工具测试同源自动发现；新增普通用例不再维护调试/完整入口两份文件清单。 */
@@ -143,19 +143,39 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // 独立 runner 不继承上层 node:test 的内部上下文，否则 Node 会静默跳过嵌套执行。
     const env = { ...process.env }
     delete env.NODE_TEST_CONTEXT
-    const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', ...scriptTestFiles(root)], {
+    // Stream progress before completion so a timeout retains the last executed test.
+    // The enclosing managed command owns the process group and unchanged time budget.
+    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...scriptTestFiles(root)], {
       cwd: root,
       env,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024
+      stdio: ['ignore', 'pipe', 'pipe']
     })
-    process.stdout.write(result.stdout ?? '')
-    process.stderr.write(result.stderr ?? '')
-    process.exitCode = result.error ? 1 : result.status ?? 1
-    if (result.error) console.error(result.error.message)
-    if (!result.error && result.status === 0) {
+    let report = '', outputBytes = 0, failure
+    for (const [stream, destination, capture] of [
+      [child.stdout, process.stdout, true],
+      [child.stderr, process.stderr, false]
+    ]) {
+      stream.setEncoding('utf8')
+      stream.on('data', (text) => {
+        outputBytes += Buffer.byteLength(text)
+        if (outputBytes > 16 * 1024 * 1024) {
+          if (!failure) {
+            failure = new Error('工具测试输出超过 16 MiB 上限。')
+            child.kill('SIGTERM')
+          }
+          return
+        }
+        destination.write(text)
+        if (capture) report += text
+      })
+    }
+    child.once('error', (error) => { failure ??= error })
+    const status = await new Promise((resolve) => child.once('close', resolve))
+    process.exitCode = failure ? 1 : status ?? 1
+    if (failure) console.error(failure.message)
+    if (!failure && status === 0) {
       try {
-        assertScriptReport(root, result.stdout, process.platform)
+        assertScriptReport(root, report, process.platform)
       } catch (error) {
         console.error(error.message)
         process.exitCode = 1

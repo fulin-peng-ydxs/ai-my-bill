@@ -210,6 +210,9 @@ test('真实 CLI 自动登记及收尾，旧目录不采纳，维护不用手机
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.cpSync(new URL('../../' + file, import.meta.url), target, { recursive: true })
   }
+  hashableProject(p)
+  p.write('app/package.json', '{"type":"module"}')
+  p.write('app/package-lock.json', '{"packages":{}}')
   p.write('scripts/lib/ios-app-full.sh', '#!/bin/bash\nmkdir -p "$MYBILL_NATIVE_ARTIFACT/test.xcresult"\nprintf data > "$MYBILL_NATIVE_ARTIFACT/test.xcresult/data"\nprintf CONTROLLED_COMMON\n')
   p.write('.local/ios/tmp/ai-agent/legacy/keep', 'legacy data')
   const result = spawnSync(process.execPath, ['scripts/ios-app.mjs', 'common'], { cwd: p.root,

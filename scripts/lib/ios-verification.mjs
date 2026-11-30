@@ -9,6 +9,7 @@ import { readSession, sourceHash, hashPaths, selection } from './ios-debug.mjs'
 import { checkDefinition, scriptTestFiles } from './ios-checks.mjs'
 import { assertScriptReport } from './ios-test-reports.mjs'
 import { errorMessage } from './ios-errors.mjs'
+import { commonPrecondition, engineeringFailures, engineeringStageAfter } from './ios-common-checks.mjs'
 
 export const controlInputs = [
   'config/ios-artifacts.json',
@@ -124,7 +125,8 @@ export function readState(root) {
     attempts: state.attempts,
     history: [...records.values()].sort((a, b) => a.startedAt - b.startedAt),
     localFailures: {},
-    cacheRepairs: {}
+    cacheRepairs: {},
+    ...(state.engineeringAttempts !== undefined ? { engineeringAttempts: state.engineeringAttempts } : {})
   }
 }
 const covers = (coverage, required) => required.every((key) => coverage.includes(key))
@@ -221,8 +223,12 @@ export function failureDetails(attempt, failedCases = []) {
 }
 export function readVitest(file, root) {
   if (!fs.existsSync(file)) return { passed: [], failed: [] }
-  const result = readJson(file),
-    passed = [],
+  return vitestTargets(readJson(file), root)
+}
+
+/** Standalone checks and engineering preconditions use identical exact target identities. */
+export function vitestTargets(result, root) {
+  const passed = [],
     failed = []
   for (const suite of result.testResults ?? [])
     for (const test of suite.assertionResults ?? []) {
@@ -320,8 +326,15 @@ export function requireEvidence(root, input, currentInput, environment) {
   if (!input) throw new Error('完整验收前必须先通过局部验证，并用 --from RUN_DIRECTORY 指定成功证据。')
   const run = path.resolve(input), base = fs.realpathSync(evidenceRoot(root))
   if (fs.realpathSync(run) !== run) throw new Error('拒绝非受管局部证据路径。')
-  if (path.dirname(run) === base && /^ios-check-[A-Za-z0-9]+$/.test(path.basename(run)))
-    return readEvidenceResult(root, run, currentInput, environment)
+  if (path.dirname(run) === base && /^ios-(?:command|full)-[A-Za-z0-9]+$/.test(path.basename(run)))
+    return commonPrecondition(root, run, currentInput)
+  if (path.dirname(run) === base && /^ios-check-[A-Za-z0-9]+$/.test(path.basename(run))) {
+    const checked = readEvidenceResult(root, run, currentInput, environment)
+    if (['app-build', 'probe-build'].includes(checked.result.check) ||
+        checked.result.check === 'resources' && (checked.result.options?.target ?? 'source') === 'source')
+      return commonPrecondition(root, run, currentInput)
+    return checked
+  }
   const session = readSession(base, path.dirname(run), true)
   if (!/^run-[A-Za-z0-9]+$/.test(path.basename(run))) throw new Error('拒绝非受管局部证据路径。')
   const result = readJson(path.join(run, 'result.json'))
@@ -463,7 +476,10 @@ export function requireEvidenceSet(root, inputs, currentInput, environment) {
   if (new Set(evidence.map((item) => item.run)).size !== evidence.length) {
     throw new Error('重复的 --from 回执不能增加覆盖范围。')
   }
-  return evidence
+  const all = new Map(evidence.map(item => [item.run, item]))
+  for (const proof of evidence) for (const repair of proof.repairs ?? []) all.set(repair.run, repair)
+  if (all.size > 32) throw new Error('完整验收的局部证明及隐式编译修复合计不能超过 32 份。')
+  return [...all.values()]
 }
 
 /** 历史按 mode+fingerprint+故障事件计数；A→B→A 不重置 A 的预算。 */
@@ -502,14 +518,13 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
   }
   // 首次完整检查也不能忽略已发现的局部故障；完整失败后暴露的新故障一并校验。
   const since = pending?.startedAt ?? passed?.finishedAt ?? 0
-  const failures = Object.values(state.localFailures)
-    .filter(
-      (failure) =>
-        failure.inputHash === inputs &&
-        (!failure.environment || failure.environment === environment) &&
-        failure.completedAt > since &&
-        relevant(mode, failure.required)
-    )
+  const applicable = failure => failure.inputHash === inputs &&
+    (!failure.environment || failure.environment === environment) &&
+    failure.completedAt > since && relevant(mode, failure.required)
+  const engineering = engineeringFailures(root, state).filter(applicable)
+  const engineeringTargets = new Set(engineering.flatMap(failure => failure.required))
+  const unfinishedEngineering = new Set(engineering.filter(failure => failure.status === 'running').map(failure => failure.run))
+  const failures = [...Object.values(state.localFailures).filter(applicable), ...engineering]
     .sort((a, b) => a.completedAt - b.completedAt)
   if (!pending && passed) {
     if (!failures.length) {
@@ -525,8 +540,10 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
       !proofs.some(
         (proof) =>
           proof.result.coverage.includes(key) &&
-          proof.result.completedAt > after &&
-          !oldRuns.includes(proof.run)
+          !oldRuns.includes(proof.run) &&
+          (engineeringTargets.has(key)
+            ? engineeringStageAfter(proof.result, key, after) && !unfinishedEngineering.has(proof.run)
+            : proof.result.completedAt > after)
       )
   )
   if (missing.length) {
@@ -566,6 +583,7 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
 export function finishFull(root, attempt, error, failedCases = []) {
   const state = readState(root)
   if (state.attempts[attempt.mode]?.run !== attempt.run) throw new Error('验收状态归属变化，拒绝覆盖。')
+  const timings = finishPhases(attempt.run, error)
   const result = {
     ...attempt,
     status: error ? 'failed' : 'passed',
@@ -573,7 +591,7 @@ export function finishFull(root, attempt, error, failedCases = []) {
     failedCases,
     failure: error ? failureDetails({ ...attempt, root }, failedCases) : undefined,
     error: error ? errorMessage(error) : undefined,
-    timings: finishPhases(attempt.run, error)
+    timings
   }
   state.attempts[attempt.mode] = result
   state.history = state.history.map((a) => (a.run === attempt.run ? result : a))

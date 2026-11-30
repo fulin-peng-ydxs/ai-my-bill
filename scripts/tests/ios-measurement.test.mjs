@@ -942,7 +942,7 @@ function compilerCheck(p, time, name='compiler') {
   const relative='.local/ios/tmp/ai-agent/ios-check-'+name, run=path.join(p.root,relative)
   const invocation='.local/ios/tmp/ai-agent/ios-invocation-'+name+'/result.json'
   const definition=checkDefinition(p.root,run,'app-build')
-  const terminal={scope:'invocation',mode:'debug check',status:'passed',ownerPid:999995,startedAt:time,finishedAt:time+30}
+  const terminal={scope:'invocation',mode:'debug check',status:'passed',cleanupCompleted:true,ownerPid:999995,startedAt:time,finishedAt:time+30}
   const result={scope:'partial',check:'app-build',status:'passed',options:{},inputHash:inputHash(p.root),
     startedAt:time+1,completedAt:time+20,ownerPid:terminal.ownerPid,invocation,
     command:{program:definition.program,args:definition.args,exit:0},coverage:[target],
@@ -963,6 +963,8 @@ test('独立构建真实成功可消费；外层失败、取消、错命令、�
   assert.equal(inspect().failureTimes['case/'+ids[0]],time)
   assert.equal(inspect().repairs[0].run,relative)
   for(const mutate of [()=>{terminal.status='failed'},()=>{terminal.cancelled=true},()=>{terminal.mode='debug run'},
+    ()=>{delete terminal.cleanupCompleted},()=>{terminal.cleanupCompleted=false},
+    ()=>{terminal.cleanupErrors=['cleanup failed']},()=>{terminal.cleanupErrors='invalid'},
     ()=>{terminal.check.run='another-check'},()=>{terminal.check.name='resources'},()=>{terminal.check.inputHash='0'.repeat(64)},
     ()=>{result.cancelled=true},()=>{result.ownerPid=12345},()=>{result.command.exit=1},()=>{result.command.args=[]},
     ()=>{result.timings[0].status='skipped'},()=>{result.timings[0].finishedAt=time+21},
@@ -1407,13 +1409,14 @@ test('跨摘要登记终态优先：结果重算为 passed 仍不能覆盖失败
   }
 })
 
-test('原生跨摘要失败同样阻断并由匹配目标修复，真实源码变化不承接旧成功',t=>{
+test('原生新增依赖拒绝旧编码，当前目标失败须匹配修复，真实源码变化不承接旧成功',t=>{
   const p=equivalentFixture(t),time=Date.now()-2000
   const before=nativeProof(p,'beforeNative',time)
   const aliases=equivalentCaseInputs(p.root,[nativeId])[nativeId]
-  assert.equal(aliases.length,2)
+  assert.deepEqual(aliases,[caseMeasurements(p.root,[nativeId])[nativeId]],
+    '原生范围新增公共工程依赖后，冻结旧编码不能再冒充当前执行；UI 双编码覆盖另有独立回归')
   const failed=nativeProof(p,'failedNative',time+20,{status:'failed',register:false})
-  failed.measurement.cases[nativeId]=aliases[1]
+  failed.measurement.cases[nativeId]=aliases[0]
   p.write(failed.relative+'/local-measurement.json',failed.measurement)
   registerPartial(p.root,failed.run,failed.measurement);recordLocal(p.root,failed.run,failed.result)
   const failure=()=>partialFailureStatus(p.root,nativeSuite,environment,partialRuns(p.root))
