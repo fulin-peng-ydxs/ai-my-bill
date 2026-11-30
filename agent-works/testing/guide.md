@@ -54,7 +54,7 @@ npm run debug:ios-app -- check --check resources --target source
 npm run debug:ios-app -- check --check native-build --scheme App --configuration Debug
 ```
 
-`script-tests` 是完整工具检查，不接受文件/名称筛选；局部工具回归直接使用 `node --test --test-name-pattern '实际用例名' scripts/tests/ios-xxx.test.mjs`。Vitest 争用资源时可为本次命令设置 `VITEST_MAX_WORKERS=2`，不延长时限或停止其他服务。
+`script-tests` 实时保留测试进度，超时后从最后用例及原日志定位；仍须整组实际执行并通过报告对账。它不接受文件/名称筛选；局部工具回归直接使用 `node --test --test-name-pattern '实际用例名' scripts/tests/ios-xxx.test.mjs`。Vitest 争用资源时可为本次命令设置 `VITEST_MAX_WORKERS=2`，不延长时限或停止其他服务。
 
 需要设备时由 create 新建本轮独立 iPhone 14 Pro Max / iOS 27.0，将输出的绝对会话路径保存到 `IOS_DEBUG_SESSION`；不能填入用户已有设备或另一轮目录：
 

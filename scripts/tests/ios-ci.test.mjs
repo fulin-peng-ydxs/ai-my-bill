@@ -1870,6 +1870,50 @@ test('CI 普通 iOS 工具测试自动接入，同一叶子入口实际执行，
 })
 
 
+test('工具回归叶子在未完成时实时保留进度，终态仍拒绝实际失败', async (t) => {
+  const p = fixture(t)
+  for (const name of ['ios-checks.mjs', 'ios-test-reports.mjs'])
+    p.write('scripts/lib/' + name, fs.readFileSync(path.join(repository, 'scripts/lib', name), 'utf8'))
+  const release = path.join(p.root, 'release')
+  p.write('scripts/tests/ios-progress.test.mjs', `
+    import { test } from 'node:test';
+    import fs from 'node:fs';
+    import assert from 'node:assert/strict';
+    test('progress before terminal', { timeout: 5000 }, async () => {
+      console.log('REGRESSION_READY');
+      while (!fs.existsSync(${JSON.stringify(release)}))
+        await new Promise(resolve => setTimeout(resolve, 10));
+      assert.fail('intentional terminal failure');
+    });
+  `)
+  const child = spawn(process.execPath, ['scripts/lib/ios-checks.mjs', 'run-script-tests'], {
+    cwd: p.root, stdio: ['ignore', 'pipe', 'pipe']
+  })
+  let output = '', errors = '', timer
+  const completed = new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', resolve)
+  })
+  child.stderr.on('data', chunk => { errors += chunk })
+  try {
+    await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('progress buffered until completion')), 3500)
+      child.stdout.on('data', chunk => {
+        output += chunk
+        if (output.includes('REGRESSION_READY')) resolve()
+      })
+    })
+    assert.equal(child.exitCode, null, '进度须在测试结束之前可读')
+  } finally {
+    clearTimeout(timer)
+    fs.writeFileSync(release, 'continue')
+    const exit = await completed
+    assert.notEqual(exit, 0, output + errors)
+  }
+  assert.match(output, /intentional terminal failure/)
+})
+
+
 test('T11 报表专项覆盖新计算和原页面消费者，完整触摸要求多维实际执行与回读', t => {
   const r = registry(fixture(t).root)
   for(const file of ['app/src/data/reports/dimensionReports.ts','app/src/data/reports/reportMath.ts',
