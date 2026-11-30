@@ -136,7 +136,7 @@ test('产物清理：损坏证据索引停止删除，正式制品超限只拒�
   const plan = planArtifactCleanup(p.root, { now: Date.now() + 40 * day })
   await applyArtifactCleanup(p.root, plan)
   assert.ok(fs.existsSync(path.join(p.root, '.local/ios/releases/formal/App.app')))
-  assert.ok(plan.warnings.some(w => w.includes('正式安装包')))
+  assert.ok(plan.warnings.some(w => w.includes('原正式交付包不会自动删除')))
 })
 
 test('产物维护：每天最多一次、压力可提前触发；过期受管会话只调用归属关闭器', async t => {
@@ -431,6 +431,14 @@ test('当前、失败和无法证明失效的成功附件不回收，混合场�
   assert.ok(plan.selected.some(r => r.path === mixed.relative + '/coverage'))
   assert.ok(plan.selected.some(r => r.path === mixed.relative + '/test.xcresult'))
   assert.ok(!plan.selected.some(r => r.path.startsWith(failed.relative + '/') || r.path.startsWith(unknown.relative + '/')))
+  cases[ids[1]] = aliases[ids[1]].at(-1)
+  p.write(mixed.relative + '/local-measurement.json', JSON.stringify(measurement))
+  assert.ok(!planArtifactCleanup(p.root).selected.some(r => r.path === mixed.relative + '/coverage'))
+  const swift = path.join(p.root, 'app/ios/App/UITests/DictionaryTouchTests.swift')
+  fs.writeFileSync(swift, fs.readFileSync(swift, 'utf8').replace('func test23SaveThemePreference() {',
+    'func test23SaveThemePreference() {\n        // changed test implementation input'))
+  assert.ok(planArtifactCleanup(p.root).selected.some(r => r.path === mixed.relative + '/coverage'),
+    '源码变化须使依赖别名缓存失效；只缓存分析，不能缓存成功或失败结果')
 })
 
 test('当前成功 xcresult 与截图同受保护，只有输入确已失效才允许回收补充结果', async t => {
@@ -669,4 +677,15 @@ test('真实 CI 归档成功只释放借用，不把原执行失败改成成功�
   assert.equal(index.records.find(row => row.path === relative).failed, true)
   assert.ok(index.records.every(row => row.state === 'ready'))
   assert.equal(fs.readFileSync(path.join(p.root, relative, 'group-linux.json'), 'utf8'), failure)
+})
+
+test('当前文档及归档中的显式本地证据引用保护原件，不扩大到相邻目录', async t => {
+  const p = fixture(t), documented = p.managed('documented'), neighbor = p.managed('neighbor')
+  p.write('agent-works/archive/plan.md', `[历史验证](../../${documented.relative}/test.log)\n`)
+  const plan = planArtifactCleanup(p.root, { now: Date.now() + 40 * day })
+  assert.ok(!plan.selected.some(row => row.id === documented.id))
+  assert.ok(plan.selected.some(row => row.id === neighbor.id))
+  await applyArtifactCleanup(p.root, plan)
+  assert.ok(fs.existsSync(path.join(documented.directory, 'test.log')))
+  assert.equal(fs.existsSync(neighbor.directory), false)
 })

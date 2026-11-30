@@ -43,4 +43,6 @@ CI 规划消费 GITHUB_EVENT_PATH、GITHUB_EVENT_NAME、GITHUB_RUN_ID、GITHUB_R
 
 测试上下文配置不进入 Run/Archive 环境或正式 App 资源；App 身份/显示名构建设置除外，也不读取 `.local/web`。运行操作、阶段预算及会话清理见[局部调试规范](../testing/guide.md#原生局部调试与完整验收)；分层缓存、安装和沙盒迁移机制见[安装归属与分层缓存](ci-verification.md#机制测试隔离与分层准备)，证据消费及失败约束见[结果封存与失败屏障](ci-verification.md#机制结果登记封存与失败屏障)；清单缺失负例及实际数据未写入判据见[工程检查](../testing/guide.md#工程检查)。
 
-本地维护登记在 `.local/ios/maintenance/`，人工反馈及签名安装记录在 `.local/ios/acceptance/`，验收候选在 `.local/ios/candidates/`，正式交付关联在 `.local/ios/deliveries/`；均不入 Git 或 App。远端 `Local evidence result` 消费经签名的最小验收元数据，不上传反馈原文、设备 UDID 或安装包。
+本地维护登记在 `.local/ios/maintenance/`（`artifacts.json` 管理开发产物，`signature-renewals.json` 保存续签及回收关联，`installed-apps.json` 保存设备/App 最近经项目流程确认的成功安装绑定），人工反馈及签名安装记录在 `.local/ios/acceptance/`，验收候选在 `.local/ios/candidates/`，正式交付关联在 `.local/ios/deliveries/`；均不入 Git 或 App。远端 `Local evidence result` 消费经签名的最小验收元数据，不上传反馈原文、设备 UDID 或安装包。
+
+安装登记的观测边界及未登记安装后的操作统一见[安装登记与设备核对](../testing/guide.md#安装登记与设备核对)。

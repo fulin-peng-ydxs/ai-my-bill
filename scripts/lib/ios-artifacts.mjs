@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import os from 'node:os'
 import { writeJson, inputHash } from './ios-verification.mjs'
 import { equivalentCaseInputs, equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { measurementInputs } from './ios-evidence-inputs.mjs'
 import { assertMeasurement } from './ios-local-measurement.mjs'
 import { assertCapacityMeasurement } from './ios-capacity-registration.mjs'
+import { planRenewalCleanup, applyRenewalCleanup } from './ios-renewal-cleanup.mjs'
 
 const GiB = 1024 ** 3, day = 86400000
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
@@ -37,10 +38,10 @@ export function artifactPolicy(root) {
   return p
 }
 
-/** No legacy adoption: only paths created by a producer in this generation may be registered.
+/** Registrations stay inside permitted artifact trees; historical adoption has a separate explicit entry.
  * Directory identity lives outside sealed evidence; no marker is added to an immutable report.
  */
-function ownedPath(root, relative) {
+function ownedPath(root, relative, verifiedParents) {
   if (typeof relative !== 'string' || path.isAbsolute(relative) || relative.includes('\\') ||
       relative.split('/').some(p => !p || p === '.' || p === '..') ||
       !relative.startsWith('.local/ios/') || /(?:^|\/)(?:web|releases|acceptance|deliveries)(?:\/|$)/.test(relative) ||
@@ -50,8 +51,12 @@ function ownedPath(root, relative) {
   let current = root
   for (const part of relative.split('/')) {
     current = path.join(current, part)
-    if (fs.existsSync(current) && (fs.lstatSync(current).isSymbolicLink() || fs.realpathSync(current) !== current))
-      throw new Error('清理路径不能穿过链接。')
+    if (verifiedParents?.has(current)) continue
+    if (fs.existsSync(current)) {
+      if (fs.lstatSync(current).isSymbolicLink() || fs.realpathSync(current) !== current)
+        throw new Error('清理路径不能穿过链接。')
+      verifiedParents?.add(current)
+    }
   }
   return absolute
 }
@@ -62,8 +67,11 @@ function load(root) {
   const index = plain(file)
   if (index.schema !== 1 || !Array.isArray(index.records) || index.records.length > 10000 ||
       new Set(index.records.map(r => r.id)).size !== index.records.length) throw new Error('产物登记损坏，停止清理。')
+  // Deduplicate ancestor checks within this synchronous index read only. Each new
+  // plan and each destructive operation revalidates paths from a fresh boundary.
+  const verifiedParents = new Set()
   for (const row of index.records) {
-    ownedPath(root, row.path)
+    ownedPath(root, row.path, verifiedParents)
     if (!uuid.test(row.id ?? '') || !Number.isSafeInteger(row.ino) || !Number.isSafeInteger(row.dev) ||
         !validLocation(row.path, row.kind) ||
         !Number.isSafeInteger(row.usedAt) || !['active', 'ready', 'retiring', 'deleted'].includes(row.state))
@@ -113,13 +121,11 @@ export function registerArtifact(root, relative, { kind, active = true, protecte
   })
 }
 
-export function registerResultBundles(root, relative, failed) {
-  const parent = ownedPath(root, relative)
-  const names = fs.readdirSync(parent)
-  for (const name of names.filter(n => n.endsWith('.xcresult') || /^(?:coverage|screenshots)$|\.(?:png|jpe?g)$/.test(n))) {
-    const child = relative + '/' + name
-    registerArtifact(root, child, { kind: name.endsWith('.xcresult') ? 'xcresult' : 'attachment', active: false, failed })
-  }
+/** Shared discovery preserves the same attachment whitelist for producers and explicit initialization. */
+export function resultBundleLocations(root, relative) {
+  const parent = ownedPath(root, relative), names = fs.readdirSync(parent), locations = []
+  for (const name of names.filter(n => n.endsWith('.xcresult') || /^(?:coverage|screenshots)$|\.(?:png|jpe?g)$/.test(n)))
+    locations.push({ path: relative + '/' + name, kind: name.endsWith('.xcresult') ? 'xcresult' : 'attachment' })
   const reports = ['reports']
   if (names.includes('ci-plan.json')) {
     const plan = plain(path.join(parent, 'ci-plan.json'))
@@ -132,8 +138,14 @@ export function registerResultBundles(root, relative, failed) {
     const directory = ownedPath(root, relative + '/' + report)
     if (!fs.existsSync(directory)) continue
     for (const name of fs.readdirSync(directory).filter(n => /-coverage-(?:final|summary)\.json$/.test(n)))
-      registerArtifact(root, relative + '/' + report + '/' + name, { kind: 'attachment', active: false, failed })
+      locations.push({ path: relative + '/' + report + '/' + name, kind: 'attachment' })
   }
+  return locations
+}
+
+export function registerResultBundles(root, relative, failed) {
+  for (const entry of resultBundleLocations(root, relative))
+    registerArtifact(root, entry.path, { kind: entry.kind, active: false, failed })
 }
 
 /** Full Shell receives a directory freshly allocated by its parent, never an external environment path. */
@@ -235,15 +247,62 @@ export function moveArtifact(root, id, relative) {
 }
 
 /** A successful promotion leaves the reclaimable registry; releases are permanently outside gc. */
-export function publishArtifact(root, id, relative) {
+export function publishArtifact(root, id, relative, { resume = false } = {}) {
   if (!relative.startsWith('.local/ios/releases/') || path.normalize(relative) !== relative || relative.includes('..'))
     throw new Error('正式制品发布路径无效。')
   const file = path.join(root, relative), stat = fs.lstatSync(file)
   if (fs.realpathSync(file) !== file) throw new Error('正式制品路径不能是链接。')
   withIndex(root, index => {
     const row = index.records.find(r => r.id === id)
-    if (!row || row.state !== 'active' || row.ino !== stat.ino || row.dev !== stat.dev) throw new Error('正式制品发布归属不符。')
+    if (row?.state === 'deleted' && row.publishedPath === relative && row.ino === stat.ino && row.dev === stat.dev) return
+    if (resume && row?.state === 'ready' && row.failed && row.ownerPid !== process.pid) {
+      try { process.kill(row.ownerPid, 0); throw new Error('归档原生产进程仍存在。') }
+      catch (error) { if (error.code !== 'ESRCH') throw error }
+    }
+    if (!row || !(row.state === 'active' || resume && row.state === 'ready' && row.failed) ||
+        row.ino !== stat.ino || row.dev !== stat.dev) throw new Error('正式制品发布归属不符。')
     row.state = 'deleted'
+    row.publishedPath = relative
+  })
+}
+
+/** Only a verified immutable maintenance archive can release its source directory's pin.
+ * Neither failure state nor evidence timestamps are cleared by this administrative closeout.
+ */
+export async function releaseArchivedArtifact(root, relative, archive) {
+  const { verifyReleaseArchive } = await import('./ios-release.mjs')
+  const destination = path.relative(root, archive)
+  if (!/^\.local\/ios\/releases\/[a-f0-9]{40}\/[^/]+\/[a-f0-9-]{36}$/.test(destination))
+    throw new Error('解除临时保护需要本项目的永久制品归档。')
+  const manifest = verifyReleaseArchive(archive)
+  if (manifest.stage !== 'signature-maintenance' || manifest.maintenance?.sourceDirectory !== relative)
+    throw new Error('永久归档与临时保护目录不匹配。')
+  withIndex(root, index => {
+    const row = index.records.find(r => r.path === relative && r.state !== 'deleted')
+    const stat = fs.lstatSync(ownedPath(root, relative))
+    if (!row || row.kind !== 'log' || !(row.state === 'ready' || row.state === 'active' && row.ownerPid === process.pid) || !row.completed ||
+        row.ino !== stat.ino || row.dev !== stat.dev) throw new Error('维护目录未完成或归属已变化。')
+    row.pinned = false
+    row.archivedAt = destination
+  })
+}
+
+/** Explicit historical initialization only; normal gc never discovers/adopts arbitrary directories. */
+export function adoptHistoricalArtifacts(root, entries) {
+  withIndex(root, index => {
+    for (const entry of entries) {
+      const absolute = ownedPath(root, entry.path), stat = fs.lstatSync(absolute)
+      if (!validLocation(entry.path, entry.kind) || !(stat.isDirectory() || entry.kind === 'attachment' && stat.isFile()) ||
+          !Number.isSafeInteger(entry.usedAt) || entry.usedAt <= 0 || entry.usedAt > Date.now() ||
+          typeof entry.failed !== 'boolean' || stat.ino !== entry.ino || stat.dev !== entry.dev)
+        throw new Error('历史初始化对象已经变化。')
+      if (index.records.some(row => row.path === entry.path && row.state !== 'deleted')) continue
+      index.records.push({ id: randomUUID(), path: entry.path, kind: entry.kind,
+        ino: stat.ino, dev: stat.dev, state: 'ready', usedAt: entry.usedAt,
+        pinned: false, failed: entry.failed, completed: true, ownerPid: process.pid,
+        initialized: true })
+    }
+    if (index.records.length > 10000) throw new Error('历史登记超过上限，未写入。')
   })
 }
 
@@ -258,14 +317,64 @@ function size(file, until, count = { n: 0 }) {
   return fs.readdirSync(file).reduce((n, name) => n + size(path.join(file, name), until, count), 0)
 }
 
+/** Maintained and archived Markdown may explicitly retain original local evidence.
+ * Only literal temporary evidence and release paths are roots; no glob expansion, external traversal or document edits.
+ */
+function documentedArtifacts(root) {
+  const paths = [], until = Date.now() + 2000
+  let bytes = 0, count = 0
+  const scan = file => {
+    if (!fs.existsSync(file)) return
+    if (Date.now() > until || ++count > 1000) throw new Error('文档证据引用扫描超限，保留产物。')
+    const stat = fs.lstatSync(file)
+    if (stat.isSymbolicLink()) throw new Error('文档证据引用路径含链接，保留产物。')
+    if (stat.isDirectory()) {
+      for (const name of fs.readdirSync(file)) scan(path.join(file, name))
+    } else if (file.endsWith('.md')) {
+      bytes += stat.size
+      if (bytes > 8 * 1024 * 1024) throw new Error('文档证据引用超过大小上限，保留产物。')
+      const text = fs.readFileSync(file, 'utf8')
+      paths.push(...text.matchAll(/\.local\/ios\/(?:tmp\/ai-agent|releases)\/[^\s`"'<>\]\)]+/g).map(match => match[0]))
+    }
+  }
+  for (const relative of ['README.md', 'AGENTS.md', 'DESIGN.md', 'agent-works']) scan(path.join(root, relative))
+  return paths
+}
+
+// Path indexes are rebuilt for every plan; no evidence or protection decision is cached.
+function ancestors(file, includeSelf = true) {
+  const values = []
+  for (let current = includeSelf ? file : path.dirname(file);;) {
+    values.push(current)
+    const parent = path.dirname(current)
+    if (parent === current) return values
+    current = parent
+  }
+}
+
+function referenceIndex(references) {
+  const exact = new Set(references), parents = new Set()
+  for (const file of exact) for (const parent of ancestors(file, false)) parents.add(parent)
+  return {
+    descendant: file => exact.has(file) || parents.has(file),
+    ancestor: file => ancestors(file).some(parent => exact.has(parent)),
+  }
+}
+
+function logOwners(root, records) {
+  const logs = new Map(records.filter(row => row.kind === 'log').map(row => [path.join(root, row.path), row]))
+  return file => ancestors(file, false).map(parent => logs.get(parent)).find(Boolean)
+}
+
 /** All durable failure/attempt indexes and acceptance references are protection roots.
  * Unknown/malformed roots stop deletion; gc never rewrites them to make an old success usable.
  */
 function protectionRoots(root, records, obsolete) {
   const base = path.join(root, '.local/ios/tmp/ai-agent'), roots = new Set(), hard = new Set()
-  const obsoleteAttachment = file => records.some(row => ['xcresult', 'attachment'].includes(row.kind) &&
-    (file === path.join(root, row.path) || file.startsWith(path.join(root, row.path) + path.sep)) &&
-    [...obsolete].some(owner => row.path.startsWith(owner + '/')))
+  const ownerOf = logOwners(root, records)
+  const obsoleteAttachments = new Set(records.filter(row => ['xcresult', 'attachment'].includes(row.kind) &&
+    ancestors(row.path, false).some(parent => obsolete.has(parent))).map(row => path.join(root, row.path)))
+  const obsoleteAttachment = file => ancestors(file).some(parent => obsoleteAttachments.has(parent))
   const visit = (value, omitObsoleteAttachments = false) => {
     if (typeof value === 'string') {
       const original = /^(?:ios-[A-Za-z0-9-]+|native-[A-Za-z0-9]+)\//.test(value) &&
@@ -284,6 +393,7 @@ function protectionRoots(root, records, obsolete) {
       visit(entry, omitObsoleteAttachments)
     }
   }
+  for (const reference of documentedArtifacts(root)) visit(reference)
   const state = path.join(base, 'ios-verification-state.json')
   if (fs.existsSync(state)) {
     const value = plain(state)
@@ -330,8 +440,7 @@ function protectionRoots(root, records, obsolete) {
     } else if (stat.isFile() && file.endsWith('.json')) {
       bytes += stat.size
       if (bytes > 32 * 1024 * 1024) throw new Error('证据引用元数据超限，保留产物：' + path.relative(root, file))
-      const owner = records.filter(row => row.kind === 'log' && file.startsWith(path.join(root, row.path) + path.sep))
-        .sort((a, b) => b.path.length - a.path.length)[0]
+      const owner = ownerOf(file)
       visit(plain(file), !force && Boolean(owner && obsolete.has(owner.path)))
     }
   }
@@ -341,20 +450,56 @@ function protectionRoots(root, records, obsolete) {
   return { references: roots, hard }
 }
 
-function related(a, b) { return a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep) }
-
 /** Obsolescence only releases supplemental bulk, never reports, logs or failure routing.
  * Scoped App/UI identities use the same accepted aliases as the existing consumer.
  * Mixed current/stale targets, missing/corrupt metadata and failed attempts stay protected.
  */
+// Rechecks within one cleanup command share only source-derived aliases. References,
+// failures and object identities are always read again. Source changes select a new cache.
+const obsolescenceAliases = new Map()
 function obsoleteSuccesses(root, records) {
-  const obsolete = new Set(), aliases = new Map()
-  let current, measured
+  const obsolete = new Set()
+  let current, measured, compatibilityInput
   const globalInput = () => current ??= inputHash(root)
+  const caseCache = () => {
+    const compatibility = path.join(root, 'config/ios-measurement-v1.json')
+    if (compatibilityInput === undefined) {
+      if (fs.existsSync(compatibility)) {
+        plain(compatibility) // Validate the same plain-file boundary before hashing.
+        compatibilityInput = createHash('sha256').update(fs.readFileSync(compatibility)).digest('hex')
+      } else compatibilityInput = 'missing'
+    }
+    const key = root + '\0' + (measured ??= measurementInputs(root)) + '\0' + compatibilityInput
+    if (!obsolescenceAliases.has(key)) {
+      if (obsolescenceAliases.size >= 4) obsolescenceAliases.delete(obsolescenceAliases.keys().next().value)
+      obsolescenceAliases.set(key, new Map())
+    }
+    return obsolescenceAliases.get(key)
+  }
   const suiteInputs = suite => {
-    const key = JSON.stringify(suite)
-    if (!aliases.has(key)) aliases.set(key, equivalentSuiteInputs(root, suite))
-    return aliases.get(key)
+    const cache = caseCache(), key = 'suite:' + JSON.stringify(suite)
+    if (!cache.has(key)) cache.set(key, equivalentSuiteInputs(root, suite))
+    return cache.get(key)
+  }
+  // Historical initialization can contain thousands of reports for the same small
+  // set of cases. Resolve their shared source graph once, without caching any result.
+  const targets = new Set()
+  for (const row of records.filter(r => r.kind === 'log' && r.state === 'ready' && !r.failed && !r.pinned)) {
+    const directory = path.join(root, row.path)
+    try {
+      const file = path.join(directory, 'local-measurement.json')
+      if (!fs.existsSync(file)) continue
+      const measurement = plain(file), result = plain(path.join(directory, 'result.json'))
+      if (measurement.kind === 'capacity' || result.status !== 'passed' || result.cancelled) continue
+      assertMeasurement(measurement)
+      for (const id of Object.keys(measurement.cases)) targets.add(id)
+    } catch { /* Isolate malformed reports; their own attachments remain protected. */ }
+  }
+  if (targets.size) {
+    try {
+      const cache = caseCache(), missing = [...targets].filter(id => !cache.has(id))
+      if (missing.length) for (const [id, aliases] of Object.entries(equivalentCaseInputs(root, missing))) cache.set(id, aliases)
+    } catch { /* Per-report resolution remains the conservative fallback. */ }
   }
   for (const row of records.filter(r => r.kind === 'log' && r.state === 'ready' && !r.failed && !r.pinned)) {
     const base = path.join(root, row.path)
@@ -384,7 +529,11 @@ function obsoleteSuccesses(root, records) {
           assertMeasurement(measurement)
           const cases = measurement.cases, ids = cases && Object.keys(cases)
           if (!ids?.length || ids.some(id => !/^[a-f0-9]{64}$/.test(cases[id]))) continue
-          const accepted = equivalentCaseInputs(root, ids)
+          const caseAliases = caseCache()
+          const missing = ids.filter(id => !caseAliases.has(id))
+          if (missing.length) for (const [id, aliases] of Object.entries(equivalentCaseInputs(root, missing)))
+            caseAliases.set(id, aliases)
+          const accepted = Object.fromEntries(ids.map(id => [id, caseAliases.get(id)]))
           if (ids.every(id => !accepted[id].includes(cases[id]))) obsolete.add(row.path)
         }
       } else {
@@ -398,6 +547,11 @@ function obsoleteSuccesses(root, records) {
     } catch { /* Cannot prove that every target is obsolete: keep its attachments. */ }
   }
   return obsolete
+}
+
+export function artifactProtection(root) {
+  const index = load(root)
+  return protectionRoots(root, index.records, obsoleteSuccesses(root, index.records))
 }
 
 export function planArtifactCleanup(root, { now = Date.now(), pressure = false } = {}) {
@@ -446,6 +600,8 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
       }
     }
   }
+  const referencePaths = referenceIndex(references), hardPaths = referenceIndex(hard)
+  const ownerOf = logOwners(root, index.records)
   for (const record of index.records.filter(r => r.state !== 'deleted')) {
     const absolute = ownedPath(root, record.path)
     const row = { ...record, bytes: 0, protected: record.pinned || record.state === 'active' }
@@ -455,11 +611,11 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
     // Rebuildable caches are released by the existing close contract, even when old reports
     // contain compiler paths. Live leases, not historical path strings, protect those binaries.
     const supplemental = ['xcresult', 'attachment'].includes(record.kind)
-    const owner = supplemental && index.records.find(parent => parent.kind === 'log' && record.path.startsWith(parent.path + '/'))
-    const referenced = record.kind !== 'cache' && [...references].some(ref => supplemental
-      ? ref === absolute || ref.startsWith(absolute + path.sep) : related(ref, absolute))
+    const owner = supplemental && ownerOf(absolute)
+    const referenced = record.kind !== 'cache' && (referencePaths.descendant(absolute) ||
+      !supplemental && referencePaths.ancestor(absolute))
     if (record.kind !== 'session') row.protected ||= referenced
-    if (supplemental) row.protected ||= [...hard].some(ref => ref === absolute || absolute.startsWith(ref + path.sep))
+    if (supplemental) row.protected ||= hardPaths.ancestor(absolute)
     if (owner?.state === 'active') row.protected = true
     if (owner?.failed) retainFailure = true
     // Success bundles follow the same all-target obsolescence proof as screenshots.
@@ -506,10 +662,17 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
     rows.push(row)
   }
   // Avoid counting xcresult bytes twice, and never remove a parent that contains a protected child.
-  for (const row of rows.filter(r => r.kind === 'log')) {
-    const children = rows.filter(child => child.path.startsWith(row.path + '/'))
-    row.bytes = Math.max(0, row.bytes - children.reduce((n, child) => n + child.bytes, 0))
-    row.protected ||= children.some(child => child.protected)
+  const parents = new Map(rows.filter(row => row.kind === 'log').map(row => [row.path, { row, bytes: 0, protected: false }]))
+  for (const child of rows) for (const prefix of ancestors(child.path, false)) {
+    const parent = parents.get(prefix)
+    if (parent) {
+      parent.bytes += child.bytes
+      parent.protected ||= child.protected
+    }
+  }
+  for (const parent of parents.values()) {
+    parent.row.bytes = Math.max(0, parent.row.bytes - parent.bytes)
+    parent.row.protected ||= parent.protected
   }
   const selected = new Set(rows.filter(r => r.state === 'retiring').map(r => r.id))
   for (const kind of ['cache', 'session', 'log', 'xcresult', 'candidate']) {
@@ -543,8 +706,10 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
       releaseBytes = Infinity
     }
   }
-  if (releaseBytes >= policy.releaseWarningGiB * GiB) warnings.push('候选及发布制品达到预警容量；正式安装包不会自动删除。')
-  return { schema: 1, rows, selected: rows.filter(r => selected.has(r.id)), warnings, releaseBytes }
+  if (releaseBytes >= policy.releaseWarningGiB * GiB) warnings.push('候选及发布制品达到预警容量；原正式交付包不会自动删除。')
+  const renewals = planRenewalCleanup(root, { references: () => [...references, ...hard], now })
+  return { schema: 1, rows, selected: rows.filter(r => selected.has(r.id)),
+    renewals, warnings: [...warnings, ...renewals.warnings], releaseBytes }
 }
 
 /** Call under the existing native command lock. Retiring intent precedes rename and survives partial rm. */
@@ -604,7 +769,10 @@ export async function applyArtifactCleanup(root, plan, { closeSession } = {}) {
       deleted.push(fresh.path)
     } catch (error) { errors.push({ path: selected.path, error: error.message }) }
   }
-  return { deleted, errors, remaining: Math.max(0, plan.selected.length - processed) }
+  const renewals = applyRenewalCleanup(root, plan.renewals ?? { selected: [] }, { until, limit: 20 - processed,
+    references: () => { const roots = artifactProtection(root); return [...roots.references, ...roots.hard] } })
+  return { deleted, errors: [...errors, ...renewals.errors], reclaimedRenewals: renewals.reclaimed,
+    remaining: Math.max(0, plan.selected.length - processed) + renewals.remaining }
 }
 
 export function assertArtifactSpace(root, { estimateBytes = 0, release = false, createSession = false } = {}) {
