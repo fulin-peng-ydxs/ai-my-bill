@@ -52,6 +52,7 @@ import { partialMeasurement, finishPartialMeasurement, registerPartial } from '.
 import { resolveSimctl } from './lib/ios-simctl.mjs'
 import { assertBootStatus } from './lib/ios-boot-proof.mjs'
 import { registerArtifact, registerResultBundles, leaseArtifact, leaseArtifactInputs, closeArtifactSession, finishArtifact, releaseArtifact, maintainArtifacts, assertArtifactSpace, planArtifactCleanup } from './lib/ios-artifacts.mjs'
+import { historicalArtifactInventory, initializeHistoricalArtifacts } from './lib/ios-artifact-initialization.mjs'
 import { cachedLayer, layerInputs, assetOutputs, installationMatches,
   inspectInstallation, recordInstallation, forgetInstallation } from './lib/ios-cache.mjs'
 
@@ -1109,11 +1110,9 @@ try {
   if (mode === 'artifacts') {
     const action = args[1]
     if (action === 'inventory' && args.length === 2) {
-      const { historicalArtifactInventory } = await import('./lib/ios-artifact-initialization.mjs')
       console.log(JSON.stringify(historicalArtifactInventory(root), null, 2))
     } else if (action === 'initialize' && (args.length === 3 || args.length === 4 && args[3] === '--catalog-only')) {
       if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不初始化本机历史产物。')
-      const { initializeHistoricalArtifacts } = await import('./lib/ios-artifact-initialization.mjs')
       console.log(JSON.stringify(await initializeHistoricalArtifacts(root,
         JSON.parse(fs.readFileSync(path.resolve(args[2]), 'utf8')), { catalogOnly: args[3] === '--catalog-only' }), null, 2))
     } else if (args.length === 2 && ['plan', 'gc'].includes(action)) {
