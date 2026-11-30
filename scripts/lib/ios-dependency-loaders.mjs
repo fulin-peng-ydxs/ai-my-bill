@@ -119,7 +119,7 @@ export function moduleLoads(ts, tree, { format = 'unknown', budget = dependencyA
     return 'plain'
   }
   const globalKind = name => name === 'require' ? 'loader' : name === 'module' ? 'module' : 'plain'
-  const capability = value => ['module', 'loader', 'resolver', 'factory'].includes(value)
+  const capability = value => ['module', 'loader', 'resolver', 'factory', 'import-meta'].includes(value)
   // Assignment both stores and returns a value. Share the result rules with the
   // wrapper timeline, and evaluate logical RHS values only when needed to decide.
   const assignmentValue = (operator, current, right) => {
@@ -223,6 +223,7 @@ export function moduleLoads(ts, tree, { format = 'unknown', budget = dependencyA
   }
   const memberKind = (base, name) => {
     if (capability(base) && name === undefined) throw new Error('构建加载器存在计算属性。')
+    if (base === 'import-meta') return name === 'resolve' ? 'resolver' : 'plain'
     if (base === 'module') return name === 'createRequire' ? 'factory'
       : name === 'require' ? 'loader' : name === 'Module' ? 'module' : 'plain'
     return base === 'loader' && name === 'resolve' ? 'resolver' : 'plain'
@@ -271,6 +272,9 @@ export function moduleLoads(ts, tree, { format = 'unknown', budget = dependencyA
   }
   const evaluateKind = node => {
     if (transparent(node)) return kind(node.expression)
+    // import.meta carries a resolver even when its object or method is aliased.
+    // Ordinary objects named meta/resolve and non-loader fields such as url stay plain.
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) return 'import-meta'
     if (assignment(node)) return assignmentValue(node.operatorToken.kind,
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken ? undefined : kind(node.left), () => kind(node.right))
     if (ts.isIdentifier(node)) {
@@ -360,7 +364,7 @@ export function moduleLoads(ts, tree, { format = 'unknown', budget = dependencyA
           (!node.exportClause || !ts.isNamedExports(node.exportClause) || node.exportClause.elements.some(item =>
             ['createRequire', 'Module'].includes((item.propertyName ?? item.name).text))))
         throw new Error('构建加载器跨模块转接无法确认。')
-      if ((ts.isIdentifier(node) && reference(node)) || ts.isCallExpression(node) || assignment(node) ||
+      if ((ts.isIdentifier(node) && reference(node)) || ts.isMetaProperty(node) || ts.isCallExpression(node) || assignment(node) ||
           ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
         const value = kind(node)
         // Parentheses and erased TS wrappers must not hide the actual consumer.
@@ -378,7 +382,7 @@ export function moduleLoads(ts, tree, { format = 'unknown', budget = dependencyA
               assignment(parent) && ts.isIdentifier(parent.left) ||
               assignment(node) && ts.isIdentifier(node.left) && ts.isExpressionStatement(parent) ||
               (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
-                parent.expression === outer && (value === 'module' || value === 'loader' && kind(parent) === 'resolver')))
+                parent.expression === outer && (value === 'module' || value === 'import-meta' || value === 'loader' && kind(parent) === 'resolver')))
           throw new Error('构建加载器逃逸，不能证明仅供测试：' + tree.fileName + ':' + node.getStart(tree))
       }
       ts.forEachChild(node, walk)

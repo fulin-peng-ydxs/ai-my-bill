@@ -406,6 +406,17 @@ function processFixture(t) {
   fs.cpSync(path.join(repository, 'scripts/lib'), path.join(p.root, 'scripts/lib'), { recursive: true })
   p.write('scripts/ios-app.mjs', fs.readFileSync(path.join(repository, 'scripts/ios-app.mjs'), 'utf8'))
   p.write('app/native-tests/scenarios.json', fs.readFileSync(path.join(repository, 'app/native-tests/scenarios.json'), 'utf8'))
+  // The real CLI validates the complete input tree before entering its controlled
+  // shell. Seed that contract; do not replace or bypass production input checks.
+  for (const directory of ['app/src', 'app/test-support', 'scripts/tests'])
+    fs.mkdirSync(path.join(p.root, directory), { recursive: true })
+  for (const file of [...controlInputs, 'app/package.json', 'app/capacitor.config.ts',
+    'app/vite.config.ts', 'app/tsconfig.json', 'app/tsconfig.tools.json', 'scripts/normalize-capacitor-spm.mjs']) {
+    const target = path.join(p.root, file)
+    if (fs.existsSync(target)) continue
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.cpSync(path.join(repository, file), target, { recursive: true })
+  }
   // Parent and fixture CLI must use the same locked parser for execution-input projections.
   fs.mkdirSync(path.join(p.root,'app/node_modules'),{recursive:true})
   fs.symlinkSync(fs.realpathSync(path.join(repository,'app/node_modules/typescript')),
@@ -1019,6 +1030,19 @@ test('CI 正常内外层命令不扫描进程树、不误拦成功或影响其�
   assert.equal(fs.existsSync(marker), false)
 })
 
+test('CI 受控 CLI 输入完整且稳定，缺少必需输入仍在执行命令前拒绝', t => {
+  const p = processFixture(t), before = inputHash(p.root)
+  assert.equal(inputHash(p.root), before)
+  p.write('scripts/lib/ios-app-full.sh', 'echo SHOULD_NOT_RUN > executed\n')
+  fs.rmSync(path.join(p.root, 'app/tsconfig.tools.json'))
+  const result = spawnSync(process.execPath, ['scripts/ios-app.mjs', 'common'], {
+    cwd: p.root, encoding: 'utf8', timeout: 3000
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /tsconfig.tools.json/)
+  assert.equal(fs.existsSync(path.join(p.root, 'executed')), false)
+})
+
 test('CI 成功退出的组长遗留同组后台成员时仍关闭自己的分支，保留成功退出结果', async (t) => {
   const p = fixture(t), pidFile = path.join(p.root, 'background.pid')
   const source = `const fs=require('node:fs'),{spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));c.unref();console.log('SUCCESSFUL_OWNER_EXIT')`
@@ -1533,7 +1557,7 @@ test('CI 正式 CLI 本地 plan→run→result 与非法参数回归，不访问
 })
 
 test('CI 原报告语义对账拒绝空单测、跳过、阶段缺失，即使被重新计算摘要也不能冒充通过', async (t) => {
-  const p = fixture(t),
+  const p = processFixture(t),
     proof = path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-fixture')
   const appReport = path.join(proof, 'app-tests.json'),
     scriptLog = path.join(proof, 'script-tests.log')
@@ -1557,16 +1581,18 @@ test('CI 原报告语义对账拒绝空单测、跳过、阶段缺失，即使�
     path.relative(p.root, scriptLog),
     '# tests 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n'
   )
+  const startedAt = Date.now() - 2000
   const phases = requiredModePhases('common').map(([stage, coverage], i) => {
     const log = coverage === 'check/script-tests' ? scriptLog :
       p.write(path.relative(p.root, path.join(proof, `phase-${i}.log`)), 'phase completed\n')
-    return { stage, coverage: [coverage], log, status: 'passed',
+    return { stage, coverage: [coverage], log, status: 'passed', startedAt, finishedAt: startedAt + 100,
       ...(coverage === 'check/app-tests' ? { report: appReport } : coverage === 'check/app-coverage' ? {report:coverageProof} : {}) }
   })
   p.write(path.relative(p.root, path.join(proof, 'result.json')), {
     scope: 'engineering',
     status: 'passed',
     mode: 'common',
+    startedAt, finishedAt: startedAt + 200,
     timings: phases
   })
   await executeGroup(p.root, directory, 'linux')
@@ -1600,7 +1626,10 @@ test('CI 原报告语义对账拒绝空单测、跳过、阶段缺失，即使�
   assert.equal(reconcile(p.root, directory).status, 'passed')
   for (const mutation of [
     { success: true, numTotalTests: 0, numPassedTests: 0, numFailedTests: 0, numPendingTests: 0 },
-    { success: true, numTotalTests: 2, numPassedTests: 1, numFailedTests: 0, numPendingTests: 1 }
+    { success: true, numTotalTests: 2, numPassedTests: 1, numFailedTests: 0, numPendingTests: 1 },
+    { success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0,
+      testResults: [{ name: path.join(p.root, 'app/src/sample.spec.ts'),
+        assertionResults: [{ fullName: 'actual failure', status: 'failed' }] }] }
   ]) {
     const bytes = Buffer.from(JSON.stringify(mutation))
     fs.writeFileSync(path.join(directory, 'app-common', report.path), bytes)
@@ -2729,8 +2758,17 @@ test('CI 完整原生入口保留多份局部修复证据、独立归档且拒�
     p.commit()
     const makeProof=name=>{
       const relative='.local/ios/tmp/ai-agent/ios-check-'+name
+      const run=path.join(p.root,relative),startedAt=Date.now()-100
+      const invocation='.local/ios/tmp/ai-agent/ios-invocation-'+name+'/result.json'
+      const definition=checkDefinition(p.root,run,'resources',{target:'source'})
       const result={scope:'partial',status:'passed',check:'resources',options:{target:'source'},inputHash:inputHash(p.root),
-        completedAt:Date.now(),coverage:['check/resources/source'],command:{exit:0,program:path.basename(process.execPath),args:['scripts/verify-ios-resources.mjs']}}
+        ownerPid:process.pid,invocation,startedAt,completedAt:startedAt+20,coverage:definition.coverage,
+        command:{exit:0,program:path.basename(definition.program),args:definition.args},
+        timings:[{stage:definition.stage,status:'passed',coverage:definition.coverage,log:definition.log,
+          startedAt:startedAt+1,finishedAt:startedAt+19}]}
+      p.write(invocation,{scope:'invocation',mode:'debug check',status:'passed',cleanupCompleted:true,
+        ownerPid:process.pid,startedAt:startedAt-1,finishedAt:startedAt+21,
+        check:{run:relative,name:'resources',inputHash:result.inputHash}})
       p.write(relative+'/result.json',result);p.write(relative+'/check.log','controlled source resource proof')
       return path.join(p.root,relative)
     }

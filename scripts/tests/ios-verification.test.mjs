@@ -34,6 +34,8 @@ import {
   readVitest
 } from '../lib/ios-verification.mjs'
 import { checkDefinition } from '../lib/ios-checks.mjs'
+import { requiredModePhases } from '../lib/ios-test-reports.mjs'
+import { assertCommonFailureBarrier, registerEngineering } from '../lib/ios-common-checks.mjs'
 import { partialMeasurement, partialSeal } from '../lib/ios-local-measurement.mjs'
 import { uiReadbackMarkers } from '../lib/ios-ui-readback.mjs'
 import { commandScope } from '../lib/ios-process-scope.mjs'
@@ -733,6 +735,35 @@ test('真实 debug check 构建入口关联成功外层终态，可消费且不�
   assert.deepEqual(standaloneCompilerProofs(p.root,inputHash(p.root)),[])
 })
 
+test('递增时钟下局部和工程完成时间均晚于最后阶段，独立编译证明保持可消费', t => {
+  for (const engineering of [false, true]) {
+    const p = project(t)
+    const preload = p.write('.local/advancing-clock.mjs',
+      'const now=Date.now;let calls=0;Date.now=()=>now()-10000+(++calls);\n')
+    if (engineering) p.write('scripts/lib/ios-app-full.sh', `#!/bin/bash
+node scripts/lib/ios-verification.mjs phase common "$MYBILL_FULL_ATTEMPT" build check/app-build "$MYBILL_FULL_ATTEMPT/build.log"
+`)
+    const executed = p.run(engineering ? ['common'] : ['debug', 'check', '--check', 'app-build'],
+      { NODE_OPTIONS: '--import=' + preload })
+    assert.equal(executed.status, 0, executed.stderr)
+    const run = executed.stdout.match(engineering ? /^CI_RESULT=(.+)$/m : /^EVIDENCE=(.+)$/m)?.[1]
+    assert.ok(run, executed.stdout)
+    const result = JSON.parse(fs.readFileSync(path.join(run, 'result.json')))
+    for (const phase of result.timings) assert.ok(phase.finishedAt <= (result.completedAt ?? result.finishedAt))
+    if (!engineering) assert.equal(standaloneCompilerProofs(p.root, inputHash(p.root)).length, 1)
+  }
+})
+
+test('完整结果先结束最后阶段再记录终态，递增时钟不会生成倒序报告', t => {
+  clock(t)
+  const p = project(t)
+  const attempt = beginFull(p.root, 'ios-touch', p.evidence(), p.hash(), process.pid, p.context())
+  startPhase(attempt.run, { stage: 'build', coverage: ['check/app-build'], log: path.join(attempt.run, 'build.log') })
+  finishFull(p.root, attempt)
+  const result = readState(p.root).history[0]
+  assert.ok(result.timings[0].finishedAt <= result.finishedAt)
+})
+
 test('Vitest、资源及编译失败保留所属层次，不降级成原生入口绿色；检查命令拒绝任意路径', (t) => {
   const p = project(t),
     run = fs.mkdtempSync(path.join(p.base, 'ios-check-')),
@@ -1109,7 +1140,8 @@ echo SHOULD_NOT_CONTINUE > continued
     assert.equal(receipt.timings[0].status, 'failed')
     assert.ok(receipt.timings[0].elapsedMs >= 600001)
     assert.equal(fs.existsSync(path.join(p.base, run, 'active.json')), false)
-    assert.equal(fs.existsSync(path.join(p.base, 'ios-verification-state.json')), false)
+    assert.equal(readState(p.root).history.length, 0)
+    assert.equal(Object.values(readState(p.root).engineeringAttempts)[0].status, 'failed')
   })
 }
 
@@ -1135,7 +1167,8 @@ node scripts/lib/ios-verification.mjs phase common "$MYBILL_FULL_ATTEMPT" check 
     receipt.timings.map((phase) => phase.stage),
     ['build', 'check']
   )
-  assert.equal(fs.existsSync(path.join(p.base, 'ios-verification-state.json')), false)
+  assert.equal(readState(p.root).history.length, 0)
+  assert.equal(Object.values(readState(p.root).engineeringAttempts)[0].status, 'passed')
   assert.equal(fs.existsSync(path.join(p.base, run, 'active.json')), false)
   assert.throws(() => requireEvidence(p.root, path.join(p.base, run), inputHash(p.root), environment))
 })
@@ -1159,6 +1192,13 @@ test('公共命令外层收尾：内层通过后清理失败不得发布通过�
     assert.equal(inner.status, exit ? 'failed' : 'passed')
     assert.equal(outer.status, exit || cleanupFailure ? 'failed' : 'passed')
     assert.equal(outer.cleanupCompleted, !cleanupFailure)
+    const registered = Object.values(readState(p.root).engineeringAttempts)[0]
+    assert.equal(registered.status, outer.status)
+    if (cleanupFailure) {
+      const old = { finishedAt: outer.startedAt, timings: [] }
+      assert.throws(() => assertCommonFailureBarrier(p.root, old), /更新失败/)
+      assert.match(registered.cleanupErrors.join('\n'), /CONTROLLED_CLEANUP_FAILURE/)
+    }
     assert.ok(outer.finishedAt >= inner.finishedAt)
     assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false, '前项收尾失败仍释放本轮锁')
     if (cleanupFailure) assert.match(outer.cleanupErrors.join('\n'), /CONTROLLED_CLEANUP_FAILURE/)
@@ -2143,3 +2183,114 @@ globalThis.setTimeout = (fn, ms, ...args) => {
     assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
   }
 )
+
+
+test('工程失败屏障修复：common 与 ios-build 新失败阻断旧公共成功，后续同输入成功不删除历史', t => {
+  for (const mode of ['common', 'ios-build']) {
+    const p = project(t)
+    p.write('scripts/lib/ios-app-full.sh', `#!/bin/bash
+set -e
+node scripts/lib/ios-verification.mjs phase ${mode} "$MYBILL_FULL_ATTEMPT" build check/app-build "$MYBILL_FULL_ATTEMPT/build.log"
+if [ -f fail-engineering ]; then exit 1; fi
+`)
+    const input = inputHash(p.root), time = Date.now() - 1000
+    const old = { finishedAt: time + 1, timings: [{ status: 'passed', coverage: ['check/app-build'], startedAt: time, finishedAt: time + 1 }] }
+    assert.doesNotThrow(() => assertCommonFailureBarrier(p.root, old, input))
+    p.write('fail-engineering', 'controlled')
+    assert.equal(p.run([mode]).status, 1)
+    assert.throws(() => assertCommonFailureBarrier(p.root, old, input), /更新失败/)
+    const failed = Object.values(readState(p.root).engineeringAttempts)
+    assert.equal(failed.length, 1)
+    assert.equal(failed[0].status, 'failed')
+    assert.deepEqual(failed[0].required, ['check/app-build'])
+    assert.equal(readState(p.root).history.length, 0, '工程失败不消耗完整尝试次数')
+    fs.rmSync(path.join(p.root, 'fail-engineering'))
+    assert.equal(p.run([mode]).status, 0)
+    assert.equal(Object.values(readState(p.root).engineeringAttempts).filter(row => row.status === 'failed').length, 1)
+    assert.throws(() => assertCommonFailureBarrier(p.root, old, input), /更新失败/, '较晚消费不刷新旧成功的阶段时间')
+    const latest = Object.values(readState(p.root).engineeringAttempts).find(row => row.status === 'passed')
+    const actual = JSON.parse(fs.readFileSync(path.join(latest.run, 'result.json')))
+    assert.doesNotThrow(() => assertCommonFailureBarrier(p.root, actual, input))
+  }
+})
+
+test('公共工程终态写入失败保留失败或未完成屏障，仍释放本轮锁且内层绿色不能自修复', t => {
+  for (const persistent of [false, true]) {
+    const p = project(t)
+    p.write('scripts/lib/ios-app-full.sh', `#!/bin/bash
+node scripts/lib/ios-verification.mjs phase common "$MYBILL_FULL_ATTEMPT" build check/app-build "$MYBILL_FULL_ATTEMPT/build.log"
+`)
+    const preload = p.write('.local/fail-state.mjs', `import fs from 'node:fs';
+const rename=fs.renameSync; let count=0;
+fs.renameSync=function(from,to,...rest){
+ if(String(to).endsWith('/ios-verification-state.json')&&++count>1&&(${persistent}||count===2))
+   throw new Error('CONTROLLED_STATE_PUBLISH_FAILURE');
+ return rename.call(this,from,to,...rest);
+};\n`)
+    const executed = p.run(['common'], { NODE_OPTIONS: '--import=' + preload })
+    assert.equal(executed.status, 1, executed.stderr)
+    assert.match(executed.stderr, /CONTROLLED_STATE_PUBLISH_FAILURE/)
+    assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
+    const registered = Object.values(readState(p.root).engineeringAttempts)[0]
+    assert.equal(registered.status, persistent ? 'running' : 'failed')
+    const inner = JSON.parse(fs.readFileSync(path.join(registered.run, 'result.json')))
+    const outer = JSON.parse(fs.readFileSync(path.join(p.root, inner.invocation)))
+    assert.equal(inner.status, 'passed')
+    assert.equal(outer.status, 'failed')
+    assert.match(outer.cleanupErrors.join('\n'), /CONTROLLED_STATE_PUBLISH_FAILURE/)
+    assert.throws(() => assertCommonFailureBarrier(p.root, inner), /更新失败|未完成/)
+  }
+})
+
+test('工程登记完整前置：新失败、取消和未完成要求对应真实较晚阶段，拒绝旧阶段与无关绿色', t => {
+  clock(t)
+  for (const status of ['failed', 'cancelled', 'running']) {
+    for (const target of ['check/app-build', 'native-build/App/Release', 'check/resources/device']) {
+      const p = project(t), old = p.evidence()
+      const attempt = { mode: 'ios-build', run: path.join(p.base, 'ios-command-negative'), ownerPid: process.pid,
+        inputHash: inputHash(p.root), startedAt: Date.now() }
+      if (status === 'running') registerEngineering(p.root, attempt)
+      else registerEngineering(p.root, attempt, { status: 'failed', failure: { required: [target] } },
+        { status: 'failed', cancelled: status === 'cancelled', finishedAt: Date.now() })
+      const before = readState(p.root)
+      assert.throws(() => beginFull(p.root, 'ios-touch', old, p.hash(), process.pid, p.context()), /相关局部/)
+      assert.deepEqual(readState(p.root), before, '前置拒绝不消耗完整次数，也不修改失败登记')
+      const targets = status === 'running' ? [...new Set(requiredModePhases('ios-build').map(([, key]) => key))] : [target]
+      const time = Date.now()
+      const fixed = { run: 'controlled-engineering-repair', result: { ...p.context(), status: 'passed', coverage: targets,
+        completedAt: time + 2, timings: targets.map(key => ({ status: 'passed', coverage: [key],
+          startedAt: attempt.startedAt - 1, finishedAt: time + 1 })) } }
+      assert.throws(() => beginFull(p.root, 'ios-touch', [old, fixed], p.hash(), process.pid, p.context()), /相关局部/)
+      for (const phase of fixed.result.timings) phase.startedAt = time
+      const full = beginFull(p.root, 'ios-touch', [old, fixed], p.hash(), process.pid, p.context())
+      assert.equal(full.retry, 0)
+      assert.deepEqual(readState(p.root).engineeringAttempts, before.engineeringAttempts)
+    }
+  }
+})
+
+test('工程登记完整前置：已有完整成功后新故障独立计次，多目标按各自失败时间修复', t => {
+  clock(t)
+  const p = project(t), fingerprint = p.hash(), old = p.evidence()
+  const initial = finishAttempt(p, fingerprint, old, false)
+  const failures = []
+  const repairs = []
+  for (const [index, target] of ['check/app-build', 'check/resources/device'].entries()) {
+    const attempt = { mode: 'ios-build', run: path.join(p.base, 'ios-command-negative' + index), ownerPid: process.pid,
+      inputHash: inputHash(p.root), startedAt: Date.now() }
+    const completedAt = Date.now()
+    registerEngineering(p.root, attempt, { status: 'failed', failure: { required: [target] } },
+      { status: 'failed', finishedAt: completedAt })
+    failures.push(attempt)
+    assert.throws(() => beginFull(p.root, 'ios-touch', [old, ...repairs], fingerprint, process.pid, p.context()), /相关局部/)
+    const time = Date.now()
+    repairs.push({ run: 'controlled-repair-' + index, result: { ...p.context(), status: 'passed', coverage: [target],
+      completedAt: time, timings: [{ status: 'passed', coverage: [target], startedAt: time, finishedAt: time }] } })
+  }
+  const records = readState(p.root).engineeringAttempts
+  const retry = beginFull(p.root, 'ios-touch', [old, ...repairs], fingerprint, process.pid, p.context())
+  assert.equal(retry.retry, 0, '新故障不消费原完整事件的复验次数')
+  assert.equal(retry.incident, 'local:' + failures[0].run)
+  assert.deepEqual(readState(p.root).engineeringAttempts, records)
+  assert.equal(readState(p.root).history.find(row => row.run === initial.run).status, 'passed')
+})

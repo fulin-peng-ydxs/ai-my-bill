@@ -9,7 +9,7 @@ import { readSession, sourceHash, hashPaths, selection } from './ios-debug.mjs'
 import { checkDefinition, scriptTestFiles } from './ios-checks.mjs'
 import { assertScriptReport } from './ios-test-reports.mjs'
 import { errorMessage } from './ios-errors.mjs'
-import { commonPrecondition } from './ios-common-checks.mjs'
+import { commonPrecondition, engineeringFailures, engineeringStageAfter } from './ios-common-checks.mjs'
 
 export const controlInputs = [
   'config/ios-artifacts.json',
@@ -125,7 +125,8 @@ export function readState(root) {
     attempts: state.attempts,
     history: [...records.values()].sort((a, b) => a.startedAt - b.startedAt),
     localFailures: {},
-    cacheRepairs: {}
+    cacheRepairs: {},
+    ...(state.engineeringAttempts !== undefined ? { engineeringAttempts: state.engineeringAttempts } : {})
   }
 }
 const covers = (coverage, required) => required.every((key) => coverage.includes(key))
@@ -222,8 +223,12 @@ export function failureDetails(attempt, failedCases = []) {
 }
 export function readVitest(file, root) {
   if (!fs.existsSync(file)) return { passed: [], failed: [] }
-  const result = readJson(file),
-    passed = [],
+  return vitestTargets(readJson(file), root)
+}
+
+/** Standalone checks and engineering preconditions use identical exact target identities. */
+export function vitestTargets(result, root) {
+  const passed = [],
     failed = []
   for (const suite of result.testResults ?? [])
     for (const test of suite.assertionResults ?? []) {
@@ -513,14 +518,13 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
   }
   // 首次完整检查也不能忽略已发现的局部故障；完整失败后暴露的新故障一并校验。
   const since = pending?.startedAt ?? passed?.finishedAt ?? 0
-  const failures = Object.values(state.localFailures)
-    .filter(
-      (failure) =>
-        failure.inputHash === inputs &&
-        (!failure.environment || failure.environment === environment) &&
-        failure.completedAt > since &&
-        relevant(mode, failure.required)
-    )
+  const applicable = failure => failure.inputHash === inputs &&
+    (!failure.environment || failure.environment === environment) &&
+    failure.completedAt > since && relevant(mode, failure.required)
+  const engineering = engineeringFailures(root, state).filter(applicable)
+  const engineeringTargets = new Set(engineering.flatMap(failure => failure.required))
+  const unfinishedEngineering = new Set(engineering.filter(failure => failure.status === 'running').map(failure => failure.run))
+  const failures = [...Object.values(state.localFailures).filter(applicable), ...engineering]
     .sort((a, b) => a.completedAt - b.completedAt)
   if (!pending && passed) {
     if (!failures.length) {
@@ -536,8 +540,10 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
       !proofs.some(
         (proof) =>
           proof.result.coverage.includes(key) &&
-          proof.result.completedAt > after &&
-          !oldRuns.includes(proof.run)
+          !oldRuns.includes(proof.run) &&
+          (engineeringTargets.has(key)
+            ? engineeringStageAfter(proof.result, key, after) && !unfinishedEngineering.has(proof.run)
+            : proof.result.completedAt > after)
       )
   )
   if (missing.length) {
@@ -577,6 +583,7 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
 export function finishFull(root, attempt, error, failedCases = []) {
   const state = readState(root)
   if (state.attempts[attempt.mode]?.run !== attempt.run) throw new Error('验收状态归属变化，拒绝覆盖。')
+  const timings = finishPhases(attempt.run, error)
   const result = {
     ...attempt,
     status: error ? 'failed' : 'passed',
@@ -584,7 +591,7 @@ export function finishFull(root, attempt, error, failedCases = []) {
     failedCases,
     failure: error ? failureDetails({ ...attempt, root }, failedCases) : undefined,
     error: error ? errorMessage(error) : undefined,
-    timings: finishPhases(attempt.run, error)
+    timings
   }
   state.attempts[attempt.mode] = result
   state.history = state.history.map((a) => (a.run === attempt.run ? result : a))

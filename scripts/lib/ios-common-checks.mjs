@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { release } from 'node:os'
-import { inputHash, writeJson, evidenceRoot, readState } from './ios-verification.mjs'
+import { inputHash, writeJson, evidenceRoot, readState, vitestTargets } from './ios-verification.mjs'
 import { assetOutputs, contentHash } from './ios-cache.mjs'
 import { requiredModePhases, assertModePhases, assertScriptReport } from './ios-test-reports.mjs'
 import { coverageReport } from './ios-coverage.mjs'
@@ -18,13 +18,91 @@ const plain = file => {
 }
 const commonKeys = new Set(requiredModePhases('common').map(([, key]) => key))
 const commonPhases = result => (result.timings ?? []).filter(phase => phase.coverage?.some(key => commonKeys.has(key)))
+const targetKey = target => target.startsWith('app-test/') ? 'check/app-tests' : target
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/** All engineering consumers validate the complete ledger, never coerce malformed data to an empty one. */
+export function engineeringFailures(root, state = readState(root)) {
+  const records = state.engineeringAttempts === undefined ? {} : state.engineeringAttempts
+  if (!object(records) || Object.keys(records).length > 10000) throw new Error('工程登记容器无效。')
+  const rows = Object.entries(records).map(([relative, row]) => {
+    if (!/^\.local\/ios\/tmp\/ai-agent\/ios-command-[A-Za-z0-9]+$/.test(relative) || !object(row) ||
+        row.run !== path.join(root, relative) || !['common', 'ios-build'].includes(row.mode) ||
+        !/^[a-f0-9]{64}$/.test(row.inputHash ?? '') || !Number.isSafeInteger(row.ownerPid) || row.ownerPid <= 1 ||
+        !Number.isSafeInteger(row.startedAt) || row.startedAt <= 0 || !Number.isSafeInteger(row.completedAt) ||
+        row.completedAt < row.startedAt || row.completedAt > Date.now() ||
+        !['running', 'failed', 'passed'].includes(row.status) ||
+        !Array.isArray(row.required) || !row.required.length || new Set(row.required).size !== row.required.length ||
+        row.required.some(key => typeof key !== 'string' ||
+          !requiredModePhases(row.mode).some(([, allowed]) => allowed === targetKey(key))) ||
+        row.cancelled !== undefined && typeof row.cancelled !== 'boolean' ||
+        row.cleanupErrors !== undefined && (!Array.isArray(row.cleanupErrors) || row.cleanupErrors.some(error => typeof error !== 'string')) ||
+        row.status === 'passed' && (row.cancelled || row.cleanupErrors?.length))
+      throw new Error('工程登记记录无效，不能忽略历史失败。')
+    return row
+  })
+  return rows.filter(row => row.status !== 'passed')
+}
+
+/** The measured stage, rather than a later summary timestamp, must follow the failure. */
+export function engineeringStageAfter(result, target, after) {
+  const completedAt = result.finishedAt ?? result.completedAt
+  return result.status === 'passed' && !result.cancelled && !result.failure &&
+    Number.isSafeInteger(completedAt) && completedAt <= Date.now() &&
+    result.timings?.some(phase => phase.status === 'passed' && phase.coverage?.includes(targetKey(target)) &&
+      Number.isSafeInteger(phase.startedAt) && phase.startedAt > after &&
+      Number.isSafeInteger(phase.finishedAt) && phase.finishedAt >= phase.startedAt && phase.finishedAt <= completedAt)
+}
+
+/** Device-only engineering negatives do not poison common-only reuse; final combines matching real stages. */
+export function assertEngineeringFailureBarrier(root, results, currentInput = inputHash(root)) {
+  for (const failure of engineeringFailures(root)) {
+    if (failure.inputHash !== currentInput) continue
+    for (const target of failure.required.filter(key => !commonKeys.has(targetKey(key)))) {
+      if (!results.some(result => ['common', 'ios-build', 'ios-smoke', 'ios-touch'].includes(result.mode) &&
+          requiredModePhases(result.mode).some(([, key]) => key === target) &&
+          !(failure.status === 'running' && result.run === failure.run) &&
+          engineeringStageAfter(result, target, failure.completedAt)))
+        throw new Error('工程存在更新失败、取消或未完成，缺少对应较晚阶段：' + target)
+    }
+  }
+}
+
+/** Engineering commands retain their own attempts; they never spend the full-device retry budget. */
+export function registerEngineering(root, attempt, result, terminal) {
+  const state = readState(root), key = path.relative(root, attempt.run)
+  engineeringFailures(root, state)
+  if (!/^\.local\/ios\/tmp\/ai-agent\/ios-command-[A-Za-z0-9]+$/.test(key) ||
+      !['common', 'ios-build'].includes(attempt.mode) || !attempt.inputHash)
+    throw new Error('公共工程登记归属无效。')
+  const records = state.engineeringAttempts ??= {}
+  const old = records[key]
+  if (old && (old.inputHash !== attempt.inputHash || old.startedAt !== attempt.startedAt || old.ownerPid !== attempt.ownerPid))
+    throw new Error('公共工程登记不可覆盖其他执行。')
+  if (!old && Object.keys(records).length >= 10000) throw new Error('公共工程登记达到上限，保留历史后先排查。')
+  const measured = result?.failure?.required ?? (result?.status === 'passed' && terminal?.status !== 'passed'
+    ? result.timings?.flatMap(phase => phase.coverage ?? []) : undefined)
+  records[key] = {
+    run: attempt.run, mode: attempt.mode, ownerPid: attempt.ownerPid,
+    inputHash: attempt.inputHash, startedAt: attempt.startedAt,
+    status: terminal ? terminal.status : 'running',
+    completedAt: terminal?.finishedAt ?? attempt.startedAt,
+    required: measured?.length ? [...new Set(measured)] : requiredModePhases(attempt.mode).map(([, key]) => key),
+    ...(terminal?.error ? { error: terminal.error } : {}),
+    ...(terminal?.cleanupErrors ? { cleanupErrors: terminal.cleanupErrors } : {}),
+    ...(terminal?.cancelled ? { cancelled: true } : {})
+  }
+  engineeringFailures(root, state)
+  writeJson(path.join(evidenceRoot(root), 'ios-verification-state.json'), state)
+}
 
 /** Every consumer uses actual stage starts, including archived/reused phases; reading is not a repair. */
 export function assertCommonFailureBarrier(root, result, currentInput = inputHash(root)) {
   const state = readState(root)
   const repairs = []
   let compilers
-  const failures = [...Object.values(state.localFailures), ...state.history
+  const failures = [...engineeringFailures(root, state),
+    ...Object.values(state.localFailures), ...state.history
     .filter(attempt => attempt.status !== 'passed' && attempt.failure?.required?.length)
     .map(attempt => ({
       inputHash: attempt.inputHash, completedAt: attempt.finishedAt ?? attempt.startedAt,
@@ -35,6 +113,10 @@ export function assertCommonFailureBarrier(root, result, currentInput = inputHas
     for (const target of failure.required ?? []) {
       const key = target.startsWith('app-test/') ? 'check/app-tests' : target
       if (!commonKeys.has(key)) continue
+      // An interrupted registration can be repaired by a later real command;
+      // its own unfinished report must never repair itself.
+      if (failure.status === 'running' && result.run === failure.run)
+        throw new Error('公共检查存在未完成执行，不能复用自身结果：' + target)
       const repaired = result.timings?.some(phase => phase.status === 'passed' && phase.coverage?.includes(key) &&
         Number.isSafeInteger(phase.startedAt) && Number.isSafeInteger(phase.finishedAt) &&
         Number.isSafeInteger(failure.completedAt) && failure.completedAt > 0 &&
@@ -77,6 +159,7 @@ export function validateCommonChecks(root, result, raw, platform = process.platf
   const parsed = JSON.parse(raw(tests.report))
   if (parsed.success !== true || !(parsed.numTotalTests > 0) || parsed.numPassedTests !== parsed.numTotalTests ||
     parsed.numFailedTests !== 0 || parsed.numPendingTests !== 0) throw new Error('公共 App 单测不完整。')
+  if (vitestTargets(parsed, root).failed.length) throw new Error('公共 App 单测原始断言包含失败。')
   const scripts = phases.find(phase => phase.coverage.includes('check/script-tests'))
   assertScriptReport(root, raw(scripts.log), platform)
   const coverage = phases.find(phase => phase.coverage.includes('check/app-coverage'))
@@ -115,6 +198,8 @@ export function readCommonChecks(root, directory, currentInput = inputHash(root)
     return bytes.toString()
   }
   const phases = validateCommonChecks(root, result, raw)
+  const tests = phases.find(phase => phase.coverage.includes('check/app-tests'))
+  const appTests = vitestTargets(JSON.parse(raw(tests.report)), root)
   if (phases.some(phase => phase.finishedAt > result.finishedAt)) throw new Error('公共检查阶段晚于原执行终态。')
   const repairs = validateCommonReuse(root, result, raw, currentInput)
   const terminal = assertEvidenceTerminal(root, result, { completedAt: result.finishedAt }, result.mode, { requireCleanup: true })
@@ -123,7 +208,7 @@ export function readCommonChecks(root, directory, currentInput = inputHash(root)
   if (proof.outputs !== contentHash(root, outputPaths())) throw new Error('公共构建产物已失效。')
   return {
     run, result, phases, proof, resultRaw: plain(path.join(run, 'result.json')).toString(),
-    resultHash: hash(plain(path.join(run, 'result.json'))), terminal, repairs
+    resultHash: hash(plain(path.join(run, 'result.json'))), terminal, repairs, appTests
   }
 }
 
@@ -195,13 +280,25 @@ export function commonPrecondition(root, directory, currentInput) {
   if (/^ios-check-[A-Za-z0-9]+$/.test(path.basename(directory)))
     return compilerPrecondition(root, directory, currentInput)
   const checked = readCommonChecks(root, directory, currentInput)
+  let coverage = [...commonKeys]
+  if (checked.result.mode === 'ios-build') {
+    // --from may prove a real device compilation; --common-from still shares
+    // only common stages. Neither path can invent a device/business success.
+    assertModePhases('ios-build', checked.result.timings, file => {
+      if (!file.startsWith(evidenceRoot(root) + path.sep)) throw new Error('工程前置报告路径越界。')
+      return plain(file).toString()
+    })
+    assertEngineeringFailureBarrier(root, [checked.result], currentInput)
+    coverage = requiredModePhases('ios-build').map(([, key]) => key)
+  }
+  coverage = [...new Set([...coverage, ...checked.appTests.passed])]
   return {
     // These are separately validated inputs, never a newer timestamp on the old common report.
     repairs: checked.repairs.map(repair => compilerPrecondition(root, path.resolve(root, repair.run), currentInput)),
     run: checked.run, result: {
       ...checked.result, inputHash: checked.proof.input,
       // A later consumer must not make old checks look newer than a failure barrier.
-      completedAt: Math.min(...checked.phases.map(phase => phase.finishedAt)), coverage: [...commonKeys]
+      completedAt: Math.min(...checked.phases.map(phase => phase.finishedAt)), coverage
     }
   }
 }

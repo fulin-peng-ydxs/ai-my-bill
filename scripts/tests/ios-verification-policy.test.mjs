@@ -11,7 +11,7 @@ import { uiSourceScope, uiScopePolicyInput } from '../lib/ios-ui-dependencies.mj
 import { caseMeasurement, caseMeasurements, suiteMeasurement } from '../lib/ios-execution-inputs.mjs'
 import { controlInputs, inputHash, requireEvidence, requireEvidenceSet, readState, beginFull } from '../lib/ios-verification.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
-import { captureCommonChecks, readCommonChecks, restoreCommonChecks, validateCommonReuse } from '../lib/ios-common-checks.mjs'
+import { captureCommonChecks, readCommonChecks, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
 import { verifyFinalCandidate } from '../lib/ios-release-final.mjs'
 import { productionIdentity } from '../lib/ios-manual-acceptance.mjs'
 import { executeGroup, resultsDirectory, reconcile, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
@@ -1298,6 +1298,55 @@ test('公共屏障各入口一致：新单用例失败同时阻断直接复用�
   assert.ok(readState(p.root).localFailures.test)
 })
 
+test('公共工程登记：未完成、失败和取消贯穿各消费入口，其他输入及原生专属失败不扩散', async t => {
+  const p = await commonGroupFixture(t), input = inputHash(p.root)
+  const attempt = {
+    run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-negative'),
+    mode: 'ios-build', ownerPid: process.pid, startedAt: Date.now() - 200,
+    inputHash: input
+  }
+  const assertRejected = () => {
+    assert.throws(() => readCommonChecks(p.root, p.directory), /更新失败/)
+    for (const suite of p.plan.suites)
+      assert.throws(() => validateSuiteEvidence(p.root, p.results, p.plan, suite), /更新失败/)
+    assert.equal(reconcile(p.root, p.results, undefined, undefined, { reuse: true }).status, 'incomplete')
+  }
+  registerEngineering(p.root, attempt)
+  assertRejected()
+  const now = Date.now()
+  const fresh = { run: attempt.run + 'Later', finishedAt: now,
+    timings: requiredModePhases('common').map(([, key]) => ({ status: 'passed', coverage: [key],
+      startedAt: now - 10, finishedAt: now - 5 })) }
+  assert.doesNotThrow(() => assertCommonFailureBarrier(p.root, fresh, input), '中断登记可由下一轮实际执行承接')
+  assert.throws(() => assertCommonFailureBarrier(p.root, { ...fresh, run: attempt.run }, input), /未完成/,
+    '未完成登记不能由自身内层绿色解除')
+  for (const cancelled of [false, true]) {
+    registerEngineering(p.root, attempt, { status: 'failed', failure: { required: ['check/app-tests'] } },
+      { status: 'failed', cancelled, finishedAt: Date.now() })
+    assertRejected()
+  }
+  registerEngineering(p.root, attempt, { status: 'failed', failure: { required: ['native-build/App/Release'] } },
+    { status: 'failed', finishedAt: Date.now() })
+  assert.doesNotThrow(() => readCommonChecks(p.root, p.directory))
+  const other = { ...attempt, run: attempt.run + 'Other', inputHash: '0'.repeat(64) }
+  registerEngineering(p.root, other)
+  assert.doesNotThrow(() => readCommonChecks(p.root, p.directory))
+  assert.equal(Object.keys(readState(p.root).engineeringAttempts).length, 2)
+  assert.equal(readState(p.root).history.length, 0)
+})
+
+test('公共工程登记：最终归档同样拒绝工程新失败，不改旧报告或历史登记', t => {
+  const p = finalFixture(t), file = path.join(p.root, p.directory, 'ci-result.json'), before = fs.readFileSync(file)
+  const attempt = { run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-negative'),
+    mode: 'common', ownerPid: process.pid, startedAt: Date.now() - 100, inputHash: inputHash(p.root) }
+  registerEngineering(p.root, attempt, { status: 'failed', failure: { required: ['check/app-tests'] } },
+    { status: 'failed', finishedAt: Date.now() })
+  const state = readState(p.root)
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /更新失败/)
+  assert.deepEqual(readState(p.root), state)
+  assert.deepEqual(fs.readFileSync(file), before)
+})
+
 /** Synthetic complete reports exercise consumers only; no Xcode, App or simulator command is executed. */
 function nativeConsumerFixture(t) {
   const p = commonFixture(t)
@@ -1427,4 +1476,239 @@ test('显式本地核验保留最小编译修复：新独立构建承接公共�
   assert.equal(gate.status, 'passed', gate.error)
   assert.equal(gate.suites.find(s => s.suite === 'native-sqlite').commonRepairs[0].run, proof.relative)
   assert.ok(readState(p.root).localFailures.build)
+})
+
+test('依赖用途修复：import.meta.resolve 别名、解构与赋值消费保留实际构建依赖', t => {
+  const p = fixture(t)
+  const before = { type: 'module', scripts: { build: 'vite build' }, devDependencies: { jsdom: '1', vite: '1' } }
+  const after = { ...before, devDependencies: { ...before.devDependencies, jsdom: '2' } }
+  const classify = code => {
+    p.write('app/vite.config.ts', code + '\nexport default {}')
+    return classifyDependencyChange('app/package.json', JSON.stringify(before), JSON.stringify(after), { root: p.root })
+  }
+  for (const code of [
+    'const resolve=import.meta.resolve; resolve("jsdom")',
+    'const meta=import.meta; meta.resolve("jsdom")',
+    'const {resolve: lookup}=import.meta; lookup("jsdom")',
+    'let lookup; (lookup=import.meta.resolve)("jsdom")',
+    'const {resolve}=import.meta; const alias=resolve; alias("jsdom")',
+    'consume(import.meta)',
+    'const meta=import.meta; consume(meta)',
+    'const lookup=import.meta.resolve; consume(lookup)',
+    'const lookup=import.meta.resolve; lookup(variable)'
+  ]) assert.equal(classify(code), false, code)
+  for (const code of ['const here=import.meta.url',
+    'const meta={resolve:value=>value}; meta.resolve("jsdom")',
+    'const {resolve}= {resolve:value=>value}; resolve("jsdom")'])
+    assert.equal(classify(code), true, code)
+})
+
+test('依赖用途修复：三斜线类型与路径引用受保护，普通注释及无关类型依赖不误拦', t => {
+  const p = fixture(t)
+  const before = { type: 'module', scripts: { build: 'vite build' },
+    devDependencies: { jsdom: '1', vite: '1', '@types/node': '1' } }
+  const after = { ...before, devDependencies: { ...before.devDependencies, jsdom: '2' } }
+  const classify = code => {
+    p.write('app/vite.config.ts', code + '\nexport default {}')
+    return classifyDependencyChange('app/package.json', JSON.stringify(before), JSON.stringify(after), { root: p.root })
+  }
+  assert.equal(classify('/// <reference types="jsdom" />'), false)
+  p.write('app/build-types.d.ts', '/// <reference types="jsdom" />\ninterface BuildOptions {}')
+  assert.equal(classify('/// <reference path="./build-types.d.ts" />'), false)
+  assert.equal(classify('/// <reference types="missing-types" />'), false, '未知类型来源不得当作无消费')
+  assert.equal(classify('/// <reference path="./missing.d.ts" />'), false)
+  assert.equal(classify('/// <reference types="node" />'), true, '已知非测试类型依赖不扩散到 jsdom')
+  assert.equal(classify('/// <reference lib="dom" />'), true)
+  assert.equal(classify('// ordinary reference to jsdom\nconst text=\'/// <reference types="jsdom" />\''), true)
+})
+
+test('UI 投影修复：未访问路由页的导入副作用及传递依赖保持共享，模板和 setup 正文仍独立', t => {
+  const p = pageFixture(t), profile = 'app/src/views/ProfileView.vue'
+  const component = '<script setup lang="ts">import "../inactive"; import Child from "../Child.vue"; const local=1</script><template>profile</template>'
+  p.write(profile, component)
+  p.write('app/src/inactive.ts', 'globalThis.sharedCounter=1')
+  p.write('app/src/Child.vue', '<script setup>import "./child-effect"</script><template>child</template>')
+  p.write('app/src/child-effect.ts', 'globalThis.childCounter=1')
+  const before = caseMeasurement(p.root, queryCase)
+  for (const file of ['app/src/inactive.ts', 'app/src/child-effect.ts']) {
+    const original = fs.readFileSync(path.join(p.root, file), 'utf8')
+    p.write(file, original.replace('=1', '=2'))
+    assert.notEqual(caseMeasurement(p.root, queryCase), before, file)
+    p.write(file, original)
+  }
+  p.write(profile, component.replace('local=1', 'local=2').replace('>profile<', '>other<'))
+  assert.equal(caseMeasurement(p.root, queryCase), before)
+  p.write('app/src/Child.vue', '<script setup>import "./child-effect"</script><template>changed child</template>')
+  assert.equal(caseMeasurement(p.root, queryCase), before)
+  p.write(profile, component.replace('"../inactive"', '"../missing"'))
+  assert.equal(uiSourceScope(p.root, queryCase), undefined)
+  p.write(profile, '<script setup>defineOptions({ value: import("../inactive") })</script><template>profile</template>')
+  const hoisted = caseMeasurement(p.root, queryCase)
+  p.write('app/src/inactive.ts', 'globalThis.inactiveCounter=3')
+  assert.notEqual(caseMeasurement(p.root, queryCase), hoisted, '提升配置沿同一依赖规则保护模块求值')
+  p.write(profile, '<script setup>defineOptions({ value: import(variable) })</script><template>profile</template>')
+  assert.equal(uiSourceScope(p.root, queryCase), undefined)
+})
+
+test('工程原生失败归档：设备构建和资源失败阻断旧 final，只由对应较晚实测承接', t => {
+  for (const target of ['native-build/App/Release', 'check/resources/device']) {
+    const p = finalFixture(t), now = Date.now()
+    const attempt = { mode: 'ios-build', ownerPid: process.pid, run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-device'),
+      inputHash: inputHash(p.root), startedAt: now - 200 }
+    registerEngineering(p.root, attempt, { status: 'failed', failure: { required: [target] } },
+      { status: 'failed', finishedAt: now - 100 })
+    const state = readState(p.root), file = path.join(p.root, p.directory, 'ci-result.json'), original = fs.readFileSync(file)
+    assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /工程.*失败/)
+    const suite = p.plan.suites.find(suite => suite.mode === 'ios-build')
+    const name = p.directory + '/' + suite.name + '/original.json'
+    const old = JSON.parse(fs.readFileSync(path.join(p.root, name)))
+    const phase = { status: 'passed', coverage: [target], startedAt: now - 50, finishedAt: now - 40 }
+    p.write(name, { ...old, finishedAt: now - 30, timings: [phase] })
+    assert.doesNotThrow(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options))
+    for (const timing of [{ ...phase, startedAt: now - 100 }, { ...phase, status: 'failed' }]) {
+      p.write(name, { ...old, finishedAt: now - 30, timings: [timing] })
+      assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /工程.*失败/)
+    }
+    p.write(name, { ...old, mode: 'common', finishedAt: now - 30, timings: [phase] })
+    assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /工程.*失败/,
+      '公共模式不能凭额外阶段冒充设备构建')
+    const other = readState(p.root)
+    for (const row of Object.values(other.engineeringAttempts)) row.inputHash = '0'.repeat(64)
+    p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', other)
+    assert.doesNotThrow(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), '其他输入的原生失败不扩散')
+    p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+    assert.deepEqual(readState(p.root), state)
+    assert.deepEqual(fs.readFileSync(file), original)
+  }
+})
+
+test('工程登记形态：错误容器及记录在读写与归档入口一致拒绝，原始状态保持不变', t => {
+  const p = commonFixture(t), file = '.local/ios/tmp/ai-agent/ios-verification-state.json'
+  const attempt = { mode: 'common', ownerPid: process.pid, run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-negative'),
+    inputHash: inputHash(p.root), startedAt: Date.now() - 100 }
+  registerEngineering(p.root, attempt)
+  const valid = readState(p.root), key = Object.keys(valid.engineeringAttempts)[0]
+  const row = valid.engineeringAttempts[key]
+  p.write(file, { ...valid, schema: 1 })
+  assert.deepEqual(readState(p.root).engineeringAttempts, valid.engineeringAttempts, '旧状态迁移不丢工程登记')
+  const malformed = [[], null, true, 'wrong', { wrong: row }, { [key]: null }, { [key]: { ...row, required: [] } },
+    { [key]: { ...row, inputHash: 'wrong' } }, { [key]: { ...row, status: 'unknown' } },
+    { [key]: { ...row, ownerPid: 0 } }, { [key]: { ...row, completedAt: row.startedAt - 1 } },
+    { [key]: { ...row, required: ['native-build/App/Release'] } }, { [key]: { ...row, cleanupErrors: 'wrong' } }]
+  for (const records of malformed) {
+    p.write(file, { ...valid, engineeringAttempts: records })
+    const bytes = fs.readFileSync(path.join(p.root, file))
+    assert.throws(() => registerEngineering(p.root, attempt), /工程登记/)
+    assert.throws(() => readCommonChecks(p.root, p.directory), /工程登记/)
+    assert.throws(() => beginFull(p.root, 'ios-touch', { run: p.directory,
+      result: { ...p.result, inputHash: inputHash(p.root), coverage: ['check/app-build'], completedAt: p.result.finishedAt } },
+    'a'.repeat(64), process.pid), /工程登记/)
+    assert.deepEqual(fs.readFileSync(path.join(p.root, file)), bytes)
+  }
+  const final = finalFixture(t)
+  final.write(file, { ...readState(final.root), engineeringAttempts: [] })
+  const bytes = fs.readFileSync(path.join(final.root, file))
+  assert.throws(() => verifyFinalCandidate(final.root, final.directory, final.production, final.options), /工程登记/)
+  assert.deepEqual(fs.readFileSync(path.join(final.root, file)), bytes)
+})
+
+test('工程修复真实前置：复用旧公共阶段后的新设备构建可修复对应失败，不扩张公共复用', t => {
+  const p = commonFixture(t), now = Date.now(), input = inputHash(p.root)
+  const negative = { mode: 'ios-build', ownerPid: process.pid, run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-negative'),
+    inputHash: input, startedAt: now - 200 }
+  registerEngineering(p.root, negative, { status: 'failed', failure: { required: ['native-build/App/Release'] } },
+    { status: 'failed', finishedAt: now - 100 })
+  const log = p.write(p.directory + '/device.log', '** BUILD SUCCEEDED **\n')
+  const resources = p.write(p.directory + '/device-resources.log', 'device resources verified\n')
+  const result = { ...p.result, mode: 'ios-build', finishedAt: now - 10, timings: [...p.result.timings,
+    { stage: 'build', coverage: ['native-build/App/Release'], status: 'passed', log, startedAt: now - 90, finishedAt: now - 40 },
+    { stage: 'check', coverage: ['check/resources/device'], status: 'passed', log: resources, startedAt: now - 30, finishedAt: now - 20 }] }
+  saveCommon(p, p.directory, result)
+  const proof = requireEvidence(p.root, path.join(p.root, p.directory), input)
+  assert.ok(proof.result.coverage.includes('native-build/App/Release'))
+  assert.ok(proof.result.completedAt < now - 100, '公共阶段保留原时间，不刷新旧绿色')
+  assert.doesNotThrow(() => beginFull(p.root, 'ios-touch', proof, 'a'.repeat(64), process.pid, { inputHash: input }))
+  const common = readCommonChecks(p.root, p.directory)
+  assert.ok(common.phases.every(phase => !phase.coverage.includes('native-build/App/Release')))
+})
+
+test('工程前置精确用例：原始 Vitest 通过目标可修复局部、工程和完整失败，不以组键代替漏测用例', t => {
+  const target = 'app-test/src/domain/money.spec.ts#money sum'
+  for (const mode of ['common', 'ios-build']) for (const origin of ['local', 'engineering', 'full']) {
+    const p = commonFixture(t), input = inputHash(p.root), time = Date.now() - 3000
+    const tests = p.result.timings.find(phase => phase.coverage.includes('check/app-tests'))
+    const report = { success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0,
+      testResults: [{ name: path.join(p.root, 'app/src/domain/money.spec.ts'),
+        assertionResults: [{ fullName: 'money sum', status: 'passed' }] }] }
+    p.write(path.relative(p.root, tests.report), report)
+    if (mode === 'ios-build') {
+      p.result.mode = mode
+      p.result.timings.push(
+        { stage: 'build', status: 'passed', coverage: ['native-build/App/Release'],
+          log: p.write(p.directory + '/device.log', '** BUILD SUCCEEDED **\n'),
+          startedAt: p.result.startedAt + 101, finishedAt: p.result.startedAt + 150 },
+        { stage: 'check', status: 'passed', coverage: ['check/resources/device'],
+          log: p.write(p.directory + '/device-resources.log', 'verified\n'),
+          startedAt: p.result.startedAt + 151, finishedAt: p.result.startedAt + 190 })
+    }
+    p.result.commonChecks = captureCommonChecks(p.root, p.result)
+    saveCommon(p, p.directory, p.result)
+    if (origin === 'engineering') registerEngineering(p.root, {
+      mode: 'common', ownerPid: process.pid, run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-negative'),
+      inputHash: input, startedAt: time - 1
+    }, { status: 'failed', failure: { required: [target] } }, { status: 'failed', finishedAt: time })
+    else {
+      const state = readState(p.root)
+      if (origin === 'local') state.localFailures.app = { inputHash: input, run: 'controlled-failure', completedAt: time, required: [target] }
+      else {
+        const attempt = { mode: 'ios-touch', run: 'controlled-failure', inputHash: input, fingerprint: 'a'.repeat(64),
+          status: 'failed', startedAt: time - 1, finishedAt: time, failure: { required: [target] } }
+        state.history.push(attempt); state.attempts['ios-touch'] = attempt
+      }
+      p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+    }
+    const before = readState(p.root), raw = fs.readFileSync(tests.report)
+    const proof = requireEvidence(p.root, path.join(p.root, p.directory), input)
+    assert.ok(proof.result.coverage.includes(target), origin)
+    assert.ok(!proof.result.coverage.includes(target.replace('money sum', 'not executed')), '不虚构相邻用例')
+    assert.doesNotThrow(() => beginFull(p.root, 'ios-touch', proof, 'a'.repeat(64), process.pid, { inputHash: input }), origin)
+    const after = readState(p.root)
+    assert.deepEqual(after.localFailures, before.localFailures)
+    assert.deepEqual(after.engineeringAttempts, before.engineeringAttempts)
+    assert.deepEqual(fs.readFileSync(tests.report), raw)
+  }
+})
+
+test('工程前置精确拒绝：缺失或未通过的断言不能借组成功解锁，旧阶段和篡改原件仍拒绝', t => {
+  const target = 'app-test/src/domain/money.spec.ts#money sum'
+  for (const status of ['missing', 'pending', 'failed', 'other', 'old', 'tampered']) {
+    const p = commonFixture(t), input = inputHash(p.root), time = Date.now() - 3000
+    const tests = p.result.timings.find(phase => phase.coverage.includes('check/app-tests'))
+    const report = { success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0 }
+    if (status !== 'missing') report.testResults = [{ name: path.join(p.root, 'app/src/domain/money.spec.ts'),
+      assertionResults: [{ fullName: status === 'other' ? 'other test' : 'money sum',
+        status: ['pending', 'failed'].includes(status) ? status : 'passed' }] }]
+    p.write(path.relative(p.root, tests.report), report)
+    if (status === 'failed') {
+      assert.throws(() => captureCommonChecks(p.root, p.result), /原始断言包含失败/)
+      assert.throws(() => validateCommonChecks(p.root, p.result, file => fs.readFileSync(file, 'utf8')), /原始断言包含失败/)
+      continue
+    }
+    if (status === 'old') { tests.startedAt = time - 100; tests.finishedAt = time - 50 }
+    p.result.commonChecks = captureCommonChecks(p.root, p.result)
+    saveCommon(p, p.directory, p.result)
+    if (status === 'tampered') fs.appendFileSync(tests.report, '\n')
+    const state = readState(p.root)
+    state.localFailures.app = { inputHash: input, run: 'controlled-failure', completedAt: time, required: [target] }
+    p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+    const original = fs.readFileSync(tests.report)
+    const consume = () => {
+      const proof = requireEvidence(p.root, path.join(p.root, p.directory), input)
+      assert.ok(!proof.result.coverage.includes(target))
+      beginFull(p.root, 'ios-touch', proof, 'a'.repeat(64), process.pid, { inputHash: input })
+    }
+    assert.throws(consume, /相关局部|更新失败|原件已变化/, status)
+    assert.deepEqual(readState(p.root), state)
+    assert.deepEqual(fs.readFileSync(tests.report), original)
+  }
 })

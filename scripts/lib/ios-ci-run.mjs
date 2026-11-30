@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks'
 import { assertPlan, assertMeasuredPlan, digest, executionMatrix } from './ios-ci-plan.mjs'
 import { measurementHost } from './ios-evidence-inputs.mjs'
 import { audit, auditDependencies } from './ios-audit.mjs'
-import { inputHash, requireEvidence, writeJson } from './ios-verification.mjs'
+import { inputHash, requireEvidence, writeJson, vitestTargets } from './ios-verification.mjs'
 import { contentHash } from './ios-cache.mjs'
 import { selection, nativeCases, uiCases,readSession,DEVICE_TYPE } from './ios-debug.mjs'
 import { assertScriptReport, assertModePhases } from './ios-test-reports.mjs'
@@ -17,7 +17,7 @@ import { runCommand } from './ios-processes.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { assertBootStatus } from './ios-boot-proof.mjs'
 import { registerArtifact } from './ios-artifacts.mjs'
-import { readCommonChecks, validateCommonChecks, validateCommonReuse } from './ios-common-checks.mjs'
+import { readCommonChecks, validateCommonChecks, validateCommonReuse, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
 
@@ -521,6 +521,7 @@ function validateReports(root, directory, suite, receipt,plan) {
   }
   if (['engineering', 'full'].includes(suite.kind)) {
     commonRepairs = validateCommonReuse(root, result, phaseRaw)
+    if (suite.mode === 'ios-build') assertEngineeringFailureBarrier(root, [result])
     assertModePhases(suite.mode, result.timings, phaseRaw)
     const tests = result.timings.find((p) => p.coverage?.includes('check/app-tests'))
     const scripts = result.timings.find((p) => p.coverage?.includes('check/script-tests'))
@@ -530,7 +531,7 @@ function validateReports(root, directory, suite, receipt,plan) {
       !(vitest.numTotalTests > 0) ||
       vitest.numPassedTests !== vitest.numTotalTests ||
       vitest.numFailedTests !== 0 ||
-      vitest.numPendingTests !== 0
+      vitest.numPendingTests !== 0 || vitestTargets(vitest, root).failed.length > 0
     )
       throw new Error('App 单测报告为空或执行不完整。')
     scriptSummary(phaseRaw(scripts?.log))

@@ -1409,13 +1409,14 @@ test('跨摘要登记终态优先：结果重算为 passed 仍不能覆盖失败
   }
 })
 
-test('原生跨摘要失败同样阻断并由匹配目标修复，真实源码变化不承接旧成功',t=>{
+test('原生新增依赖拒绝旧编码，当前目标失败须匹配修复，真实源码变化不承接旧成功',t=>{
   const p=equivalentFixture(t),time=Date.now()-2000
   const before=nativeProof(p,'beforeNative',time)
   const aliases=equivalentCaseInputs(p.root,[nativeId])[nativeId]
-  assert.equal(aliases.length,2)
+  assert.deepEqual(aliases,[caseMeasurements(p.root,[nativeId])[nativeId]],
+    '原生范围新增公共工程依赖后，冻结旧编码不能再冒充当前执行；UI 双编码覆盖另有独立回归')
   const failed=nativeProof(p,'failedNative',time+20,{status:'failed',register:false})
-  failed.measurement.cases[nativeId]=aliases[1]
+  failed.measurement.cases[nativeId]=aliases[0]
   p.write(failed.relative+'/local-measurement.json',failed.measurement)
   registerPartial(p.root,failed.run,failed.measurement);recordLocal(p.root,failed.run,failed.result)
   const failure=()=>partialFailureStatus(p.root,nativeSuite,environment,partialRuns(p.root))

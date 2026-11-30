@@ -10,7 +10,7 @@ import { assertCapacityMeasurement } from './ios-capacity-registration.mjs'
 import { validateCapacityPartial } from './ios-capacity-evidence.mjs'
 import { assertEvidenceTerminal } from './ios-evidence-terminal.mjs'
 import { formalAttempts, assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
-import { assertCommonFailureBarrier } from './ios-common-checks.mjs'
+import { assertCommonFailureBarrier, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
 import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-proofs.mjs'
 
 const read = file => {
@@ -36,6 +36,7 @@ export function verifyFinalCandidate(root, input, production, {
     JSON.stringify(original.suites) !== JSON.stringify(checked.suites)) throw new Error('最终验收原件复核失败。')
   const actualEnvironment = environment(), partials = snapshot(root), sources = new Map()
   const commonRepairs = []
+  const engineeringSources = []
   const currentInput = inputHash(root)
   const compilers = standaloneCompilerProofs(root, currentInput)
   const definitions = registry(root).suites
@@ -44,12 +45,14 @@ export function verifyFinalCandidate(root, input, production, {
     const primary = receipt.reports.find(report => report.primary && report.role === 'primary')
     if (!primary) throw new Error('最终验收原执行器结果缺失。')
     const result = read(path.join(directory, suite.name, primary.path))
+    if (['engineering', 'full'].includes(suite.kind)) engineeringSources.push(result)
     if (['engineering', 'full'].includes(suite.kind))
       commonRepairs.push(...assertCommonFailureBarrier(root, result).map(proof => ({ suite: suite.name, ...proof })))
     if (suite.kind === 'engineering') continue
     if (result.environment !== JSON.stringify(actualEnvironment)) throw new Error('最终验收工具链已变化。')
     sources.set(suite.name, { receipt, result })
   }
+  assertEngineeringFailureBarrier(root, engineeringSources, currentInput)
   // Final covers all registered UI cases. Later local failures still block, even if the old summary is green.
   for (const [name, definition] of Object.entries(definitions)) {
     if (definition.kind !== 'ui' && !(definition.kind === 'full' && definition.mode === 'ios-smoke')) continue

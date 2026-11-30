@@ -44,7 +44,7 @@ import {
 } from './lib/ios-verification.mjs'
 
 import { checkNames, checkDefinition } from './lib/ios-checks.mjs'
-import { captureCommonChecks, restoreCommonChecks, hasCommonCheckStages } from './lib/ios-common-checks.mjs'
+import { captureCommonChecks, restoreCommonChecks, hasCommonCheckStages, registerEngineering } from './lib/ios-common-checks.mjs'
 import { completeInvocation } from './lib/ios-evidence-terminal.mjs'
 import { spawnManaged, finishCleanup } from './lib/ios-processes.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
@@ -62,6 +62,7 @@ let activeCleanup
 let phaseObserver
 let deadline
 let invocation
+let engineering
 const artifactIds = []
 const artifactLeases = []
 const artifactRuns = []
@@ -352,8 +353,8 @@ async function runCheck(args) {
     }
     throw error
   } finally {
-    result.completedAt = Date.now()
     result.timings = finishPhases(run, result.status === 'passed' ? undefined : new Error(result.error))
+    result.completedAt = Date.now()
     phaseObserver = undefined
     writeJson(path.join(run, 'result.json'), result)
     recordLocal(root, run, result)
@@ -773,9 +774,9 @@ async function runPartial(session, selected, toolchain, requested) {
     result.failure = failureDetails({ run, root }, phaseObserver?.failedCases)
     throw error
   } finally {
+    result.timings = finishPhases(run, result.status === 'passed' ? undefined : new Error(result.error))
     result.completedAt = Date.now()
     result.elapsedMs = Date.now() - started
-    result.timings = finishPhases(run, result.status === 'passed' ? undefined : new Error(result.error))
     phaseObserver = undefined
     fs.rmSync(path.join(run, 'active.json'), { force: true })
     writeJson(path.join(run, 'result.json'), result)
@@ -843,6 +844,11 @@ async function main(args) {
         invocation.common = { run: path.relative(root, attempt.run), input: beforeInput }
       }
       if (options['--common-from']) attempt.commonReuse = restoreCommonChecks(root, options['--common-from'], attempt)
+      if (!guarded) {
+        attempt.inputHash = beforeInput
+        registerEngineering(root, attempt)
+        engineering = attempt
+      }
       if (invocation) invocation.phase = 'execution'
       if (guarded) console.log(`完整验收记录：${attempt.run}`)
       const nativeDirectory = retentionEnabled ? ownedTemporary(temporary, 'native-') : ''
@@ -875,12 +881,13 @@ async function main(args) {
     } finally {
       if (!guarded) {
         const error = attempt.error ? new Error(attempt.error) : undefined
+        const timings = finishPhases(attempt.run, error)
         writeJson(path.join(attempt.run, 'result.json'), {
           ...attempt,
           status: error ? 'failed' : 'passed',
           finishedAt: Date.now(),
           failure: error ? failureDetails({ ...attempt, root }, observer.failedCases) : undefined,
-          timings: finishPhases(attempt.run, error)
+          timings
         })
         fs.rmSync(path.join(attempt.run, 'active.json'), { force: true })
       }
@@ -1165,13 +1172,43 @@ try {
   const terminal = completeInvocation(invocation, [
     ...artifactRuns.map(relative => ({ failed }) => registerResultBundles(root, relative, failed)),
     ...[...new Set(artifactIds)].map(id => ({ failed }) => finishArtifact(root, id, { failed })),
-    ...[...new Set(artifactLeases)].map(id => () => releaseArtifact(root, id)),
-    ...(locked ? [() => fs.rmSync(lock, { recursive: true })] : [])
+    ...[...new Set(artifactLeases)].map(id => () => releaseArtifact(root, id))
   ], { cancelled: Boolean(interrupted) })
   for (const error of terminal.cleanupErrors ?? []) {
     console.error('产物登记收尾失败：' + error)
     process.exitCode ||= 1
   }
   if (terminal.cancelled) process.exitCode ||= interrupted === 'SIGINT' ? 130 : 143
-  if (invocation) writeJson(path.join(invocation.run, 'result.json'), { ...terminal, deadline: deadline.snapshot() })
+  const publish = () => {
+    if (invocation) writeJson(path.join(invocation.run, 'result.json'), { ...terminal, deadline: deadline.snapshot() })
+    if (engineering) {
+      // Keep the command lock until terminal and state are published together.
+      // A crash or write failure retains the pending barrier, never old green.
+      registerEngineering(root, engineering,
+        JSON.parse(fs.readFileSync(path.join(engineering.run, 'result.json'), 'utf8')), terminal)
+    }
+  }
+  try { publish() }
+  catch (error) {
+    terminal.status = 'failed'
+    terminal.cleanupCompleted = false
+    terminal.cleanupErrors = [...(terminal.cleanupErrors ?? []), errorMessage(error)]
+    console.error('命令结果登记失败：' + errorMessage(error))
+    process.exitCode ||= 1
+    try { publish() }
+    catch (retryError) { console.error('命令失败终态保留未完成登记：' + errorMessage(retryError)) }
+  }
+  finally {
+    if (locked) {
+      try { fs.rmSync(lock, { recursive: true }) }
+      catch (error) {
+        terminal.status = 'failed'
+        terminal.cleanupCompleted = false
+        terminal.cleanupErrors = [...(terminal.cleanupErrors ?? []), errorMessage(error)]
+        console.error('命令锁收尾失败：' + errorMessage(error))
+        process.exitCode ||= 1
+        publish()
+      }
+    }
+  }
 }

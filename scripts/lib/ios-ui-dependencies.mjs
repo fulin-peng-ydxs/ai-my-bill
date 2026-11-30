@@ -213,7 +213,8 @@ export function uiSourceScope(root, id, onUnknown = () => { }) {
   if (!seeds) return undefined
   try {
     const ts = require('typescript'), { parse } = require('@vue/compiler-sfc')
-    const files = new Set(), globals = new Map(), visited = new Set()
+    const files = new Set(), globals = new Map(), visited = new Set(), moduleVisits = new Set()
+    const printer = ts.createPrinter({ removeComments: true })
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'app/package.json'), 'utf8'))
     const packages = new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {}),
     ...Object.keys(manifest.optionalDependencies ?? {})])
@@ -238,6 +239,77 @@ export function uiSourceScope(root, id, onUnknown = () => { }) {
       if (!found) throw new Error('源码依赖缺失：' + from + ' → ' + specifier)
       return path.relative(root, found).split(path.sep).join('/')
     }
+    const dependencies = (node, follow) => {
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+        if (!ts.isStringLiteral(node.moduleSpecifier)) throw new Error('未知导入。')
+        follow(node.moduleSpecifier.text)
+      }
+      if (ts.isImportTypeNode(node)) {
+        if (!ts.isLiteralTypeNode(node.argument) || !ts.isStringLiteral(node.argument.literal)) throw new Error('未知类型导入。')
+        follow(node.argument.literal.text)
+      }
+      if (ts.isImportEqualsDeclaration(node)) {
+        if (!ts.isExternalModuleReference(node.moduleReference) || !ts.isStringLiteral(node.moduleReference.expression))
+          throw new Error('未知模块别名。')
+        follow(node.moduleReference.expression.text)
+      }
+      if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL' &&
+        node.arguments?.length && ts.isStringLiteralLike(node.arguments[0]) && node.arguments[0].text.startsWith('.'))
+        follow(node.arguments[0].text)
+      if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && ['Worker', 'SharedWorker'].includes(node.expression.text) &&
+        !(node.arguments?.[0] && ts.isNewExpression(node.arguments[0]) && ts.isIdentifier(node.arguments[0].expression) &&
+          node.arguments[0].expression.text === 'URL' && ts.isStringLiteralLike(node.arguments[0].arguments?.[0])))
+        throw new Error('未知 Worker 依赖。')
+      if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
+        if (node.arguments.length !== 1 || !ts.isStringLiteralLike(node.arguments[0])) throw new Error('动态依赖无法确定。')
+        follow(node.arguments[0].text)
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        ['glob', 'globEager'].includes(node.expression.name.text)) throw new Error('动态资源集合保持全量绑定。')
+      ts.forEachChild(node, child => dependencies(child, follow))
+    }
+    // Router imports evaluate even when their page is never mounted. Keep eager
+    // imports/hoisted options and their dependencies without binding that page's
+    // template, instance setup body or local styles to every UI case.
+    const visitModule = relative => {
+      if (!relative.endsWith('.vue')) { visit(relative); return }
+      if (visited.has(relative) || moduleVisits.has(relative)) return
+      moduleVisits.add(relative)
+      const { descriptor, errors } = parse(plain(relative), { filename: relative })
+      if (errors.length || descriptor.script?.src || descriptor.scriptSetup?.src) throw new Error('未知组件语法。')
+      if (descriptor.script) { visit(relative); return }
+      const tree = ts.createSourceFile(relative, descriptor.scriptSetup?.content ?? '', ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      if (tree.parseDiagnostics.length) throw new Error('源码解析失败。')
+      const surface = []
+      const follow = specifier => {
+        const target = resolve(relative, specifier)
+        if (target) visitModule(target)
+      }
+      for (const reference of tree.referencedFiles)
+        follow(reference.fileName.startsWith('.') ? reference.fileName : './' + reference.fileName)
+      if (tree.typeReferenceDirectives.length) throw new Error('组件类型引用保持完整绑定。')
+      for (const statement of tree.statements) {
+        if (ts.isImportDeclaration(statement)) {
+          if (!ts.isStringLiteral(statement.moduleSpecifier)) throw new Error('未知导入。')
+          surface.push(printer.printNode(ts.EmitHint.Unspecified, statement, tree))
+          follow(statement.moduleSpecifier.text)
+        } else if (ts.isExportDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) {
+          throw new Error('未知组件模块转接。')
+        }
+      }
+      const hoisted = node => {
+        if (ts.isFunctionLike(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)) return
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+            ['defineOptions', 'defineProps', 'defineEmits', 'withDefaults'].includes(node.expression.text) && node.arguments.length) {
+          surface.push(node.expression.text + ':' + node.arguments.map(arg => printer.printNode(ts.EmitHint.Unspecified, arg, tree)).join(','))
+          for (const argument of node.arguments) dependencies(argument, follow)
+        }
+        ts.forEachChild(node, hoisted)
+      }
+      hoisted(tree)
+      if (surface.length) globals.set(relative, [...(globals.get(relative) ?? []), { module: surface }])
+    }
     const visit = relative => {
       if (visited.has(relative)) return
       visited.add(relative)
@@ -258,42 +330,14 @@ export function uiSourceScope(root, id, onUnknown = () => { }) {
         if (tree.parseDiagnostics.length) throw new Error('源码解析失败。')
         const follow = specifier => {
           const target = resolve(relative, specifier)
-          // Router bytes stay shared. Only reviewed setup-only page imports are deferred to case seeds.
-          if (target && !(relative === 'app/src/router/index.ts' && routedPages.has(target))) visit(target)
+          if (target) {
+            if (relative === 'app/src/router/index.ts' && routedPages.has(target)) visitModule(target)
+            else visit(target)
+          }
         }
         for (const reference of tree.referencedFiles)
           follow(reference.fileName.startsWith('.') ? reference.fileName : './' + reference.fileName)
-        const walk = node => {
-          if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
-            if (!ts.isStringLiteral(node.moduleSpecifier)) throw new Error('未知导入。')
-            follow(node.moduleSpecifier.text)
-          }
-          if (ts.isImportTypeNode(node)) {
-            if (!ts.isLiteralTypeNode(node.argument) || !ts.isStringLiteral(node.argument.literal)) throw new Error('未知类型导入。')
-            follow(node.argument.literal.text)
-          }
-          if (ts.isImportEqualsDeclaration(node)) {
-            if (!ts.isExternalModuleReference(node.moduleReference) || !ts.isStringLiteral(node.moduleReference.expression))
-              throw new Error('未知模块别名。')
-            follow(node.moduleReference.expression.text)
-          }
-          if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL' &&
-            node.arguments?.length && ts.isStringLiteralLike(node.arguments[0]) && node.arguments[0].text.startsWith('.'))
-            follow(node.arguments[0].text)
-          if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && ['Worker', 'SharedWorker'].includes(node.expression.text) &&
-            !(node.arguments?.[0] && ts.isNewExpression(node.arguments[0]) && ts.isIdentifier(node.arguments[0].expression) &&
-              node.arguments[0].expression.text === 'URL' && ts.isStringLiteralLike(node.arguments[0].arguments?.[0])))
-            throw new Error('未知 Worker 依赖。')
-          if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-            ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
-            if (node.arguments.length !== 1 || !ts.isStringLiteralLike(node.arguments[0])) throw new Error('动态依赖无法确定。')
-            follow(node.arguments[0].text)
-          }
-          if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-            ['glob', 'globEager'].includes(node.expression.name.text)) throw new Error('动态资源集合保持全量绑定。')
-          ts.forEachChild(node, walk)
-        }
-        walk(tree)
+        dependencies(tree, follow)
       }
     }
     const scan = directory => {

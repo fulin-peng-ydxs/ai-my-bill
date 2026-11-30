@@ -137,6 +137,18 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
       for (const source of [sources.join('\n')]) {
         const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
         if (tree.parseDiagnostics.length) throw new Error('未知构建语法。')
+        // Triple-slash directives are source-file metadata, not AST child nodes.
+        // Follow real declarations without treating ordinary comment/string text as imports.
+        for (const reference of tree.referencedFiles)
+          module(file, reference.fileName.startsWith('.') ? reference.fileName : './' + reference.fileName)
+        for (const reference of tree.typeReferenceDirectives) {
+          const name = reference.fileName
+          if (name.startsWith('.')) module(file, name)
+          else {
+            const types = '@types/' + name.replace(/^@/, '').replace('/', '__')
+            module(file, packages.has(types) ? types : name)
+          }
+        }
         for (const specifier of moduleLoads(ts, tree, { format: moduleFormat(file), budget })) module(file, specifier)
         const walk = node => {
           budget.step()

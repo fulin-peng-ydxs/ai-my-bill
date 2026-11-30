@@ -1089,9 +1089,14 @@ while :; do sleep 1; done
   for (let i = 0; i < 150 && !fs.existsSync(path.join(root, 'command-ready')); i++)
     await new Promise((resolve) => setTimeout(resolve, 100))
   assert.ok(fs.existsSync(path.join(root, 'command-ready')))
+  const stateFile = path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json')
+  assert.equal(Object.values(JSON.parse(fs.readFileSync(stateFile)).engineeringAttempts)[0].status, 'running')
   child.kill('SIGTERM')
   assert.equal(await exited, 143)
   assert.ok(fs.existsSync(path.join(root, 'cleanup-receipt')))
+  const registered = Object.values(JSON.parse(fs.readFileSync(stateFile)).engineeringAttempts)[0]
+  assert.equal(registered.status, 'failed')
+  assert.equal(registered.cancelled, true)
   assert.equal(fs.existsSync(path.join(root, '.local/ios/tmp/ai-agent/ios-command.lock')), false)
 })
 test('完整流程执行已校验快照，源脚本改写不影响运行且拒绝当前版本绿色', { timeout: 30_000 }, async (t) => {
