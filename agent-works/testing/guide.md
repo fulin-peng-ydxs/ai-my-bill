@@ -157,6 +157,22 @@ npm run ci:ios-app -- register --results "$IOS_NEW_RESULTS" \
 | `install-gate` | 可选的严格真机容量汇总，显式提供可信 Mac 的工程、签名及两种规模真机原件；默认交付不要求 |
 | 单套件名 | 显式运行登记套件；远端只开放 scripts/common/change/dependency-audit |
 
+已有完整专项仍有效时，用 `assemble-final` 汇总固定 final 范围；来源须唯一覆盖全部必需套件。汇总不执行测试，不把局部页面拼成完整触摸，保留原执行时间并重读原计划、报告及组终态；缺项先按单套件补齐。普通常规结果按整份输入核验，设备专项按既有场景输入核验。
+
+```bash
+# 变量来自各次实际输出的结果目录；COMMON_CI 为 common 范围，HISTORY_CI 为 secrets-history。
+npm run ci:ios-app -- assemble-final --results "$FINAL_DIRECTORY" \
+  --from "$COMMON_CI" --from "$NATIVE_CI" --from "$TOUCH_CI" \
+  --from "$SCALE_10000_CI" --from "$SCALE_100000_CI" --from "$HISTORY_CI"
+```
+
+完整触摸可用已通过的同输入公共工程结果作为 `--from` 与 `--common-from`，避免重复公共检查；执行完成后登记原件，原生完整登记沿用原参考计划。登记、汇总和发布仍检查后续失败，不修改原报告或刷新执行摘要。
+
+```bash
+npm run ci:ios-app -- register --results "$TOUCH_CI" \
+  --input "$COMMON_CI" --from "$TOUCH_FULL_RESULT"
+```
+
 `native-sqlite` 完整流程已覆盖三阶段成对中断，和 recovery 同时命中时按固定语义归并。独立恢复失败/取消/未完成仍要求其后开始的完整原生验证；所有消费入口同判据，不因归并省略原失败。完整前置及复验限制继续适用。
 
 Swift 用例选测调整运行 [ios-swift-selection.test.mjs](../../scripts/tests/ios-swift-selection.test.mjs)，并联查 ios-measurement 的结果复用与失败屏障回归：无关文本不得建立调用依赖，真实及未知影响不得漏选；选测变化不刷新执行摘要或原报告。机制见[场景依赖](../architecture/ci-verification.md#机制执行输入与场景依赖)。

@@ -361,6 +361,8 @@ import { assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
 import { assertPairedRecovery } from './ios-test-reports.mjs'
 import { assertUiReadback } from './ios-ui-readback.mjs'
 import { validateLocalPartial } from './ios-local-partials.mjs'
+import { createPlan } from './ios-ci-plan.mjs'
+import { suiteMeasurement } from './ios-measurement-scope.mjs'
 
 /** Collection only stages artifacts. Before issuing a suite success, and on every
  * later consumption, compare the archive with the strict original partial proof.
@@ -626,7 +628,95 @@ export function validateSuiteEvidence(root, directory, plan, suite, { reuse = fa
   const group = read(path.join(directory, `group-${suite.runner}.json`))
   if (group.plan !== plan.id || group.status !== 'passed')
     throw new Error('执行组未完成或清理失败。')
+  if (receipt.aggregation) return validateAggregatedSuite(root, directory, plan, suite, receipt)
   return validateReports(root, dest, suite, receipt,plan)
+}
+
+/** Aggregate complete suites, never individual device cases, with immutable source bindings.
+ * Keep measurement times: collecting an old success cannot repair a newer failure.
+ */
+export function aggregateSuiteReference(root, directory, plan, suite, sourceDirectory) {
+  const source = resultsDirectory(root, sourceDirectory)
+  if (source === directory) throw new Error('最终汇总不能引用自身。')
+  const originalPlan = read(path.join(source, 'ci-plan.json'))
+  const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
+  if (!originalSuite) throw new Error('来源缺少完整专项：' + suite.name)
+  validateSuiteEvidence(root, source, originalPlan, originalSuite, { reuse: true })
+  const original = read(path.join(source, suite.name, 'receipt.json'))
+  if (original.aggregation || original.platform !== process.platform || original.node !== process.version ||
+      original.measurementHost !== measurementHost()) throw new Error('只汇总原本机完整专项，不接受嵌套或跨平台汇总。')
+  const group = read(path.join(source, `group-${suite.runner}.json`))
+  const aggregation = { schema: 1, directory: path.relative(root, source),
+    planHash: digest(originalPlan), receiptHash: digest(original), groupHash: digest(group) }
+  const target = path.join(directory, suite.name)
+  fs.mkdirSync(target, { mode: 0o700 })
+  for (const report of original.reports) {
+    const file = path.join(target, report.path)
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(file, plainFile(path.join(source, suite.name, report.path)), { flag: 'wx', mode: 0o600 })
+  }
+  const receipt = { ...original, plan: plan.id, definition: digest(suite), source: plan.source, aggregation }
+  fs.writeFileSync(path.join(target, 'receipt.json'), JSON.stringify(receipt, null, 2), { flag: 'wx', mode: 0o600 })
+  return receipt
+}
+
+/** Every consumer re-reads the original plan, group terminal, receipt and report bytes. */
+function validateAggregatedSuite(root, directory, plan, suite, receipt) {
+  const binding = receipt.aggregation
+  if (plan.profile !== 'final' || plan.execution !== 'local' || binding.schema !== 1)
+    throw new Error('专项汇总只用于本地固定最终计划。')
+  const source = resultsDirectory(root, binding.directory)
+  if (source === directory) throw new Error('最终汇总不能引用自身。')
+  const originalPlan = read(path.join(source, 'ci-plan.json'))
+  const original = read(path.join(source, suite.name, 'receipt.json'))
+  const group = read(path.join(source, `group-${suite.runner}.json`))
+  if (original.aggregation || digest(originalPlan) !== binding.planHash || digest(original) !== binding.receiptHash ||
+      digest(group) !== binding.groupHash || original.platform !== process.platform ||
+      original.node !== process.version || original.measurementHost !== measurementHost())
+    throw new Error('最终汇总原件或执行平台已变化。')
+  const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
+  if (!originalSuite) throw new Error('来源缺少完整专项。')
+  const checked = validateSuiteEvidence(root, source, originalPlan, originalSuite, { reuse: true })
+  const { aggregation, ...actual } = receipt
+  const expected = { ...original, plan: plan.id, definition: digest(suite), source: plan.source }
+  if (!isDeepStrictEqual(actual, expected)) throw new Error('最终汇总改变了原专项范围、时间或报告。')
+  for (const report of original.reports)
+    if (!plainFile(path.join(source, suite.name, report.path)).equals(plainFile(path.join(directory, suite.name, report.path))))
+      throw new Error('最终汇总报告与原件不一致。')
+  return checked
+}
+
+/** Publish a fixed final plan only after every required complete suite is available.
+ * This performs validation/copying only; it cannot launch tests or relabel partial UI successes.
+ */
+export function assembleFinalResult(root, directory, inputs) {
+  if (process.env.GITHUB_ACTIONS === 'true' || process.platform !== 'darwin')
+    throw new Error('最终汇总只能在原 macOS 本机执行。')
+  resultsDirectory(root, directory)
+  if (fs.readdirSync(directory).length) throw new Error('最终汇总目录必须为空，不能覆盖旧结果。')
+  if (!Array.isArray(inputs) || !inputs.length || inputs.length > 32 || new Set(inputs).size !== inputs.length)
+    throw new Error('最终汇总需要 1–32 份不重复的完整专项来源。')
+  const plan = createPlan(root, 'final', { execution: 'local' })
+  const sources = inputs.map(input => resultsDirectory(root, input))
+  const selected = []
+  // Preflight the entire set before copying: missing or invalid inputs leave no apparent final success.
+  for (const suite of plan.suites) {
+    const matches = sources.filter(source => {
+      const original = read(path.join(source, 'ci-plan.json'))
+      return original.suites.some(item => item.name === suite.name)
+    })
+    if (matches.length !== 1) throw new Error('最终汇总要求唯一完整专项来源：' + suite.name)
+    const source = matches[0], originalPlan = read(path.join(source, 'ci-plan.json'))
+    const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
+    validateSuiteEvidence(root, source, originalPlan, originalSuite, { reuse: true })
+    selected.push({ suite, source })
+  }
+  for (const { suite, source } of selected) aggregateSuiteReference(root, directory, plan, suite, source)
+  for (const runner of new Set(plan.suites.map(suite => suite.runner)))
+    fs.writeFileSync(path.join(directory, `group-${runner}.json`), JSON.stringify({ schema: 1, plan: plan.id,
+      status: 'passed', kind: 'validated-complete-suite-aggregation', completedAt: Date.now() }), { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(path.join(directory, 'ci-plan.json'), JSON.stringify(plan, null, 2), { flag: 'wx', mode: 0o600 })
+  return reconcile(root, directory)
 }
 
 /** 计划与实际逐项对账；未知/缺失/失败/取消/旧版本/篡改报告均不通过，不覆盖原失败回执。 */
@@ -771,7 +861,7 @@ export function mergeArchives(root, directory) {
 
 /** Binding an existing run never creates execution evidence or advances its original time. */
 export function assertFullRegistrationBinding(result, prerequisite, recorded, later = []) {
-  if (result?.mode !== 'ios-smoke' || result.status !== 'passed' || result.cancelled || result.failure ||
+  if (!['ios-smoke', 'ios-touch'].includes(result?.mode) || result.status !== 'passed' || result.cancelled || result.failure ||
       !Number.isSafeInteger(result.startedAt) || !Number.isSafeInteger(result.finishedAt) ||
       result.startedAt <= 0 || result.finishedAt <= result.startedAt || result.finishedAt > Date.now() ||
       !/^[a-f0-9]{64}$/.test(result.inputHash ?? '') ||
@@ -800,11 +890,13 @@ function validateRegisteredFull(root, receipt, result) {
   const original = read(path.join(source, 'result.json'))
   const reference = resultsDirectory(root, registration.reference)
   const plan = read(path.join(reference, 'ci-plan.json'))
-  const suite = plan.suites.find(item => item.name === receipt.suite)
-  assertMeasuredPlan(root, plan, receipt.suite)
-  const prior = read(path.join(reference, receipt.suite, 'receipt.json'))
-  const precondition = prior.reports?.find(item => item.primary && item.role === 'precondition')
-  if (!suite || suite.kind !== 'full' || suite.mode !== 'ios-smoke' ||
+  const preconditionSuite = registration.preconditionSuite ?? receipt.suite
+  const suite = plan.suites.find(item => item.name === preconditionSuite)
+  assertMeasuredPlan(root, plan, preconditionSuite)
+  const prior = read(path.join(reference, preconditionSuite, 'receipt.json'))
+  const directTouch = registration.preconditionSuite === 'app-common' && result.mode === 'ios-touch' && receipt.suite === 'touch'
+  const precondition = prior.reports?.find(item => item.primary && item.role === (directTouch ? 'primary' : 'precondition'))
+  if (!suite || !(directTouch ? suite.kind === 'engineering' && suite.mode === 'common' : suite.kind === 'full' && suite.mode === 'ios-smoke') ||
       prior.plan !== plan.id || prior.definition !== digest(suite) ||
       !isDeepStrictEqual(prior.source, plan.source) || !isDeepStrictEqual(receipt.source, plan.source) ||
       prior.measurementHost !== measurementHost() || receipt.measurementHost !== prior.measurementHost ||
@@ -815,7 +907,8 @@ function validateRegisteredFull(root, receipt, result) {
     throw new Error('完整原生登记的来源、宿主或执行时间不符。')
   if (typeof precondition.path !== 'string' || path.isAbsolute(precondition.path) || precondition.path.split('/').includes('..'))
     throw new Error('完整原生前置路径越界。')
-  const prerequisiteBytes = plainFile(path.join(reference, receipt.suite, precondition.path))
+  if (directTouch) validateSuiteEvidence(root, reference, plan, suite, { reuse: true })
+  const prerequisiteBytes = plainFile(path.join(reference, preconditionSuite, precondition.path))
   if (digest(prerequisiteBytes) !== precondition.hash) throw new Error('完整原生前置原件已变化。')
   const prerequisite = JSON.parse(prerequisiteBytes)
   const state = read(path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json'))
@@ -827,7 +920,7 @@ function validateRegisteredFull(root, receipt, result) {
   readCommonChecks(root, source, original.inputHash)
 }
 
-/** Register a completed standard ios-smoke against its already measured CI input.
+/** Register a completed standard native/touch command against its measured CI precondition.
  * The new record is an aggregation, not a rerun; reference plans and raw reports stay immutable.
  */
 export function registerFullResult(root, directory, referenceInput, proofInput) {
@@ -836,21 +929,27 @@ export function registerFullResult(root, directory, referenceInput, proofInput) 
   resultsDirectory(root, directory)
   const reference = resultsDirectory(root, referenceInput)
   const oldPlan = read(path.join(reference, 'ci-plan.json'))
-  const suite = oldPlan.suites.find(item => item.name === 'native-sqlite')
-  if (!suite || suite.kind !== 'full' || suite.mode !== 'ios-smoke') throw new Error('参考计划缺少完整原生套件。')
-  assertMeasuredPlan(root, oldPlan, suite.name)
   const proof = path.resolve(root, proofInput)
   if (!/^\.local\/ios\/tmp\/ai-agent\/ios-full-[A-Za-z0-9]+$/.test(path.relative(root, proof)))
     throw new Error('完整原生原件不属于本项目。')
   const result = read(path.join(proof, 'result.json'))
+  const directTouch = result.mode === 'ios-touch'
+  const preconditionSuite = directTouch ? 'app-common' : 'native-sqlite'
+  const precondition = oldPlan.suites.find(item => item.name === preconditionSuite)
+  if (!precondition || (directTouch ? precondition.kind !== 'engineering' || precondition.mode !== 'common' :
+    precondition.kind !== 'full' || precondition.mode !== 'ios-smoke')) throw new Error('参考计划缺少完整原生套件或触摸公共前置。')
+  assertMeasuredPlan(root, oldPlan, preconditionSuite)
+  if (directTouch && result.inputHash !== inputHash(root)) throw new Error('完整触摸原执行输入已失效。')
+  const suite = directTouch ? createPlan(root, 'touch').suites[0] : precondition
   const { id, ...body } = oldPlan
   const planBody = { ...body, profile: suite.name, suites: [suite],
-    measurementScopes: { [suite.name]: oldPlan.measurementScopes[suite.name] } }
+    measurementScopes: { [suite.name]: directTouch ? suiteMeasurement(root, suite) : oldPlan.measurementScopes[suite.name] } }
   const plan = { ...planBody, id: digest(planBody) }
   const receipt = { schema: 1, plan: plan.id, suite: suite.name, definition: digest(suite),
     source: plan.source, platform: process.platform, node: process.version, measurementHost: measurementHost(),
     status: 'passed', exit: 0, startedAt: result.startedAt, completedAt: result.finishedAt,
     registration: { schema: 1, run: path.relative(root, proof), reference: path.relative(root, reference),
+      ...(directTouch ? { preconditionSuite } : {}),
       resultHash: digest(result), referencePlanHash: digest(oldPlan) }, reports: [] }
   validateRegisteredFull(root, receipt, result)
   const dest = path.join(directory, suite.name)

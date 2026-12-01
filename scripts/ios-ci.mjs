@@ -3,7 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { createPlan, registry, executionMatrix, assertPlan, remoteSuite } from './lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, registerFullResult } from './lib/ios-ci-run.mjs'
+import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, registerFullResult, assembleFinalResult } from './lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs } from './lib/ios-ci.mjs'
 import { localGate } from './lib/ios-local-gate.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
@@ -56,12 +56,20 @@ try {
         : mode === 'install-gate' ? ['--input','--output']
         : mode === 'local-gate' ? ['--results','--input']
         : mode === 'register' ? ['--results','--input','--from']
+        : mode === 'assemble-final' ? ['--results','--from']
         : mode === 'result'
             ? ['--results']
             : []
   if (Object.keys(options).some((k) => !allowed.includes(k)))
     throw new Error('参数不适用于该 CI 命令。')
-  if (mode === 'register') {
+  if (mode === 'assemble-final') {
+    if (!options['--results'] || !options['--from']?.length) throw new Error('assemble-final 需要新 --results 和完整专项 --from。')
+    const directory = resultsDirectory(root, options['--results'], true)
+    useArtifact(directory, true)
+    const result = assembleFinalResult(root, directory, options['--from'])
+    console.log(JSON.stringify(result, null, 2))
+    if (result.status !== 'passed') process.exitCode = 1
+  } else if (mode === 'register') {
     if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不能登记本机原生结果。')
     if (!options['--results'] || !options['--input'] || options['--from']?.length !== 1)
       throw new Error('register 须提供新 --results、参考计划目录 --input 和唯一原件 --from。')
@@ -69,7 +77,7 @@ try {
     useArtifact(directory, true)
     registerFullResult(root, directory, options['--input'], options['--from'][0])
     rememberLocalResult(root, directory)
-    console.log('已复核并登记标准完整原生结果；未执行测试：' + directory)
+    console.log('已复核并登记标准完整专项结果；未执行测试：' + directory)
   } else if (mode === 'local-gate') {
     if (process.env.GITHUB_ACTIONS === 'true') throw new Error('本地专项核验只能在可信本机执行。')
     if (!options['--results'] || !options['--input']) throw new Error('local-gate 必须提供 --results 与证据清单 --input。')
@@ -186,7 +194,7 @@ try {
     }
   } else
     throw new Error(
-      '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos；register --results NEW_PATH --input REFERENCE_CI --from FULL_RESULT；result --results PATH。'
+      '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos；register --results NEW_PATH --input REFERENCE_CI --from FULL_RESULT；assemble-final --results NEW_PATH --from COMPLETE_CI [--from OTHER_CI]；result --results PATH。'
     )
   }
 } catch (error) {
