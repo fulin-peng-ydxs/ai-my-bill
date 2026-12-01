@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { selection } from './ios-debug.mjs'
 import { assertNpmSources } from './ios-ci.mjs'
-import { swiftCaseInput, ciProducerInput } from './ios-execution-inputs.mjs'
+import { ciProducerInput } from './ios-execution-inputs.mjs'
+import { swiftSelectionInput } from './ios-swift-selection.mjs'
 import { bootProgramInput } from './ios-boot-scope.mjs'
 import { cliWithoutCheckMetadata, failureOnlyVerificationChange } from './ios-success-path-compat.mjs'
 import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
@@ -86,8 +87,8 @@ export function relevantChange(suite, file, changes, root, dependencies) {
       } catch {
         return true
       }
-      return cases.some(id => swiftCaseInput(change.before, id.split('/').at(-1)) !==
-        swiftCaseInput(change.after, id.split('/').at(-1)))
+      return cases.some(id => swiftSelectionInput(change.before, id.split('/').at(-1)) !==
+        swiftSelectionInput(change.after, id.split('/').at(-1)))
     }
   }
   return true
