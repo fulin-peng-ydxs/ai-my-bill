@@ -1,7 +1,14 @@
 {
-  "version": "0.2.0",
-  "build": 4,
+  "version": "0.2.1",
+  "build": 5,
   "bundleId": "com.mybill.offline",
   "schemaVersion": 9,
-  "backupFormatVersion": 1
+  "backupFormatVersion": 1,
+  "preparation": {
+    "type": "patch",
+    "from": {
+      "version": "0.2.0",
+      "build": 4
+    }
+  }
 }

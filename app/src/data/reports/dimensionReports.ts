@@ -4,7 +4,7 @@ import { addBusinessDays, businessDayCount } from '../../domain/businessDates'
 import { fromSqliteInteger, scaledIntegerToDecimal } from '../../domain/money'
 import { LocalError, throwIfCancelled } from '../../domain/localError'
 import { fieldError } from '../dictionaries/repository'
-import { compileLedgerFilter } from '../entries/querySql'
+import { compileLedgerFilter, type LedgerRowCursor } from '../entries/querySql'
 import type { SqlSession } from '../ledgerDatabase'
 import { compare, CostMedian, ExactMean, fraction, halfUp, type Fraction } from './reportMath'
 
@@ -28,19 +28,43 @@ const projection = `SELECT id,business_time,business_date,created_at,product_id,
   CAST(amount_cents AS TEXT) AS amount_text,
   CAST(unit_price_scaled AS TEXT) AS price_text,CAST(quantity_scaled AS TEXT) AS quantity_text FROM ledger_entry l`
 
+/** 普通维度只跨桥传递分组所需列；质量历史仍保留完整上下文。列名均来自内部固定映射。 */
+function dimensionProjection(dimension: Dimension, income: boolean, primary: boolean): string {
+  if (dimension === 'QUALITY') return projection
+  let fields: string[]
+  if (income) {
+    const field = dimension === 'CATEGORY' ? 'income_category' : dimension === 'FUNDING_CHANNEL' ? 'funding_channel' : 'payer'
+    fields = dimension === 'NAME' || dimension === 'FREQUENCY' ? ['income_name'] : [field + '_id', field + '_name_snapshot']
+  } else if (dimension === 'PRODUCT' || dimension === 'PRICE') {
+    fields = ['product_id','product_name_snapshot','unit_id','unit_name_snapshot',
+      'CAST(unit_price_scaled AS TEXT) AS price_text','CAST(quantity_scaled AS TEXT) AS quantity_text']
+  } else if (dimension === 'FREQUENCY') {
+    fields = ['product_id','product_name_snapshot']
+  } else if (dimension === 'HABIT') {
+    fields = []
+  } else {
+    const field = dimension === 'CATEGORY' ? primary ? 'secondary_category' : 'primary_category'
+      : dimension === 'FUNDING_CHANNEL' ? 'funding_channel' : dimension === 'PURCHASE_CHANNEL' ? 'purchase_channel' : 'location_label'
+    fields = [field + '_id',field + '_name_snapshot']
+    // 二级排行仍需校验历史主分类资料；不能把缺失资料当作“未选二级分类”。
+    if (dimension === 'CATEGORY' && primary) fields.push('primary_category_id','primary_category_name_snapshot')
+  }
+  return `SELECT id,business_time,business_date,created_at,${[...fields,'CAST(amount_cents AS TEXT) AS amount_text'].join(',')} FROM ledger_entry l`
+}
+
 /** 有界桥接批次；同一次数据库 read 内分页，不能与正式写入交错，也不执行每笔历史查询。 */
-async function readRows(sql: SqlSession, conditions: string[], values: (string | number | null)[], signal?: AbortSignal): Promise<Row[]> {
+async function readRows(sql: SqlSession, filters: LedgerFilters, now: Date, select: string, signal?: AbortSignal, additional: string[] = []): Promise<Row[]> {
   const result: Row[] = []
-  let cursor: Row | undefined
+  let cursor: LedgerRowCursor | undefined
   for (;;) {
     throwIfCancelled(signal)
-    const rows = await sql.query(`${projection} WHERE ${conditions.join(' AND ')}
-      ${cursor ? 'AND (business_date,business_time,created_at,id)>(?,?,?,?)' : ''}
-      ORDER BY business_date,business_time,created_at,id LIMIT 256`, [...values,
-      ...(cursor ? [String(cursor.business_date), String(cursor.business_time), String(cursor.created_at), String(cursor.id)] : [])])
+    const plan = compileLedgerFilter(filters, now, cursor)
+    const rows = await sql.query(`${select} WHERE ${[...plan.conditions, ...additional].join(' AND ')}
+      ORDER BY business_date,business_time,created_at,id LIMIT 256`, plan.values)
     result.push(...rows)
     if (rows.length < 256) break
-    cursor = rows.at(-1)!
+    const last = rows.at(-1)!
+    cursor = [String(last.business_date), String(last.business_time), String(last.created_at), String(last.id)]
   }
   throwIfCancelled(signal)
   return result
@@ -130,7 +154,6 @@ function grouped(rows: Row[], dimension: Dimension, income: boolean, primary: bo
         if (actual) g.actual.add(actual)
       }
     }
-    g.point.amount = money(average ? halfUp(g.total, average) : dimension === 'FREQUENCY' ? BigInt(g.point.itemCount) * 100n : g.total)
   }
   for (const row of rows) {
     if (income) {
@@ -168,6 +191,8 @@ function grouped(rows: Row[], dimension: Dimension, income: boolean, primary: bo
   return [...groups.values()].filter(g => dimension !== 'PRICE' || g.priceCount > 0).sort((a, b) => compare(weight(b), weight(a))
     || (a.point.label < b.point.label ? -1 : a.point.label > b.point.label ? 1 : a.point.value < b.point.value ? -1 : a.point.value > b.point.value ? 1 : 0)).map(g => {
     const point = g.point, count = BigInt(point.itemCount)
+    // 精确累加与排名结束后再格式化，避免每笔记录都创建随后被覆盖的金额字符串。
+    point.amount = money(g.average ? halfUp(g.total, g.average) : dimension === 'FREQUENCY' ? count * 100n : g.total)
     if (income) point.detail = dimension === 'FREQUENCY' ? `累计收入 ¥${money(g.total)} · 最近记录 ${g.last}`
       : `${count} 条收入明细${dimension === 'NAME' ? ` · 最近记录 ${g.last}` : ''}`
     else if (dimension === 'PRODUCT' || dimension === 'PRICE') {
@@ -259,7 +284,8 @@ export async function dimensionReport(sql: SqlSession, filters: LedgerFilters, d
   if (!(income ? incomeDimensions : expenseDimensions).includes(dimension)) throw fieldError('dimension', '请选择有效的分析维度。')
   const scoped = { ...filters, type: income ? 'INCOME' as const : 'EXPENSE' as const }
   const plan = compileLedgerFilter(scoped, now)
-  const rows = await readRows(sql, plan.conditions, plan.values, signal)
+  const select = dimensionProjection(dimension, income, Boolean(filters.primaryCategoryId))
+  const rows = await readRows(sql, { ...scoped, range: 'CUSTOM', startDate: plan.start, endDate: plan.end }, now, select, signal)
   const incomeField = dimension === 'CATEGORY' ? 'income_category' : dimension === 'PAYER' ? 'payer' : 'funding_channel'
   const required = income ? dimension === 'NAME' || dimension === 'FREQUENCY' ? ['income_name']
     : [incomeField + '_id', incomeField + '_name_snapshot']
@@ -274,9 +300,8 @@ export async function dimensionReport(sql: SqlSession, filters: LedgerFilters, d
     points = quality(history, new Set(rows.map(row => String(row.id))), signal)
   } else points = grouped(rows, dimension, income, Boolean(filters.primaryCategoryId), plan.start, plan.end)
   if (!income && dimension === 'FREQUENCY' && plan.start > '0001-01-01') {
-    const historical = compileLedgerFilter({ ...scoped, range: 'CUSTOM', startDate: '0001-01-01', endDate: addBusinessDays(plan.start, -1) }, now)
-    const past = await readRows(sql, [...historical.conditions,
-      "EXISTS(SELECT 1 FROM dictionary_item d WHERE d.id=l.product_id AND d.status='ACTIVE')"], historical.values, signal)
+    const past = await readRows(sql, { ...scoped, range: 'CUSTOM', startDate: '0001-01-01', endDate: addBusinessDays(plan.start, -1) }, now, select, signal,
+      ["EXISTS(SELECT 1 FROM dictionary_item d WHERE d.id=l.product_id AND d.status='ACTIVE')"])
     const present = new Set(rows.map(row => row.product_id)), byProduct = new Map<string, Row[]>()
     for (const row of past) if (!present.has(row.product_id)) {
       const key = String(row.product_id), values = byProduct.get(key) ?? []

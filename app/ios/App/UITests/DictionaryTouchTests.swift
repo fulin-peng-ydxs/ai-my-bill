@@ -1339,8 +1339,12 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test00PrepareDimensionReport() throws {
-        test00PrepareReportApp()
+        // Scope preparation already navigates to the report. Check readiness after
+        // applying the exact range instead of repeating navigation before it.
         try reportFixtureScope()
+        let dimension = reportControl("report-dimension", label: "维度")
+        XCTAssertTrue(dimension.isEnabled, "报表页面尚未就绪")
+        print("REPORT_TOUCH_APP_READY")
         print("REPORT_DIMENSION_SCOPE_READY")
     }
 
@@ -1580,11 +1584,16 @@ final class DictionaryTouchTests: XCTestCase {
         appears("校验备份")
     }
     func test44DataCsv() {
-        dataAction("导出数据")
+        // 明细和我的都含同名导出入口；复用可见控件选择器，避免缓存页面的首个 AX 节点。
+        tap("我的")
+        tap("导出数据")
         cancelNativeFile()
-        dataAction("导出数据")
+        tap("导出数据")
         saveNativeFile(Self.csvFileStem)
-        dataStatusText("已导出")
+        // 系统文件面板退出与 App 结果显示是两个阶段；不能从 Save 点按返回
+        // 就推定已回到页面，仍保留各自原有的 10 秒等待和整例预算。
+        disappears(app.buttons["DOCPicker.actionButton"])
+        appears("已导出", containing: true)
         print("DATA_MANAGEMENT_TOUCH_CSV_SAVED")
     }
     func test45DataBackupCancel() {

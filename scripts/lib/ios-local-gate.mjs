@@ -10,6 +10,7 @@ import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-p
 export { standaloneCompilerProofs, compilerStageRepairs }
 import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import { aggregatePartials, partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
+import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs, formalUiPreparation } from './ios-ui-preparation-proofs.mjs'
 
 /** Only call after validateSuiteEvidence has checked the sealed original and its actual stage logs.
  * Full Shell reports expose coverage on timings; partial reports additionally declare covered targets.
@@ -29,7 +30,7 @@ export function measuredStageProofs(suite, original) {
         proofs[key + '/app'] = Math.max(proofs[key + '/app'] ?? 0, timing.startedAt)
     }
   }
-  return proofs
+  return { ...proofs, ...uiPreparationStages(original) }
 }
 
 /** Match complete registered local suites, re-reading original evidence through the existing reconciler. */
@@ -53,10 +54,10 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     if (snapshot.errors.length) report.isolatedEvidence = snapshot.errors
     const environment = reuse && required.length && (directories.length || partials.length || snapshot.legacyFailures.length) ? readEnvironment() : undefined
     if (new Set(directories).size !== directories.length || directories.includes(directory)) throw new Error('本地证据目录重复或引用自身。')
-    const definitions = new Map(), compilerProofs = []
+    const definitions = new Map(), compilerProofs = [], suiteOwners = new Map(), preparationCache = new Map()
     let currentInputs
     try { currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
-    if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs))
+    if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs, environment))
     for (const evidence of directories) {
       try {
         const candidate = read(path.join(evidence, 'ci-plan.json'))
@@ -79,6 +80,8 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
             if (receipt.startedAt <= (barriers[suite.name] ?? 0)) throw new Error('旧成功不能覆盖后续失败。')
             const primary = receipt.reports.find(r => r.primary && r.role === 'primary')
             const original = primary && read(path.join(evidence,suite.name,primary.path))
+            if (suite.kind === 'ui' && original?.runId && original?.simulatorId)
+              suiteOwners.set(suite.name, JSON.stringify([original.runId, original.simulatorId]))
             const stageProofs = measuredStageProofs(suite, original)
             for (const repair of commonRepairs)
               stageProofs[repair.target] = Math.max(stageProofs[repair.target] ?? 0, repair.startedAt)
@@ -108,11 +111,30 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
       const actual = definitions.get(suite.name)
       const partial = aggregatePartials(root, suite, environment ?? { unverified: true },
         environment ? partials : [], barriers[suite.name],snapshot.caseInputs)
-      const failure = compilerStageRepairs(partialFailureStatus(root, suite, environment ?? { unverified: true },
-        environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs)
+      const owners = suiteOwners.has(suite.name) ? new Set([suiteOwners.get(suite.name)]) :
+        new Set((partial?.proofs ?? []).map(proof => JSON.stringify([proof.runId, proof.simulatorId])))
+      let preparationProofs = { proofs: [], barriers: {}, failures: {} }
+      if (reuse && suite.kind === 'ui' && owners.size) {
+        const key = [...owners].sort().join('|')
+        if (!preparationCache.has(key)) preparationCache.set(key,
+          uiPreparationProofs(root, currentInputs, environment, partials.filter(row =>
+            owners.has(JSON.stringify([row.measurement.runId, row.measurement.simulatorId]))), snapshot.caseInputs))
+        preparationProofs = preparationCache.get(key)
+      }
+      // A complete newer business result may come from a replacement owned device.
+      // Bind its missing preparation to that result's own device, rather than
+      // pretending to repair an old device or transplanting its business baseline.
+      const { stages: stageProofs, repairs: formalPreparation } = formalUiPreparation(
+        actual?.stageProofs, preparationProofs.proofs, actual && suiteOwners.get(suite.name))
+      const failure = uiPreparationRepairs(compilerStageRepairs(
+        partialFailureStatus(root, suite, environment ?? { unverified: true },
+          environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
+        suite.kind === 'ui' ? preparationProofs.proofs : [], currentInputs,
+        suite.kind === 'ui' ? preparationProofs.barriers : {},
+        suite.kind === 'ui' ? preparationProofs.failures : {})
       const passed = actual && isDeepStrictEqual(actual.definition, definition) &&
         !Object.entries(failure.failureTimes).some(([target,time]) => target.startsWith('case/')
-          ? time >= actual.startedAt : !(actual.stageProofs?.[target] > time))
+          ? time >= actual.startedAt : !(stageProofs[target] > time))
       if (partial?.status === 'passed') {
         const blocked = Object.entries(failure.failureTimes).filter(([target, time]) =>
           !target.startsWith('case/') || partial.proofs.some(proof => target === 'case/' + proof.id && proof.startedAt <= time))
@@ -122,9 +144,10 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
             ? [target.slice(5)] : partial.proofs.map(proof => proof.id)))]
         }
       }
-      report.suites.push(passed ? { suite: suite.name, status: 'passed', ...actual, repairs: failure.repairs,
-        reportHash: failure.repairs.length ? digest([actual.reportHash, failure.repairs]) : actual.reportHash,
-        completedAt: Math.max(actual.completedAt, ...failure.repairs.map(r => r.completedAt)) }
+      const repairs = [...failure.repairs, ...formalPreparation]
+      report.suites.push(passed ? { suite: suite.name, status: 'passed', ...actual, stageProofs, repairs,
+        reportHash: repairs.length ? digest([actual.reportHash, repairs]) : actual.reportHash,
+        completedAt: Math.max(actual.completedAt, ...repairs.map(r => r.completedAt)) }
         : { suite: suite.name, status: 'not-verified', ...partial, blockedBy: failure.failureTimes,
           ...(partial?.status === 'passed' && failure.repairs.length ? { repairs: failure.repairs,
             reportHash: digest([partial.reportHash, failure.repairs]),

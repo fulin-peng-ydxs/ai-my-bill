@@ -1,6 +1,8 @@
 # 我的账单
 
-仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite。收支录入、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，不需要账号、网站或业务服务器。保留原页面布局和交互；当前 0.2.0/build4 免费签名 Release 版已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，并由用户确认本版本人工业务验收通过。付费签名、含完整数据清单核对的覆盖升级专项及独立新装仍未验证；真机量化性能亦未测，但不再作为默认交付条件，性能容量按现有模拟器专项判定。历史交付与延期专项从[文档索引](agent-works/README.md#历史归档)追溯。
+仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite。收支录入、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，不需要账号、网站或业务服务器。保留原页面布局和交互。已归档交付版为 0.2.0/build4；0.2.1/build5 免费签名 Release 候选已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，并由用户确认人工业务验收通过，尚未正式归档。
+
+已交付版本的有数据覆盖升级及独立新装已在隔离的 iPhone 14 Pro Max / iOS 27.0 模拟器验证，包括数据保留、升级后继续写入、新装默认配置及收支持久化回读。本轮报表与容量实现的 1 万条完整容量验收通过，10 万条完整扩展观测完成；其中恢复耗时超出模拟器对照上界，保留为扩展性能观察项，不等同于新候选的 final 集中验收。付费签名仍未验证。范围与完成条件见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)；模拟器结果不补记为历史真机量化或严格 device 汇总通过。历史交付与延期专项从[文档索引](agent-works/README.md#历史归档)追溯。
 
 ## 离线 iOS App 开发入口
 
@@ -62,7 +64,7 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 ## 版本与候选出包
 
-当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前人工验收版为 0.2.0/build4；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。版本和构建号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。需要跨主版本时先明确发布决定，按上述机制处理。
+当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前已归档交付版为 0.2.0/build4；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。版本和构建号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。需要跨主版本时先明确发布决定，按上述机制处理。
 
 在仓库根目录准备新一轮发布，然后提交配置与自动同步的 package/lock/Xcode 版本：
 

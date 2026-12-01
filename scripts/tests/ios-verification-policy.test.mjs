@@ -213,7 +213,9 @@ test('依赖选测：纯测试版本与脚本不启动原生，编译/运行/未
   assert.equal(check(file, null, JSON.stringify(after)), false)
   assert.equal(check(file, '{broken', JSON.stringify(after)), false)
   assert.equal(check(file, '{}', JSON.stringify({ devDependencies: { jsdom: '1' }, scripts: { test: 'vitest' } })), true)
-  assert.notEqual(nativeDependencyInput(file, JSON.stringify(before), { root: repository }), nativeDependencyInput(file, JSON.stringify({ ...before, version: '0.2.1' }), { root: repository }))
+  const nextVersion = before.version.split('.').map(Number)
+  nextVersion[2] += 1
+  assert.notEqual(nativeDependencyInput(file, JSON.stringify(before), { root: repository }), nativeDependencyInput(file, JSON.stringify({ ...before, version: nextVersion.join('.') }), { root: repository }))
   const realLock = fs.readFileSync(path.join(repository, 'app/package-lock.json'), 'utf8'), updated = JSON.parse(realLock)
   updated.packages['node_modules/jsdom'].version += '-policy-probe'
   updated.packages[''].devDependencies.jsdom = updated.packages['node_modules/jsdom'].version

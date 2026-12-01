@@ -25,11 +25,24 @@ it.each([10_000,100_000])('固定 %i 条覆盖收支、历史、退款和回收�
   const db = new LedgerDatabase('probe_scale_'+crypto.randomUUID().replaceAll('-','')+'_main'), other = new LedgerDatabase('capacity_other_'+count)
   databases.push(db,other)
   await db.open(); await other.open()
-  // 本例核验真实夹具组成和隔离，不测设备性能。固定有界页缓存，避免十万条索引
-  // 在 Node SQLite 默认小缓存下反复换页；不改 SQL、事务、持久化或 30 秒预算。
-  await db.read(sql => sql.run('PRAGMA cache_size=-65536'))
-  expect((await db.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size).toBe(-65536)
-  await seedCapacity(db,count)
+  const originalCache = (await db.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size
+  const otherCache = (await other.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size
+  const originalSchema = await db.read(sql => sql.query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
+  const cacheStatements: string[] = []
+  const actualRun = state.fixture!.sqlite.run.bind(state.fixture!.sqlite)
+  const observed = vi.spyOn(state.fixture!.sqlite,'run').mockImplementation(options => {
+    if (options.database === db.name && options.statement.startsWith('PRAGMA ')) cacheStatements.push(options.statement)
+    return actualRun(options)
+  })
+  try {
+    await seedCapacity(db,count)
+  } finally {
+    observed.mockRestore()
+  }
+  expect(cacheStatements).toEqual(['PRAGMA cache_size=-65536',`PRAGMA cache_size=${originalCache}`,'PRAGMA shrink_memory'])
+  expect((await db.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size).toBe(originalCache)
+  expect((await other.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size).toBe(otherCache)
+  expect(await db.read(sql => sql.query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))).toEqual(originalSchema)
   const rows = await db.read(sql => sql.query(`SELECT count(*) AS n,
     sum(entry_type='EXPENSE') AS expense,sum(entry_type='INCOME') AS income,
     sum(lifecycle_status='TRASHED') AS trash,count(DISTINCT business_date) AS days FROM ledger_entry`))
@@ -41,3 +54,52 @@ it.each([10_000,100_000])('固定 %i 条覆盖收支、历史、退款和回收�
   await expect(seedCapacity(db,count)).rejects.toBeDefined()
   expect((await db.read(sql => sql.query('SELECT count(*) AS n FROM ledger_entry')))[0].n).toBe(count)
 },30_000)
+
+it('夹具批次失败回滚，并在失败后恢复缓存', async () => {
+  const db = new LedgerDatabase('probe_scale_'+crypto.randomUUID().replaceAll('-','')+'_main')
+  databases.push(db)
+  await db.open()
+  const original = (await db.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size
+  const originalSchema = await db.read(sql => sql.query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
+  await db.read(sql => sql.run(`CREATE TEMP TRIGGER fail_capacity_batch BEFORE INSERT ON ledger_entry
+    WHEN NEW.id='00000000-0000-4000-8000-000000000100'
+    BEGIN SELECT RAISE(ABORT,'controlled-seed-batch-failure'); END`))
+  await expect(seedCapacity(db,10_000)).rejects.toThrow('controlled-seed-batch-failure')
+  expect((await db.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size).toBe(original)
+  expect((await db.read(sql => sql.query('SELECT count(*) AS n FROM ledger_entry')))[0].n).toBe(2)
+  expect(await db.read(sql => sql.query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))).toEqual(originalSchema)
+})
+
+it('夹具构造保留唯一约束，冲突回滚后恢复全部索引', async () => {
+  const db = new LedgerDatabase('probe_scale_'+crypto.randomUUID().replaceAll('-','')+'_main')
+  databases.push(db)
+  await db.open()
+  await db.read(sql => sql.run('CREATE UNIQUE INDEX capacity_unique_guard ON ledger_entry(entry_type)'))
+  const schema = await db.read(sql => sql.query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
+  await expect(seedCapacity(db,10_000)).rejects.toThrow('UNIQUE constraint failed')
+  expect((await db.read(sql => sql.query('SELECT count(*) AS n FROM ledger_entry')))[0].n).toBe(2)
+  expect(await db.read(sql => sql.query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))).toEqual(schema)
+})
+
+it('夹具失败与缓存恢复失败同时保留，不能生成成功结果', async () => {
+  const db = new LedgerDatabase('probe_scale_'+crypto.randomUUID().replaceAll('-','')+'_main')
+  databases.push(db)
+  await db.open()
+  const original = (await db.read(sql => sql.query('PRAGMA cache_size')))[0].cache_size
+  const primary = new Error('controlled-seed-failure'), cleanup = new Error('controlled-cache-restore-failure')
+  const write = vi.spyOn(db,'write').mockRejectedValue(primary)
+  const read = db.read.bind(db)
+  const observed = vi.spyOn(db,'read').mockImplementation((work,signal) => read(sql => work({ ...sql,
+    run: (statement,values) => statement === `PRAGMA cache_size=${original}`
+      ? Promise.reject(cleanup) : sql.run(statement,values),
+  }),signal))
+  try {
+    const failure = await seedCapacity(db,10_000).catch(error => error)
+    expect(failure).toBeInstanceOf(AggregateError)
+    expect(failure.errors).toEqual([primary,cleanup])
+  } finally {
+    observed.mockRestore()
+    write.mockRestore()
+    await db.read(sql => sql.run(`PRAGMA cache_size=${original}`))
+  }
+})

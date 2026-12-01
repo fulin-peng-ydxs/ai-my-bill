@@ -86,16 +86,28 @@ export async function capacityPages(count:number,mode:'simulator' | 'device',dat
   const native = (window as unknown as { Capacitor:{ nativePromise:NativePromise } }).Capacitor
   const original = native.nativePromise
   let inFlight = 0, failed = 0, needle = '', queried = false
+  // 保存超限时区分桥接等待与页面收尾；仅记录方法计数/耗时，不输出 SQL 或业务数据。
+  let saveTrace: { activeAtSubmit: number, bridge: Map<string,{ calls:number,waitMs:number }> } | undefined
   // 只观察真实桥调用的完成；不替换结果，也不依赖生产包已移除的 Vue devtools 元数据。
   native.nativePromise = async (plugin,method,options) => {
     const observed = plugin === 'CapacitorSQLite' && options?.database === 'ledger'
+    const trace = observed ? saveTrace : undefined
+    const started = trace ? performance.now() : undefined
     if (observed) inFlight++
     try {
       const result = await original.call(native,plugin,method,options)
       if (observed && method === 'query' && needle && options?.values?.some(value => typeof value === 'string' && value.includes(needle))) queried = true
       return result
     } catch (error) { if (observed) failed++; throw error }
-    finally { if (observed) inFlight-- }
+    finally {
+      if (observed) inFlight--
+      if (trace && started !== undefined) {
+        const metric = trace.bridge.get(method) ?? { calls:0,waitMs:0 }
+        metric.calls++
+        metric.waitMs += performance.now()-started
+        trace.bridge.set(method,metric)
+      }
+    }
   }
   try {
   const measure = async (key:string,operation:(i:number) => Promise<void>) => {
@@ -129,11 +141,17 @@ export async function capacityPages(count:number,mode:'simulator' | 'device',dat
     type('#ledger-edit[open] #expense-paid-amount',i%2 ? '20.02' : '20.01')
     const input = document.querySelector<HTMLInputElement>('#ledger-edit[open] #expense-paid-amount')!
     requireValue(input.form,'编辑表单不存在')
+    const trace = { activeAtSubmit:inFlight,bridge:new Map<string,{ calls:number,waitMs:number }>() }
+    saveTrace = trace
     const start = performance.timeOrigin + performance.now()
     input.form.requestSubmit()
     await waitFor(() => !document.querySelector('#ledger-edit[open]') && inFlight === 0 && failed === 0 && noStale() && document.body.textContent?.includes('支出修改已保存。') === true,'容量保存未完成')
+    const saved = performance.timeOrigin + performance.now()
     await paint()
     const end = performance.timeOrigin + performance.now()
+    saveTrace = undefined
+    console.log('IOS_CAPACITY_SAVE_DIAGNOSTIC '+JSON.stringify({ count,activeAtSubmit:trace.activeAtSubmit,
+      savedMs:saved-start,paintMs:end-saved,bridge:Object.fromEntries(trace.bridge) }))
     samples.save.push(end-start); spans.save.push({ start,end })
     const stored = (await sql.query('SELECT CAST(amount_cents AS TEXT) AS amount,row_version FROM ledger_entry WHERE id=?',[firstExpense])).values?.[0]
     requireValue(stored?.amount === (i%2 ? '2002' : '2001') && stored.row_version === i+2,'容量保存落盘或版本不符')

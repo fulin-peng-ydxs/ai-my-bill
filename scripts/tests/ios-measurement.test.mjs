@@ -1035,7 +1035,8 @@ test('自动门禁按阶段阻断启动失败，修复后复用原业务基线�
   const success=(project,name)=>{
     const fixed=proof(project,name,'case',ids[1],time+20,{baseline:'c'.repeat(64)})
     fixed.result.coverage.push(key)
-    fixed.result.timings.push({stage:'test',status:'passed',startedAt:time+20,coverage:['case/'+ids[1]]})
+    fixed.result.timings.push({stage:'test',status:'passed',startedAt:time+20,
+      finishedAt:fixed.result.completedAt,coverage:['case/'+ids[1]]})
     fixed.result.measurementSeal=partialSeal(fixed.run,fixed.measurement,fixed.result)
     p.write(fixed.relative+'/result.json',fixed.result)
     return fixed
@@ -1046,12 +1047,29 @@ test('自动门禁按阶段阻断启动失败，修复后复用原业务基线�
   p.write(other+'/test-context.json',context)
   success({...p,base:other,session:{directory:path.join(p.root,other),context}},'foreignstartup')
   assert.equal(gate().status,'not-verified')
-  success(p,'fixedstartup')
+  const fixed = success(p,'fixedstartup')
+  const phase = fixed.result.timings.at(-1)
+  const finishedAt = phase.finishedAt
+  // A success label without a completed timing phase cannot repair startup.
+  delete phase.finishedAt
+  fixed.result.measurementSeal=partialSeal(fixed.run,fixed.measurement,fixed.result)
+  p.write(fixed.relative+'/result.json',fixed.result)
+  assert.equal(gate().status,'not-verified')
+  phase.finishedAt=finishedAt
+  fixed.result.measurementSeal=partialSeal(fixed.run,fixed.measurement,fixed.result)
+  p.write(fixed.relative+'/result.json',fixed.result)
   const passed=gate()
   assert.equal(passed.status,'passed')
   assert.ok(passed.proofs.every(proof=>proof.run===old.run),'业务证据仍来自同一原始基线')
   assert.ok(passed.repairs.some(repair=>repair.target===key))
   assert.equal(JSON.parse(fs.readFileSync(path.join(failed.run,'result.json'))).status,'failed')
+  const unrelated = proof({...p,base:other,session:{directory:path.join(p.root,other),context}},
+    'foreignfailure','case','DictionaryUITests/DictionaryTouchTests/test00EightOriginalEntries',time+30)
+  registerPartial(p.root,unrelated.run,unrelated.measurement)
+  const foreignFailure={...unrelated.result,status:'failed',failure:{stage:'startup',required:[key]}}
+  p.write(unrelated.relative+'/result.json',foreignFailure)
+  recordLocal(p.root,unrelated.run,foreignFailure)
+  assert.equal(gate().status,'passed','其他设备且无关用例的准备失败不能扩散到本会话')
 })
 
 test('纯构建阶段跨用例复用真实当前源码检查，不跨会话，不修复业务或数据阶段', t => {

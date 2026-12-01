@@ -12,8 +12,10 @@ const idFields = { fundingChannelId: 'funding_channel_id', primaryCategoryId: 'p
 const absentFields = { missingSecondaryCategory: 'secondary_category_id', missingPurchaseChannel: 'purchase_channel_id', missingLocation: 'location_label_id' } as const
 const timeBands = { NIGHT: [0, 5], MORNING: [6, 11], AFTERNOON: [12, 17], EVENING: [18, 23] } as const
 
-/** 明细与报表消费同一参数化过滤，类型、历史快照和有效状态不能各自演化。 */
-export function compileLedgerFilter(filters: LedgerFilters, now: Date) {
+export type LedgerRowCursor = readonly [businessDate: string, businessTime: string, createdAt: string, id: string]
+
+/** 明细与报表共享过滤；内部续页游标接管日期下界，避免固定下界使索引重复扫描前页。 */
+export function compileLedgerFilter(filters: LedgerFilters, now: Date, after?: LedgerRowCursor) {
   const supported = new Set(['query', 'type', 'lifecycle', 'range', 'startDate', 'endDate', ...Object.keys(idFields),
     ...Object.keys(absentFields), 'incomeName', 'expenseWeekday', 'expenseTimeBand'])
   if (Object.keys(filters).some(key => !supported.has(key)) ||
@@ -31,8 +33,11 @@ export function compileLedgerFilter(filters: LedgerFilters, now: Date) {
   let start: string, end: string
   try { [start, end] = resolveLedgerDateRange(filters, now) }
   catch { throw fieldError('range', '请选择有效的日期范围。') }
-  const conditions = ['lifecycle_status=?', 'business_date BETWEEN ? AND ?']
-  const values: (string | number | null)[] = [filters.lifecycle, start, end]
+  if (after && (after.length !== 4 || after.some(value => typeof value !== 'string' || !value) || after[0] < start || after[0] > end)) {
+    throw fieldError('range', '分页位置不在当前日期范围，请重新查询。')
+  }
+  const conditions = ['lifecycle_status=?', after ? 'business_date<=?' : 'business_date BETWEEN ? AND ?']
+  const values: (string | number | null)[] = after ? [filters.lifecycle, end] : [filters.lifecycle, start, end]
   if (filters.type === 'EXPENSE_FLOW') {
     conditions.push("entry_type IN ('EXPENSE','ADJUSTMENT')")
   } else if (filters.type !== 'ALL') {
@@ -75,6 +80,10 @@ export function compileLedgerFilter(filters: LedgerFilters, now: Date) {
     values.push(query)
   }
   // 固定键序，等价条件不受调用方对象属性顺序影响；跨午夜边界重新加载，不能串页。
+  if (after) {
+    conditions.push('(business_date,business_time,created_at,id)>(?,?,?,?)')
+    values.push(...after)
+  }
   const signature = JSON.stringify([start, end, ...Object.keys(filters).sort().map(key => [key, filters[key as keyof LedgerFilters]])])
   return { conditions, values, signature, start, end }
 }

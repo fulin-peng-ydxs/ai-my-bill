@@ -29,6 +29,15 @@ function temporary(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   return root
 }
+
+test('CSV 保存先核验原生文件面板退出，再验证成功提示，不扩大结果等待', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('func test44DataCsv()'), source.indexOf('func test45DataBackupCancel()'))
+  assert.match(body, /saveNativeFile\(Self.csvFileStem\)[\s\S]*disappears\(app.buttons\["DOCPicker.actionButton"\]\)[\s\S]*appears\("已导出", containing: true\)/)
+  assert.doesNotMatch(body, /timeout:|sleep\(|executionTimeAllowance/)
+  assert.match(body, /cancelNativeFile\(\)/)
+  assert.match(body, /DATA_MANAGEMENT_TOUCH_CSV_SAVED/)
+})
 function cliProject(t) {
   const root = temporary(t)
   for (const file of [
@@ -702,6 +711,18 @@ test('持久文字先查原生文本，保留原标签匹配、OCR 后备和条�
   for(const text of ['self.app.staticTexts.matching(predicate).firstMatch.exists || ',
     'self.visualText(label, containing: containing) != nil','XCTWaiter.wait(for: [ready], timeout: timeout)'])
     assert.throws(()=>verify(swift.replace(text,'')))
+})
+
+test('CSV 原生导出复用可见控件选择器，不绑定旧页面首个同名入口', () => {
+  const swift = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const verify = source => {
+    const body = source.slice(source.indexOf('func test44DataCsv()'), source.indexOf('func test45DataBackupCancel()'))
+    assert.match(body, /tap\("我的"\)[\s\S]*tap\("导出数据"\)[\s\S]*cancelNativeFile\(\)[\s\S]*tap\("导出数据"\)[\s\S]*saveNativeFile\(Self.csvFileStem\)[\s\S]*appears\("已导出", containing: true\)/)
+    assert.doesNotMatch(body, /dataAction\(|firstMatch|sleep\(/)
+  }
+  verify(swift)
+  assert.throws(() => verify(swift.replace('tap("导出数据")\n        cancelNativeFile()', 'dataAction("导出数据")\n        cancelNativeFile()')))
+  assert.throws(() => verify(swift.replace('appears("已导出", containing: true)', '')))
 })
 
 test('原生收键盘有终态且重复调用无操作，输入窗口交接不重放保存或更改金额', () => {

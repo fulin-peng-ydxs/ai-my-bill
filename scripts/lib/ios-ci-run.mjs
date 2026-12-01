@@ -494,6 +494,7 @@ function validateReports(root, directory, suite, receipt,plan) {
   )
     throw new Error('完整验收缺少证据锁或阶段执行记录。')
   if (suite.kind === 'full') {
+    if (receipt.registration) validateRegisteredFull(root, receipt, result)
     const prerequisites = receipt.reports
       .filter((r) => r.role === 'precondition' && r.primary)
       .map((r) => read(path.join(directory, r.path)))
@@ -766,4 +767,102 @@ export function mergeArchives(root, directory) {
     }
   }
   writeJson(merged, selection)
+}
+
+/** Binding an existing run never creates execution evidence or advances its original time. */
+export function assertFullRegistrationBinding(result, prerequisite, recorded, later = []) {
+  if (result?.mode !== 'ios-smoke' || result.status !== 'passed' || result.cancelled || result.failure ||
+      !Number.isSafeInteger(result.startedAt) || !Number.isSafeInteger(result.finishedAt) ||
+      result.startedAt <= 0 || result.finishedAt <= result.startedAt || result.finishedAt > Date.now() ||
+      !/^[a-f0-9]{64}$/.test(result.inputHash ?? '') ||
+      prerequisite?.status !== 'passed' || prerequisite.inputHash !== result.inputHash ||
+      prerequisite.commonChecks?.input !== result.inputHash ||
+      !result.commonReuse?.sourceResult || digest(prerequisite) !== digest(JSON.parse(result.commonReuse.sourceResult)) ||
+      digest(recorded) !== digest(result))
+    throw new Error('完整原生登记缺少同输入前置、实际成功或权威原件。')
+  if (!Array.isArray(later) || later.some(row => row?.mode === result.mode &&
+      (!Number.isSafeInteger(row.startedAt) || row.startedAt <= 0 ||
+        !['running', 'failed', 'passed'].includes(row.status))))
+    throw new Error('完整原生权威登记损坏，不能忽略后续状态。')
+  if (later.some(row => row.mode === result.mode && row.startedAt > result.startedAt &&
+      (row.status !== 'passed' || row.cancelled || row.failure)))
+    throw new Error('完整原生登记不能覆盖后续失败、取消或未完成。')
+}
+
+/** Every consumer rechecks the standard command's originals, cleanup and source-plan binding. */
+function validateRegisteredFull(root, receipt, result) {
+  const registration = receipt.registration
+  if (registration?.schema !== 1 ||
+      !/^\.local\/ios\/tmp\/ai-agent\/ios-full-[A-Za-z0-9]+$/.test(registration.run ?? '') ||
+      !/^\.local\/ios\/tmp\/ai-agent\/ios-ci-[A-Za-z0-9-]+$/.test(registration.reference ?? ''))
+    throw new Error('完整原生登记归属无效。')
+  const source = path.join(root, registration.run)
+  const original = read(path.join(source, 'result.json'))
+  const reference = resultsDirectory(root, registration.reference)
+  const plan = read(path.join(reference, 'ci-plan.json'))
+  const suite = plan.suites.find(item => item.name === receipt.suite)
+  assertMeasuredPlan(root, plan, receipt.suite)
+  const prior = read(path.join(reference, receipt.suite, 'receipt.json'))
+  const precondition = prior.reports?.find(item => item.primary && item.role === 'precondition')
+  if (!suite || suite.kind !== 'full' || suite.mode !== 'ios-smoke' ||
+      prior.plan !== plan.id || prior.definition !== digest(suite) ||
+      !isDeepStrictEqual(prior.source, plan.source) || !isDeepStrictEqual(receipt.source, plan.source) ||
+      prior.measurementHost !== measurementHost() || receipt.measurementHost !== prior.measurementHost ||
+      prior.platform !== process.platform || prior.node !== process.version || !precondition ||
+      digest(plan) !== registration.referencePlanHash || digest(original) !== registration.resultHash ||
+      digest(result) !== registration.resultHash || receipt.startedAt !== original.startedAt ||
+      receipt.completedAt !== original.finishedAt)
+    throw new Error('完整原生登记的来源、宿主或执行时间不符。')
+  if (typeof precondition.path !== 'string' || path.isAbsolute(precondition.path) || precondition.path.split('/').includes('..'))
+    throw new Error('完整原生前置路径越界。')
+  const prerequisiteBytes = plainFile(path.join(reference, receipt.suite, precondition.path))
+  if (digest(prerequisiteBytes) !== precondition.hash) throw new Error('完整原生前置原件已变化。')
+  const prerequisite = JSON.parse(prerequisiteBytes)
+  const state = read(path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json'))
+  if (!Array.isArray(state.history)) throw new Error('完整原生权威登记缺失。')
+  assertFullRegistrationBinding(original, prerequisite,
+    state.history.find(item => item.run === source), state.history)
+  // Also validates the invocation terminal and cleanup. Native stages are checked below
+  // by the same validateReports/assertModePhases path as a CI-launched full suite.
+  readCommonChecks(root, source, original.inputHash)
+}
+
+/** Register a completed standard ios-smoke against its already measured CI input.
+ * The new record is an aggregation, not a rerun; reference plans and raw reports stay immutable.
+ */
+export function registerFullResult(root, directory, referenceInput, proofInput) {
+  if (process.env.GITHUB_ACTIONS === 'true' || process.platform !== 'darwin')
+    throw new Error('完整原生结果只能在原 macOS 本机登记。')
+  resultsDirectory(root, directory)
+  const reference = resultsDirectory(root, referenceInput)
+  const oldPlan = read(path.join(reference, 'ci-plan.json'))
+  const suite = oldPlan.suites.find(item => item.name === 'native-sqlite')
+  if (!suite || suite.kind !== 'full' || suite.mode !== 'ios-smoke') throw new Error('参考计划缺少完整原生套件。')
+  assertMeasuredPlan(root, oldPlan, suite.name)
+  const proof = path.resolve(root, proofInput)
+  if (!/^\.local\/ios\/tmp\/ai-agent\/ios-full-[A-Za-z0-9]+$/.test(path.relative(root, proof)))
+    throw new Error('完整原生原件不属于本项目。')
+  const result = read(path.join(proof, 'result.json'))
+  const { id, ...body } = oldPlan
+  const planBody = { ...body, profile: suite.name, suites: [suite],
+    measurementScopes: { [suite.name]: oldPlan.measurementScopes[suite.name] } }
+  const plan = { ...planBody, id: digest(planBody) }
+  const receipt = { schema: 1, plan: plan.id, suite: suite.name, definition: digest(suite),
+    source: plan.source, platform: process.platform, node: process.version, measurementHost: measurementHost(),
+    status: 'passed', exit: 0, startedAt: result.startedAt, completedAt: result.finishedAt,
+    registration: { schema: 1, run: path.relative(root, proof), reference: path.relative(root, reference),
+      resultHash: digest(result), referencePlanHash: digest(oldPlan) }, reports: [] }
+  validateRegisteredFull(root, receipt, result)
+  const dest = path.join(directory, suite.name)
+  fs.mkdirSync(dest, { mode: 0o700 })
+  receipt.reports.push(...collectEvidence(root, dest, path.resolve(root, result.commonReuse.run), 'precondition'))
+  receipt.reports.push(...collectEvidence(root, dest, proof, 'primary'))
+  validateReports(root, dest, suite, receipt, plan)
+  // Publish only after all raw reports and original terminals have passed validation.
+  fs.writeFileSync(path.join(directory, 'ci-plan.json'), JSON.stringify(plan, null, 2), { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(path.join(dest, 'receipt.json'), JSON.stringify(receipt, null, 2), { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(path.join(directory, 'group-macos.json'), JSON.stringify({ schema: 1, plan: plan.id,
+    status: 'passed', kind: 'registered-standard-result', startedAt: result.startedAt,
+    completedAt: result.finishedAt, registeredAt: Date.now() }), { flag: 'wx', mode: 0o600 })
+  return plan
 }

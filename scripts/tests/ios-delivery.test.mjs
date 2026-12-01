@@ -15,8 +15,94 @@ import { measuredStageProofs, compilerStageRepairs } from '../lib/ios-local-gate
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
+import { uiPreparationStages, uiPreparationRepairs, uiPreparationProofs, formalUiPreparation } from '../lib/ios-ui-preparation-proofs.mjs'
+import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = path.resolve(fileURLToPath(new URL('../..',import.meta.url)))
+
+test('完整业务结果只补足自身设备准备，保留真实来源且不代替业务或安装', () => {
+  const initialize = 'native-initialize/DictionaryTouch/Release', startup = 'native-startup/DictionaryTouch/Release'
+  const owner = JSON.stringify(['session-a', 'device-a'])
+  const original = { [startup]: 50, 'case/business': 40 }
+  const proof = { runId: 'session-a', simulatorId: 'device-a', stages: {
+    [initialize]: 100, [startup]: 110, 'case/business': 200, 'native-install/DictionaryTouch/Release/app': 200
+  }, run: 'actual-run', completedAt: 120, reportHash: 'a'.repeat(64) }
+  const result = formalUiPreparation(original, [proof], owner)
+  assert.deepEqual(result.stages, { [initialize]: 100, [startup]: 110, 'case/business': 40 })
+  assert.equal(result.repairs.length, 2)
+  assert.ok(result.repairs.every(row => row.run === proof.run && row.reportHash === proof.reportHash))
+  assert.deepEqual(original, { [startup]: 50, 'case/business': 40 })
+  for (const foreign of [{ ...proof, runId: 'session-b' }, { ...proof, simulatorId: 'device-b' }])
+    assert.deepEqual(formalUiPreparation(original, [foreign], owner), { stages: original, repairs: [] })
+  assert.deepEqual(formalUiPreparation(original, [proof], undefined), { stages: original, repairs: [] })
+})
+
+test('UI 准备结果只修复真实初始化和启动，不修复业务、安装、缓存或更新失败', () => {
+  const initialize = 'native-initialize/DictionaryTouch/Release'
+  const startup = 'native-startup/DictionaryTouch/Release'
+  const id = 'DictionaryUITests/DictionaryTouchTests/test00EightOriginalEntries'
+  const result = { status: 'passed', configuration: 'Release', executedCases: [id], completedAt: 400,
+    coverage: [initialize, startup], timings: [
+      { stage: 'initialize', status: 'passed', coverage: [initialize], startedAt: 200, finishedAt: 220 },
+      { stage: 'test', status: 'passed', coverage: ['case/' + id], startedAt: 230, finishedAt: 390 }
+    ] }
+  assert.deepEqual(uiPreparationStages(result), { [initialize]: 200, [startup]: 230 })
+  assert.deepEqual(uiPreparationStages({ ...result, coverage: [startup] }), { [startup]: 230 },
+    '缓存初始化即使有计时也不能解除初始化故障')
+  for (const changed of [{ ...result, status: 'failed' }, { ...result, cancelled: true },
+    { ...result, configuration: 'Debug' }, { ...result, failure: { stage: 'test' } },
+    { ...result, executedCases: [] }]) assert.deepEqual(uiPreparationStages(changed), {})
+  assert.equal(uiPreparationStages({ ...result, timings: [result.timings[0],
+    { ...result.timings[1], coverage: [] }] })[startup], undefined)
+  const input = 'a'.repeat(64), failure = { repairs: [], errors: [], failureTimes: {
+    [initialize]: 100, [startup]: 100, ['case/' + id]: 100,
+    'native-install/DictionaryTouch/Release/app': 100, 'native-readback/DictionaryTouch/Release': 100 } }
+  const owner = { runId: 'session-a', simulatorId: 'device-a' }
+  const origins = Object.fromEntries([initialize, startup].map(target => [target, [{ time: 100, ...owner }]]))
+  const proof = { status: 'passed', input, stages: uiPreparationStages(result), completedAt: 400,
+    run: 'owned', reportHash: 'b'.repeat(64), ...owner }
+  const repair = (value, proofs, barriers = {}, failures = origins) =>
+    uiPreparationRepairs(value, proofs, input, barriers, failures)
+  const repaired = repair(failure, [proof])
+  assert.equal(repaired.failureTimes[initialize], undefined)
+  assert.equal(repaired.failureTimes[startup], undefined)
+  assert.equal(repaired.failureTimes['case/' + id], 100)
+  assert.equal(repaired.failureTimes['native-install/DictionaryTouch/Release/app'], 100)
+  assert.equal(repaired.failureTimes['native-readback/DictionaryTouch/Release'], 100)
+  assert.equal(failure.failureTimes[initialize], 100)
+  for (const invalid of [{ ...proof, status: 'failed' }, { ...proof, input: 'c'.repeat(64) },
+    { ...proof, stages: { [initialize]: 100 } }, { ...proof, completedAt: 199 }])
+    assert.equal(repair(failure, [invalid]).failureTimes[initialize], 100)
+  assert.equal(uiPreparationRepairs(failure, [proof], undefined), failure)
+  assert.equal(uiPreparationRepairs({ ...failure, failureTimes: { [initialize]: 250 } }, [proof], input)
+    .failureTimes[initialize], 250)
+  assert.equal(uiPreparationRepairs(failure, [proof], input, { [initialize]: 250 })
+    .failureTimes[initialize], 250, '其他 UI 用例的更新准备失败也阻断旧成功')
+  assert.equal(uiPreparationRepairs({ ...failure, failureTimes: {} }, [proof], input, { [startup]: 250 })
+    .failureTimes[startup], 250, '不能依赖业务套件是否恰好包含该失败用例')
+  assert.equal(repair(failure, [{ ...proof, simulatorId: 'device-b' }]).failureTimes[startup], 100)
+  assert.equal(repair(failure, [{ ...proof, runId: 'session-b' }]).failureTimes[startup], 100)
+  assert.equal(repair(failure, [proof], {}, {}).failureTimes[startup], 100, '归属未知的历史失败不能共享修复')
+  const second = { time: 110, runId: 'session-b', simulatorId: 'device-b' }
+  const mixed = { ...origins, [startup]: [...origins[startup], second] }
+  assert.equal(repair(failure, [proof], { [startup]: 110 }, mixed).failureTimes[startup], 110,
+    '一个设备的成功不能遮蔽另一设备的失败')
+  const both = repair(failure, [proof, { ...proof, ...second, run: 'second' }], { [startup]: 110 }, mixed)
+  assert.equal(both.failureTimes[startup], undefined)
+  assert.equal(both.repairs.filter(p => p.target === startup).length, 2)
+})
+
+test('原生独立编译只修复精确 UI Release 编译键，不跨配置或代替设备和数据验证', () => {
+  const input = 'a'.repeat(64), target = 'native-build/DictionaryTouch/Release'
+  const other = ['native-build/App/Debug', 'native-build/DictionaryTouch/Debug',
+    'native-install/DictionaryTouch/Release/app', 'native-initialize/DictionaryTouch/Release', 'case/one']
+  const failure = { failureTimes: Object.fromEntries([target, ...other].map(key => [key, 100])), repairs: [], errors: [] }
+  const proof = { status: 'passed', input, stages: Object.fromEntries([target, ...other].map(key => [key, 200])),
+    completedAt: 300, run: 'compiler', reportHash: 'b'.repeat(64) }
+  const result = compilerStageRepairs(failure, [proof], input)
+  assert.equal(result.failureTimes[target], undefined)
+  for (const key of other) assert.equal(result.failureTimes[key], 100)
+})
 
 test('已校验正式结果只共享当前全输入的类型/资源阶段，不共享安装、数据或旧成功', () => {
   const input='a'.repeat(64), target='check/app-build'
@@ -61,6 +147,51 @@ const temporary = t => {
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   return root
 }
+
+test('UI 准备扫描保留全部更新失败，只验证补足阶段所需的最新成功来源', t => {
+  const root = temporary(t), input = 'a'.repeat(64), env = { sdk: 'fixture' }
+  const id = 'DictionaryUITests/DictionaryTouchTests/test00EightOriginalEntries'
+  const initialize = 'native-initialize/DictionaryTouch/Release', startup = 'native-startup/DictionaryTouch/Release'
+  const make = (time, status = 'passed', owner = { runId: 'session-a', simulatorId: 'device-a' }) => {
+    const run = path.join(root, 'run-' + time)
+    fs.mkdirSync(run)
+    const result = { status, inputHash: 'b'.repeat(64), configuration: 'Release', executedCases: [id],
+      completedAt: time + 4, coverage: [initialize, startup], timings: [
+        { stage: 'initialize', status: 'passed', coverage: [initialize], startedAt: time + 1, finishedAt: time + 2 },
+        { stage: 'test', status: 'passed', coverage: ['case/' + id], startedAt: time + 2, finishedAt: time + 3 }
+      ], ...(status === 'failed' ? { failure: { required: [initialize] } } : {}) }
+    fs.writeFileSync(path.join(run, 'result.json'), JSON.stringify(result))
+    return { run, measurement: { host: measurementHost(), environment: JSON.stringify(env),
+      startedAt: time, ...owner, cases: { [id]: 'current-case' } }, recordedStatus: status,
+      recordedAt: time + 4, ...(status === 'failed' ? { recordedRequired: [initialize] } : {}) }
+  }
+  const rows = Array.from({ length: 40 }, (_, i) => make(100 + i * 10))
+  let checked = 0
+  const validate = (_root, run) => { checked++; return { result: JSON.parse(fs.readFileSync(path.join(run, 'result.json'))) } }
+  const aliases = { [id]: ['current-case'] }
+  const positive = uiPreparationProofs(root, input, env, rows, aliases, validate)
+  assert.equal(checked, 1, '不能逐份重复校验较旧的同用途成功')
+  assert.equal(positive.proofs[0].measuredInput, 'b'.repeat(64), '保留原输入，不刷新原报告摘要')
+  // Put the latest negative last: early success must never hide it.
+  const later = make(1000, 'failed')
+  checked = 0
+  const blocked = uiPreparationProofs(root, input, env, [...rows, later], aliases, validate)
+  assert.equal(blocked.barriers[initialize], 1004)
+  assert.equal(blocked.proofs.some(p => p.stages[initialize] > blocked.barriers[initialize]), false)
+  assert.equal(checked, 1, '仅启动层仍可取一次来源；初始化仍被更新失败锁定')
+  checked = 0
+  assert.equal(uiPreparationProofs(root, input, env, rows, { [id]: ['changed-case'] }, validate).proofs.length, 0)
+  assert.equal(checked, 0, '依赖不匹配先拒绝，不用昂贵校验发现同一事实')
+  const foreign = make(1100, 'passed', { runId: 'session-b', simulatorId: 'device-b' })
+  const crossDevice = uiPreparationProofs(root, input, env, [...rows, later, foreign], aliases, validate)
+  const failure = { failureTimes: {}, repairs: [], errors: [] }
+  assert.equal(uiPreparationRepairs(failure, crossDevice.proofs, input, crossDevice.barriers,
+    crossDevice.failures).failureTimes[initialize], 1004, '其他设备的较新成功不能修复初始化')
+  const own = make(1200)
+  const repaired = uiPreparationProofs(root, input, env, [...rows, later, foreign, own], aliases, validate)
+  assert.equal(uiPreparationRepairs(failure, repaired.proofs, input, repaired.barriers,
+    repaired.failures).failureTimes[initialize], undefined)
+})
 
 test('T15 真实 V8 采集包含未导入文件；缺文件、映射、坏计数与伪造汇总均拒绝',async t => {
   const root = temporary(t), app = path.join(root,'app')
