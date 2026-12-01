@@ -37,8 +37,8 @@ export function uiPreparationStages(result) {
  */
 export function uiPreparationProofs(root, currentInput, environment, rows, caseInputs,
   validate = requireEvidence) {
-  const output = [], barriers = {}, candidates = []
-  if (!environment || !/^[a-f0-9]{64}$/.test(currentInput ?? '')) return { proofs: output, barriers }
+  const output = [], barriers = {}, failures = {}, candidates = []
+  if (!environment || !/^[a-f0-9]{64}$/.test(currentInput ?? '')) return { proofs: output, barriers, failures }
   for (const row of rows) {
     const measured = row.measurement
     if (measured.host !== measurementHost() || measured.environment !== JSON.stringify(environment) ||
@@ -53,7 +53,11 @@ export function uiPreparationProofs(root, currentInput, environment, rows, caseI
         const time = row.recordedAt ?? header?.completedAt ?? measured.startedAt
         if (!Number.isSafeInteger(time) || time <= 0 || time > Date.now())
           throw new Error('UI 准备失败登记时间无效，不能忽略更新失败。')
-        for (const target of targets) barriers[target] = Math.max(barriers[target] ?? 0, time)
+        for (const target of targets) {
+          barriers[target] = Math.max(barriers[target] ?? 0, time)
+          if (!failures[target]) failures[target] = []
+          failures[target].push({ time, runId: measured.runId, simulatorId: measured.simulatorId })
+        }
       }
     }
     if (row.error || negative || !header ||
@@ -63,34 +67,53 @@ export function uiPreparationProofs(root, currentInput, environment, rows, caseI
   }
   // Scan every negative first. Full seal validation is expensive; after the newest
   // valid sources cover both preparation targets, older positives add no evidence.
-  const needed = new Set([initialization, startup])
+  const ownerKey = value => JSON.stringify([value.runId, value.simulatorId])
+  const needed = new Map()
+  for (const target of [initialization, startup]) {
+    for (const failure of failures[target] ?? []) {
+      const key = target + ownerKey(failure)
+      needed.set(key, { target, ...failure, time: Math.max(needed.get(key)?.time ?? 0, failure.time) })
+    }
+    if (!failures[target]?.length) needed.set(target, { target, time: 0 })
+  }
+  const matches = (need, measured, stages) => stages[need.target] > need.time &&
+    (need.time === 0 || typeof need.runId === 'string' && typeof need.simulatorId === 'string' &&
+      need.runId === measured.runId && need.simulatorId === measured.simulatorId)
   candidates.sort((a, b) => b.row.measurement.startedAt - a.row.measurement.startedAt)
   for (const { row, stages: declared } of candidates) {
-    if (!Object.keys(declared).some(key => needed.has(key) && declared[key] > (barriers[key] ?? 0))) continue
+    if (![...needed.values()].some(need => matches(need, row.measurement, declared))) continue
     try {
       const { result } = validate(root, row.run, currentInput, JSON.stringify(environment))
       const stages = uiPreparationStages(result)
       output.push({ status: 'passed', input: currentInput, measuredInput: result.inputHash,
         stages, run: path.relative(root, row.run),
+        runId: row.measurement.runId, simulatorId: row.measurement.simulatorId,
         completedAt: result.completedAt, reportHash: digest([result, row.measurement]) })
-      for (const key of Object.keys(stages)) if (stages[key] > (barriers[key] ?? 0)) needed.delete(key)
+      for (const [key, need] of needed) if (matches(need, row.measurement, stages)) needed.delete(key)
       if (!needed.size) break
     } catch { /* An invalid positive cannot remove any durable negative. */ }
   }
-  return { proofs: output, barriers }
+  return { proofs: output, barriers, failures }
 }
 
-export function uiPreparationRepairs(failure, proofs, currentInput, barriers = {}) {
+export function uiPreparationRepairs(failure, proofs, currentInput, barriers = {}, failures = {}) {
   if (!/^[a-f0-9]{64}$/.test(currentInput ?? '')) return failure
   const remaining = { ...failure.failureTimes }, repairs = [...failure.repairs]
   for (const target of [initialization, startup]) {
     if (barriers[target]) remaining[target] = Math.max(remaining[target] ?? 0, barriers[target])
     const time = remaining[target]
     if (!Number.isSafeInteger(time)) continue
-    const proof = proofs.find(p => p.status === 'passed' && p.input === currentInput &&
-      Number.isSafeInteger(p.stages[target]) && p.stages[target] > time && p.stages[target] <= p.completedAt)
-    if (!proof) continue
-    repairs.push({ target, run: proof.run, startedAt: proof.stages[target], completedAt: proof.completedAt,
+    const origins = failures[target] ?? []
+    // Preparation is device state. Keep unknown/legacy ownership blocked, and
+    // require each failed owned session to have its own later completed repair.
+    if (!origins.length || !origins.some(origin => origin.time === time)) continue
+    const sources = origins.map(origin => proofs.find(p => p.status === 'passed' && p.input === currentInput &&
+      typeof origin.runId === 'string' && typeof origin.simulatorId === 'string' &&
+      p.runId === origin.runId && p.simulatorId === origin.simulatorId &&
+      Number.isSafeInteger(p.stages[target]) && p.stages[target] > origin.time && p.stages[target] <= p.completedAt))
+    if (sources.some(proof => !proof)) continue
+    for (const proof of new Set(sources)) repairs.push({ target, run: proof.run,
+      startedAt: proof.stages[target], completedAt: proof.completedAt,
       reportHash: proof.reportHash, sharedPreparation: true })
     delete remaining[target]
   }

@@ -40,8 +40,13 @@ test('UI 准备结果只修复真实初始化和启动，不修复业务、安�
   const input = 'a'.repeat(64), failure = { repairs: [], errors: [], failureTimes: {
     [initialize]: 100, [startup]: 100, ['case/' + id]: 100,
     'native-install/DictionaryTouch/Release/app': 100, 'native-readback/DictionaryTouch/Release': 100 } }
-  const proof = { status: 'passed', input, stages: uiPreparationStages(result), completedAt: 400, run: 'owned', reportHash: 'b'.repeat(64) }
-  const repaired = uiPreparationRepairs(failure, [proof], input)
+  const owner = { runId: 'session-a', simulatorId: 'device-a' }
+  const origins = Object.fromEntries([initialize, startup].map(target => [target, [{ time: 100, ...owner }]]))
+  const proof = { status: 'passed', input, stages: uiPreparationStages(result), completedAt: 400,
+    run: 'owned', reportHash: 'b'.repeat(64), ...owner }
+  const repair = (value, proofs, barriers = {}, failures = origins) =>
+    uiPreparationRepairs(value, proofs, input, barriers, failures)
+  const repaired = repair(failure, [proof])
   assert.equal(repaired.failureTimes[initialize], undefined)
   assert.equal(repaired.failureTimes[startup], undefined)
   assert.equal(repaired.failureTimes['case/' + id], 100)
@@ -50,7 +55,7 @@ test('UI 准备结果只修复真实初始化和启动，不修复业务、安�
   assert.equal(failure.failureTimes[initialize], 100)
   for (const invalid of [{ ...proof, status: 'failed' }, { ...proof, input: 'c'.repeat(64) },
     { ...proof, stages: { [initialize]: 100 } }, { ...proof, completedAt: 199 }])
-    assert.equal(uiPreparationRepairs(failure, [invalid], input).failureTimes[initialize], 100)
+    assert.equal(repair(failure, [invalid]).failureTimes[initialize], 100)
   assert.equal(uiPreparationRepairs(failure, [proof], undefined), failure)
   assert.equal(uiPreparationRepairs({ ...failure, failureTimes: { [initialize]: 250 } }, [proof], input)
     .failureTimes[initialize], 250)
@@ -58,6 +63,16 @@ test('UI 准备结果只修复真实初始化和启动，不修复业务、安�
     .failureTimes[initialize], 250, '其他 UI 用例的更新准备失败也阻断旧成功')
   assert.equal(uiPreparationRepairs({ ...failure, failureTimes: {} }, [proof], input, { [startup]: 250 })
     .failureTimes[startup], 250, '不能依赖业务套件是否恰好包含该失败用例')
+  assert.equal(repair(failure, [{ ...proof, simulatorId: 'device-b' }]).failureTimes[startup], 100)
+  assert.equal(repair(failure, [{ ...proof, runId: 'session-b' }]).failureTimes[startup], 100)
+  assert.equal(repair(failure, [proof], {}, {}).failureTimes[startup], 100, '归属未知的历史失败不能共享修复')
+  const second = { time: 110, runId: 'session-b', simulatorId: 'device-b' }
+  const mixed = { ...origins, [startup]: [...origins[startup], second] }
+  assert.equal(repair(failure, [proof], { [startup]: 110 }, mixed).failureTimes[startup], 110,
+    '一个设备的成功不能遮蔽另一设备的失败')
+  const both = repair(failure, [proof, { ...proof, ...second, run: 'second' }], { [startup]: 110 }, mixed)
+  assert.equal(both.failureTimes[startup], undefined)
+  assert.equal(both.repairs.filter(p => p.target === startup).length, 2)
 })
 
 test('原生独立编译只修复精确 UI Release 编译键，不跨配置或代替设备和数据验证', () => {
@@ -120,7 +135,7 @@ test('UI 准备扫描保留全部更新失败，只验证补足阶段所需的�
   const root = temporary(t), input = 'a'.repeat(64), env = { sdk: 'fixture' }
   const id = 'DictionaryUITests/DictionaryTouchTests/test00EightOriginalEntries'
   const initialize = 'native-initialize/DictionaryTouch/Release', startup = 'native-startup/DictionaryTouch/Release'
-  const make = (time, status = 'passed') => {
+  const make = (time, status = 'passed', owner = { runId: 'session-a', simulatorId: 'device-a' }) => {
     const run = path.join(root, 'run-' + time)
     fs.mkdirSync(run)
     const result = { status, inputHash: 'b'.repeat(64), configuration: 'Release', executedCases: [id],
@@ -130,7 +145,7 @@ test('UI 准备扫描保留全部更新失败，只验证补足阶段所需的�
       ], ...(status === 'failed' ? { failure: { required: [initialize] } } : {}) }
     fs.writeFileSync(path.join(run, 'result.json'), JSON.stringify(result))
     return { run, measurement: { host: measurementHost(), environment: JSON.stringify(env),
-      startedAt: time, cases: { [id]: 'current-case' } }, recordedStatus: status,
+      startedAt: time, ...owner, cases: { [id]: 'current-case' } }, recordedStatus: status,
       recordedAt: time + 4, ...(status === 'failed' ? { recordedRequired: [initialize] } : {}) }
   }
   const rows = Array.from({ length: 40 }, (_, i) => make(100 + i * 10))
@@ -150,6 +165,15 @@ test('UI 准备扫描保留全部更新失败，只验证补足阶段所需的�
   checked = 0
   assert.equal(uiPreparationProofs(root, input, env, rows, { [id]: ['changed-case'] }, validate).proofs.length, 0)
   assert.equal(checked, 0, '依赖不匹配先拒绝，不用昂贵校验发现同一事实')
+  const foreign = make(1100, 'passed', { runId: 'session-b', simulatorId: 'device-b' })
+  const crossDevice = uiPreparationProofs(root, input, env, [...rows, later, foreign], aliases, validate)
+  const failure = { failureTimes: {}, repairs: [], errors: [] }
+  assert.equal(uiPreparationRepairs(failure, crossDevice.proofs, input, crossDevice.barriers,
+    crossDevice.failures).failureTimes[initialize], 1004, '其他设备的较新成功不能修复初始化')
+  const own = make(1200)
+  const repaired = uiPreparationProofs(root, input, env, [...rows, later, foreign, own], aliases, validate)
+  assert.equal(uiPreparationRepairs(failure, repaired.proofs, input, repaired.barriers,
+    repaired.failures).failureTimes[initialize], undefined)
 })
 
 test('T15 真实 V8 采集包含未导入文件；缺文件、映射、坏计数与伪造汇总均拒绝',async t => {

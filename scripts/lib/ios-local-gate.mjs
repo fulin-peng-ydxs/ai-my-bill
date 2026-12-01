@@ -54,12 +54,10 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     if (snapshot.errors.length) report.isolatedEvidence = snapshot.errors
     const environment = reuse && required.length && (directories.length || partials.length || snapshot.legacyFailures.length) ? readEnvironment() : undefined
     if (new Set(directories).size !== directories.length || directories.includes(directory)) throw new Error('本地证据目录重复或引用自身。')
-    const definitions = new Map(), compilerProofs = []
+    const definitions = new Map(), compilerProofs = [], suiteOwners = new Map(), preparationCache = new Map()
     let currentInputs
     try { currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
     if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs, environment))
-    const preparationProofs = reuse && required.some(s => s.kind === 'ui')
-      ? uiPreparationProofs(root, currentInputs, environment, partials, snapshot.caseInputs) : { proofs: [], barriers: {} }
     for (const evidence of directories) {
       try {
         const candidate = read(path.join(evidence, 'ci-plan.json'))
@@ -82,6 +80,8 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
             if (receipt.startedAt <= (barriers[suite.name] ?? 0)) throw new Error('旧成功不能覆盖后续失败。')
             const primary = receipt.reports.find(r => r.primary && r.role === 'primary')
             const original = primary && read(path.join(evidence,suite.name,primary.path))
+            if (suite.kind === 'ui' && original?.runId && original?.simulatorId)
+              suiteOwners.set(suite.name, JSON.stringify([original.runId, original.simulatorId]))
             const stageProofs = measuredStageProofs(suite, original)
             for (const repair of commonRepairs)
               stageProofs[repair.target] = Math.max(stageProofs[repair.target] ?? 0, repair.startedAt)
@@ -111,11 +111,22 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
       const actual = definitions.get(suite.name)
       const partial = aggregatePartials(root, suite, environment ?? { unverified: true },
         environment ? partials : [], barriers[suite.name],snapshot.caseInputs)
+      const owners = new Set((partial?.proofs ?? []).map(proof => JSON.stringify([proof.runId, proof.simulatorId])))
+      if (suiteOwners.has(suite.name)) owners.add(suiteOwners.get(suite.name))
+      let preparationProofs = { proofs: [], barriers: {}, failures: {} }
+      if (reuse && suite.kind === 'ui' && owners.size) {
+        const key = [...owners].sort().join('|')
+        if (!preparationCache.has(key)) preparationCache.set(key,
+          uiPreparationProofs(root, currentInputs, environment, partials.filter(row =>
+            owners.has(JSON.stringify([row.measurement.runId, row.measurement.simulatorId]))), snapshot.caseInputs))
+        preparationProofs = preparationCache.get(key)
+      }
       const failure = uiPreparationRepairs(compilerStageRepairs(
         partialFailureStatus(root, suite, environment ?? { unverified: true },
           environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
         suite.kind === 'ui' ? preparationProofs.proofs : [], currentInputs,
-        suite.kind === 'ui' ? preparationProofs.barriers : {})
+        suite.kind === 'ui' ? preparationProofs.barriers : {},
+        suite.kind === 'ui' ? preparationProofs.failures : {})
       const passed = actual && isDeepStrictEqual(actual.definition, definition) &&
         !Object.entries(failure.failureTimes).some(([target,time]) => target.startsWith('case/')
           ? time >= actual.startedAt : !(actual.stageProofs?.[target] > time))
