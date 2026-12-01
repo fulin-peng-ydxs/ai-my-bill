@@ -136,6 +136,8 @@ npm run check:ios-app:touch -- --from "$IOS_TOUCH_EVIDENCE" --common-from "$COMM
 
 `native-sqlite` 完整流程已覆盖三阶段成对中断，和 recovery 同时命中时按固定语义归并。独立恢复失败/取消/未完成仍要求其后开始的完整原生验证；所有消费入口同判据，不因归并省略原失败。完整前置及复验限制继续适用。
 
+Swift 用例选测调整运行 [ios-swift-selection.test.mjs](../../scripts/tests/ios-swift-selection.test.mjs)，并联查 ios-measurement 的结果复用与失败屏障回归：无关文本不得建立调用依赖，真实及未知影响不得漏选；选测变化不刷新执行摘要或原报告。机制见[场景依赖](../architecture/ci-verification.md#机制执行输入与场景依赖)。
+
 ### 本地提交、推送和合并
 
 ```bash

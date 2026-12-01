@@ -141,7 +141,6 @@ test('模块格式：明确 ESM 无 CJS 初值，最近 package 与变更前后�
 })
 
 const repository = new URL('../../', import.meta.url).pathname
-const testOnlyDependencyChange = (file, before, after, context = { root: repository }) => classifyDependencyChange(file, before, after, context)
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-verification-policy-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -177,7 +176,7 @@ function lockFixture() {
   }
 }
 
-test('依赖选测：纯测试版本与脚本不启动原生，编译/运行/未知或不完整依赖仍保守命中', () => {
+test('依赖选测：纯测试版本与脚本不启动原生，编译/运行/未知或不完整依赖仍保守命中', t => {
   const r = registry(repository), file = 'app/package.json'
   const before = JSON.parse(fs.readFileSync(path.join(repository, file))), after = structuredClone(before)
   after.devDependencies.jsdom = '27.4.1'
@@ -188,28 +187,37 @@ test('依赖选测：纯测试版本与脚本不启动原生，编译/运行/未
     assert.ok(selected.includes('app-common') && selected.includes('dependency-audit'))
     assert.ok(!selected.includes('native-build') && !selected.includes('native-sqlite'))
   }
+  // Version/lock-graph boundaries use an explicit small build, not repeated full
+  // App AST scans. The real App's two routing profiles and npm graph stay below.
+  const p = fixture(t), context = { root: p.root }
+  const manifest = { dependencies: { vue: '1' }, devDependencies: { vite: '1', jsdom: '1' },
+    scripts: { build: 'vite build', test: 'vitest run' } }
+  p.write(file, manifest)
+  p.write('app/vite.config.ts', 'export default {}')
+  const check = (file, before, after) => classifyDependencyChange(file, before, after, context)
   for (const mutate of [p => p.devDependencies.vite = '99', p => p.dependencies.vue = '99',
   p => p.devDependencies.unknown = '1', p => p.scripts.build = 'other-build']) {
-    const value = structuredClone(after)
+    const value = structuredClone(manifest)
     mutate(value)
-    assert.equal(testOnlyDependencyChange(file, JSON.stringify(before), JSON.stringify(value)), false)
+    assert.equal(check(file, JSON.stringify(manifest), JSON.stringify(value)), false)
   }
   const lock = lockFixture(), changed = structuredClone(lock)
   changed.packages['node_modules/jsdom'].version = '2'
   changed.packages['node_modules/test-leaf'].version = '2'
-  assert.equal(testOnlyDependencyChange('app/package-lock.json', JSON.stringify(lock), JSON.stringify(changed)), true)
+  p.write('app/package-lock.json', lock)
+  assert.equal(check('app/package-lock.json', JSON.stringify(lock), JSON.stringify(changed)), true)
   changed.packages['node_modules/shared'].version = '2'
-  assert.equal(testOnlyDependencyChange('app/package-lock.json', JSON.stringify(lock), JSON.stringify(changed)), false)
+  assert.equal(check('app/package-lock.json', JSON.stringify(lock), JSON.stringify(changed)), false)
   delete changed.packages['node_modules/shared']
-  assert.equal(testOnlyDependencyChange('app/package-lock.json', JSON.stringify(lock), JSON.stringify(changed)), false)
-  assert.equal(testOnlyDependencyChange(file, null, JSON.stringify(after)), false)
-  assert.equal(testOnlyDependencyChange(file, '{broken', JSON.stringify(after)), false)
-  assert.equal(testOnlyDependencyChange(file, '{}', JSON.stringify({ devDependencies: { jsdom: '1' }, scripts: { test: 'vitest' } })), true)
+  assert.equal(check('app/package-lock.json', JSON.stringify(lock), JSON.stringify(changed)), false)
+  assert.equal(check(file, null, JSON.stringify(after)), false)
+  assert.equal(check(file, '{broken', JSON.stringify(after)), false)
+  assert.equal(check(file, '{}', JSON.stringify({ devDependencies: { jsdom: '1' }, scripts: { test: 'vitest' } })), true)
   assert.notEqual(nativeDependencyInput(file, JSON.stringify(before), { root: repository }), nativeDependencyInput(file, JSON.stringify({ ...before, version: '0.2.1' }), { root: repository }))
   const realLock = fs.readFileSync(path.join(repository, 'app/package-lock.json'), 'utf8'), updated = JSON.parse(realLock)
   updated.packages['node_modules/jsdom'].version += '-policy-probe'
   updated.packages[''].devDependencies.jsdom = updated.packages['node_modules/jsdom'].version
-  assert.equal(testOnlyDependencyChange('app/package-lock.json', realLock, JSON.stringify(updated)), true,
+  assert.equal(classifyDependencyChange('app/package-lock.json', realLock, JSON.stringify(updated), { root: repository }), true,
     '实际 npm 锁图中未安装的可选平台分支不误拦纯测试依赖')
 })
 
@@ -675,6 +683,12 @@ test('生效配置：显式配置排除未使用默认项，直接导入及其�
 
 function pageFixture(t) {
   const p = fixture(t)
+  // These positive scope fixtures exercise the reviewed navigation contract;
+  // current unreviewed Swift changes are covered by the fallback cases below.
+  p.write('app/ios/App/UITests/DictionaryTouchTests.swift',
+    execFileSync('git', ['cat-file', 'blob', 'a68f7a17c0f9807fdc666c7a7224ba60df351087'], {
+      cwd: repository, encoding: 'utf8', timeout: 5000
+    }))
   for (const file of ['app/src/main.ts', 'app/src/router/index.ts', 'app/src/views/LedgerView.vue',
     'app/src/views/LedgerEntryPreferenceView.vue', 'app/src/views/ProfileView.vue']) {
     const content = file.endsWith('.vue') ? '<script setup lang="ts">import { value } from "../shared"</script><template><p>page</p></template>' : ''
