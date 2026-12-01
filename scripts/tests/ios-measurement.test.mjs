@@ -105,6 +105,14 @@ test('成功路径等价只承接已审定的检查元数据与失败分类变�
 
 test('无写入键盘前置独立复用，业务证明仍同基线；外部设备或未知前置实现不能拼接',t=>{
   const p=fixture(t,true),time=Date.now()-2000
+  // This positive case requires the reviewed implementation, not whatever the
+  // working tree's shared Swift helpers become. Keep its original digest fixed.
+  const reviewedSwift = execFileSync('git', ['cat-file', 'blob', '45619d02431d3fdf2d2ef93ee622d79944278009'], {
+    cwd: repository, encoding: 'utf8'
+  })
+  assert.equal(swiftCaseInput(reviewedSwift, 'test00DebugKeyboardReady'),
+    'b07652a7828f03bf1f9b07e77612d09654f83cdf08b9cf8b086ec9d4d19507a8')
+  p.write(swiftFile, reviewedSwift)
   makeHashable(p)
   const keyboard='DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady'
   const query={kind:'ui',scenario:'query-cycle'}
