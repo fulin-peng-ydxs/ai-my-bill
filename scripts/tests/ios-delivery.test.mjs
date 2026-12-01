@@ -15,7 +15,8 @@ import { measuredStageProofs, compilerStageRepairs } from '../lib/ios-local-gate
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
-import { uiPreparationStages, uiPreparationRepairs } from '../lib/ios-ui-preparation-proofs.mjs'
+import { uiPreparationStages, uiPreparationRepairs, uiPreparationProofs } from '../lib/ios-ui-preparation-proofs.mjs'
+import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = path.resolve(fileURLToPath(new URL('../..',import.meta.url)))
 
@@ -114,6 +115,42 @@ const temporary = t => {
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   return root
 }
+
+test('UI 准备扫描保留全部更新失败，只验证补足阶段所需的最新成功来源', t => {
+  const root = temporary(t), input = 'a'.repeat(64), env = { sdk: 'fixture' }
+  const id = 'DictionaryUITests/DictionaryTouchTests/test00EightOriginalEntries'
+  const initialize = 'native-initialize/DictionaryTouch/Release', startup = 'native-startup/DictionaryTouch/Release'
+  const make = (time, status = 'passed') => {
+    const run = path.join(root, 'run-' + time)
+    fs.mkdirSync(run)
+    const result = { status, inputHash: 'b'.repeat(64), configuration: 'Release', executedCases: [id],
+      completedAt: time + 4, coverage: [initialize, startup], timings: [
+        { stage: 'initialize', status: 'passed', coverage: [initialize], startedAt: time + 1, finishedAt: time + 2 },
+        { stage: 'test', status: 'passed', coverage: ['case/' + id], startedAt: time + 2, finishedAt: time + 3 }
+      ], ...(status === 'failed' ? { failure: { required: [initialize] } } : {}) }
+    fs.writeFileSync(path.join(run, 'result.json'), JSON.stringify(result))
+    return { run, measurement: { host: measurementHost(), environment: JSON.stringify(env),
+      startedAt: time, cases: { [id]: 'current-case' } }, recordedStatus: status,
+      recordedAt: time + 4, ...(status === 'failed' ? { recordedRequired: [initialize] } : {}) }
+  }
+  const rows = Array.from({ length: 40 }, (_, i) => make(100 + i * 10))
+  let checked = 0
+  const validate = (_root, run) => { checked++; return { result: JSON.parse(fs.readFileSync(path.join(run, 'result.json'))) } }
+  const aliases = { [id]: ['current-case'] }
+  const positive = uiPreparationProofs(root, input, env, rows, aliases, validate)
+  assert.equal(checked, 1, '不能逐份重复校验较旧的同用途成功')
+  assert.equal(positive.proofs[0].measuredInput, 'b'.repeat(64), '保留原输入，不刷新原报告摘要')
+  // Put the latest negative last: early success must never hide it.
+  const later = make(1000, 'failed')
+  checked = 0
+  const blocked = uiPreparationProofs(root, input, env, [...rows, later], aliases, validate)
+  assert.equal(blocked.barriers[initialize], 1004)
+  assert.equal(blocked.proofs.some(p => p.stages[initialize] > blocked.barriers[initialize]), false)
+  assert.equal(checked, 1, '仅启动层仍可取一次来源；初始化仍被更新失败锁定')
+  checked = 0
+  assert.equal(uiPreparationProofs(root, input, env, rows, { [id]: ['changed-case'] }, validate).proofs.length, 0)
+  assert.equal(checked, 0, '依赖不匹配先拒绝，不用昂贵校验发现同一事实')
+})
 
 test('T15 真实 V8 采集包含未导入文件；缺文件、映射、坏计数与伪造汇总均拒绝',async t => {
   const root = temporary(t), app = path.join(root,'app')

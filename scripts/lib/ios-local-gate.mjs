@@ -59,7 +59,7 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     try { currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
     if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs, environment))
     const preparationProofs = reuse && required.some(s => s.kind === 'ui')
-      ? uiPreparationProofs(root, currentInputs, environment, partials) : { proofs: [], barriers: {} }
+      ? uiPreparationProofs(root, currentInputs, environment, partials, snapshot.caseInputs) : { proofs: [], barriers: {} }
     for (const evidence of directories) {
       try {
         const candidate = read(path.join(evidence, 'ci-plan.json'))

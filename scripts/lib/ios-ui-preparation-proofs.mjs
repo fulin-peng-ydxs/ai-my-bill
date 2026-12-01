@@ -35,8 +35,9 @@ export function uiPreparationStages(result) {
  * Every source keeps its original input, time, owned
  * device, seal and readback; no business case, install or dataset phase is shared.
  */
-export function uiPreparationProofs(root, currentInput, environment, rows) {
-  const output = [], barriers = {}
+export function uiPreparationProofs(root, currentInput, environment, rows, caseInputs,
+  validate = requireEvidence) {
+  const output = [], barriers = {}, candidates = []
   if (!environment || !/^[a-f0-9]{64}$/.test(currentInput ?? '')) return { proofs: output, barriers }
   for (const row of rows) {
     const measured = row.measurement
@@ -55,14 +56,25 @@ export function uiPreparationProofs(root, currentInput, environment, rows) {
         for (const target of targets) barriers[target] = Math.max(barriers[target] ?? 0, time)
       }
     }
+    if (row.error || negative || !header ||
+        !Object.keys(measured.cases).every(id => caseInputs?.[id]?.includes(measured.cases[id]))) continue
+    const stages = uiPreparationStages(header)
+    if (Object.keys(stages).length) candidates.push({ row, stages })
+  }
+  // Scan every negative first. Full seal validation is expensive; after the newest
+  // valid sources cover both preparation targets, older positives add no evidence.
+  const needed = new Set([initialization, startup])
+  candidates.sort((a, b) => b.row.measurement.startedAt - a.row.measurement.startedAt)
+  for (const { row, stages: declared } of candidates) {
+    if (!Object.keys(declared).some(key => needed.has(key) && declared[key] > (barriers[key] ?? 0))) continue
     try {
-      if (row.error || negative || !header ||
-          !Object.keys(uiPreparationStages(header)).length) continue
-      const { result } = requireEvidence(root, row.run, currentInput, JSON.stringify(environment))
+      const { result } = validate(root, row.run, currentInput, JSON.stringify(environment))
       const stages = uiPreparationStages(result)
       output.push({ status: 'passed', input: currentInput, measuredInput: result.inputHash,
         stages, run: path.relative(root, row.run),
         completedAt: result.completedAt, reportHash: digest([result, row.measurement]) })
+      for (const key of Object.keys(stages)) if (stages[key] > (barriers[key] ?? 0)) needed.delete(key)
+      if (!needed.size) break
     } catch { /* An invalid positive cannot remove any durable negative. */ }
   }
   return { proofs: output, barriers }
