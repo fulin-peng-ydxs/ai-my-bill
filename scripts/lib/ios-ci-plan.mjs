@@ -371,7 +371,9 @@ export function assertPlan(root, plan) {
 export function assertMeasuredPlan(root, plan, suiteName) {
   const { id, ...body } = plan
   const r = registry(root)
-  if (suiteName && plan.measurementScopes) {
+  // Common suites deliberately have no device scope; retain their strict whole-input check.
+  // An empty scopes object must not reject unchanged common evidence (including final rechecks).
+  if (suiteName && plan.measurementScopes && !remoteSuite(registry(root).suites[suiteName] ?? {})) {
     const suite = plan.suites.find(s => s.name === suiteName)
     const { reasons, name, ...definition } = suite ?? {}
     if (plan.schema !== 1 || plan.execution !== 'local' || id !== digest(body) || !suite ||

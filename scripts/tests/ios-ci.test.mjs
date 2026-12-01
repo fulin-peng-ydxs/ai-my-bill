@@ -19,7 +19,8 @@ import {
   selectSuites,
   changedPaths
 } from '../lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult } from '../lib/ios-ci-run.mjs'
+import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
+  aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
 import { audit, auditDependencies, swiftLock } from '../lib/ios-audit.mjs'
 import { assertScriptReport, assertModePhases, requiredModePhases } from '../lib/ios-test-reports.mjs'
@@ -33,6 +34,68 @@ import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
 
+test('最终汇总复用完整专项且保留原时间、原件和终态绑定', async t => {
+  const p = fixture(t), original = prepare(p, 'secrets', 'original')
+  await executeGroup(p.root, original.directory, 'linux')
+  const sourceFile = path.join(original.directory, 'secrets/receipt.json')
+  const sourceBytes = fs.readFileSync(sourceFile), receipt = JSON.parse(sourceBytes)
+  const final = prepare(p, 'final', 'final-reference')
+  const suite = final.plan.suites.find(item => item.name === 'secrets')
+  const copied = aggregateSuiteReference(p.root, final.directory, final.plan, suite, original.directory)
+  p.write(path.relative(p.root, final.directory) + '/group-linux.json', { plan: final.plan.id, status: 'passed' })
+  assert.equal(copied.startedAt, receipt.startedAt)
+  assert.equal(copied.completedAt, receipt.completedAt)
+  assert.deepEqual(fs.readFileSync(sourceFile), sourceBytes)
+  assert.doesNotThrow(() => validateSuiteEvidence(p.root, final.directory, final.plan, suite, { reuse: true }))
+  p.write(path.relative(p.root, original.directory) + '/group-linux.json', { plan: original.plan.id, status: 'failed' })
+  assert.throws(() => validateSuiteEvidence(p.root, final.directory, final.plan, suite, { reuse: true }), /原件/)
+  p.write(path.relative(p.root, original.directory) + '/group-linux.json', { plan: original.plan.id, status: 'passed' })
+  assert.throws(() => validateSuiteEvidence(p.root, final.directory, final.plan, suite, { reuse: true }), /原件/)
+})
+
+test('最终汇总不能把汇总时间或伪造报告替换原专项，也不接受嵌套汇总', async t => {
+  const p = fixture(t), original = prepare(p, 'secrets', 'original')
+  await executeGroup(p.root, original.directory, 'linux')
+  const final = prepare(p, 'final', 'final-reference')
+  const suite = final.plan.suites.find(item => item.name === 'secrets')
+  const copied = aggregateSuiteReference(p.root, final.directory, final.plan, suite, original.directory)
+  p.write(path.relative(p.root, final.directory) + '/group-linux.json', { plan: final.plan.id, status: 'passed' })
+  const file = path.relative(p.root, final.directory) + '/secrets/receipt.json'
+  p.write(file, { ...copied, startedAt: copied.startedAt + 1, completedAt: copied.completedAt + 1 })
+  assert.throws(() => validateSuiteEvidence(p.root, final.directory, final.plan, suite, { reuse: true }), /范围、时间或报告/)
+  p.write(file, copied)
+  const second = prepare(p, 'final', 'second')
+  assert.throws(() => aggregateSuiteReference(p.root, second.directory, second.plan, suite, final.directory), /嵌套/)
+  const log = path.join(final.directory, 'secrets/secrets.log')
+  fs.writeFileSync(log, 'forged report')
+  copied.reports[0].hash = digest(fs.readFileSync(log))
+  p.write(file, copied)
+  assert.throws(() => validateSuiteEvidence(p.root, final.directory, final.plan, suite, { reuse: true }), /范围、时间或报告/)
+})
+
+test('最终汇总缺少完整专项时拒绝发布，不拿局部结果冒充完整候选', async t => {
+  const p = fixture(t), original = prepare(p, 'secrets', 'original')
+  await executeGroup(p.root, original.directory, 'linux')
+  const output = resultsDirectory(p.root, '.local/ios/tmp/ai-agent/ios-ci-final-missing', true)
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform'), actions = process.env.GITHUB_ACTIONS
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  delete process.env.GITHUB_ACTIONS
+  t.after(() => {
+    Object.defineProperty(process, 'platform', descriptor)
+    if (actions === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = actions
+  })
+  // Recreate the source under the same host identity on Linux too.
+  const receiptFile = path.join(original.directory, 'secrets/receipt.json')
+  const receipt = JSON.parse(fs.readFileSync(receiptFile))
+  fs.writeFileSync(receiptFile, JSON.stringify({ ...receipt, platform: 'darwin', measurementHost: measurementHost() }))
+  assert.throws(() => assembleFinalResult(p.root, output, [original.directory]), /唯一完整专项来源/)
+  assert.deepEqual(fs.readdirSync(output), [])
+  assert.throws(() => assembleFinalResult(p.root, output, [original.directory, original.directory]), /不重复/)
+  process.env.GITHUB_ACTIONS = 'true'
+  assert.throws(() => assembleFinalResult(p.root, output, [original.directory]), /原 macOS/)
+})
+
 test('标准完整原生登记保留原始输入和时间，新失败不能被旧成功覆盖', () => {
   const now = Date.now(), input = 'a'.repeat(64)
   const prerequisite = { status: 'passed', inputHash: input, commonChecks: { input } }
@@ -40,6 +103,10 @@ test('标准完整原生登记保留原始输入和时间，新失败不能被�
     startedAt: now - 100, finishedAt: now - 50,
     commonReuse: { sourceResult: JSON.stringify(prerequisite) } }
   assert.doesNotThrow(() => assertFullRegistrationBinding(result, prerequisite, structuredClone(result)))
+  const touch = { ...result, mode: 'ios-touch' }
+  assert.doesNotThrow(() => assertFullRegistrationBinding(touch, prerequisite, structuredClone(touch)))
+  assert.throws(() => assertFullRegistrationBinding(touch, prerequisite, touch,
+    [{ mode: 'ios-touch', startedAt: now - 40, status: 'failed' }]), /后续失败/)
   for (const changed of [
     { ...result, status: 'failed' }, { ...result, status: 'running' },
     { ...result, cancelled: true }, { ...result, failure: { stage: 'test' } },
