@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from uuid import uuid4
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,9 +29,12 @@ def plain(path):
 
 def download(url, limit):
     # Use the OS curl trust store; do not disable TLS verification or change host certificates.
+    # Immutable release paths can return a cached, expired signed redirect (HTTP 618).
+    # Request a fresh redirect once; archive checksum and all download limits still apply.
+    request_url = url + ('&' if '?' in url else '?') + 'ios-ci-request=' + str(uuid4())
     value = subprocess.check_output(['curl', '--fail', '--silent', '--show-error', '--location',
                                      '--proto', '=https', '--proto-redir', '=https', '--max-time', '30',
-                                     '--max-filesize', str(limit), url], timeout=35)
+                                     '--max-filesize', str(limit), request_url], timeout=35)
     if len(value) > limit:
         raise RuntimeError('Tool download exceeded size limit')
     return value
