@@ -1339,8 +1339,12 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test00PrepareDimensionReport() throws {
-        test00PrepareReportApp()
+        // Scope preparation already navigates to the report. Check readiness after
+        // applying the exact range instead of repeating navigation before it.
         try reportFixtureScope()
+        let dimension = reportControl("report-dimension", label: "维度")
+        XCTAssertTrue(dimension.isEnabled, "报表页面尚未就绪")
+        print("REPORT_TOUCH_APP_READY")
         print("REPORT_DIMENSION_SCOPE_READY")
     }
 
