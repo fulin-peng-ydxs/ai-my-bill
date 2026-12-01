@@ -1586,6 +1586,9 @@ final class DictionaryTouchTests: XCTestCase {
         cancelNativeFile()
         tap("导出数据")
         saveNativeFile(Self.csvFileStem)
+        // 系统文件面板退出与 App 结果显示是两个阶段；不能从 Save 点按返回
+        // 就推定已回到页面，仍保留各自原有的 10 秒等待和整例预算。
+        disappears(app.buttons["DOCPicker.actionButton"])
         appears("已导出", containing: true)
         print("DATA_MANAGEMENT_TOUCH_CSV_SAVED")
     }

@@ -19,7 +19,7 @@ import {
   selectSuites,
   changedPaths
 } from '../lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, runCommand } from '../lib/ios-ci-run.mjs'
+import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult } from '../lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
 import { audit, auditDependencies, swiftLock } from '../lib/ios-audit.mjs'
 import { assertScriptReport, assertModePhases, requiredModePhases } from '../lib/ios-test-reports.mjs'
@@ -29,8 +29,80 @@ import { processCleanup, finishCleanup, descendantGroups } from '../lib/ios-proc
 import { commandScope } from '../lib/ios-process-scope.mjs'
 import { resolveSimctl } from '../lib/ios-simctl.mjs'
 import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
+import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+
+test('标准完整原生登记保留原始输入和时间，新失败不能被旧成功覆盖', () => {
+  const now = Date.now(), input = 'a'.repeat(64)
+  const prerequisite = { status: 'passed', inputHash: input, commonChecks: { input } }
+  const result = { mode: 'ios-smoke', status: 'passed', inputHash: input,
+    startedAt: now - 100, finishedAt: now - 50,
+    commonReuse: { sourceResult: JSON.stringify(prerequisite) } }
+  assert.doesNotThrow(() => assertFullRegistrationBinding(result, prerequisite, structuredClone(result)))
+  for (const changed of [
+    { ...result, status: 'failed' }, { ...result, status: 'running' },
+    { ...result, cancelled: true }, { ...result, failure: { stage: 'test' } },
+    { ...result, inputHash: 'b'.repeat(64) }, { ...result, finishedAt: result.startedAt },
+    { ...result, finishedAt: now + 10000 }
+  ]) assert.throws(() => assertFullRegistrationBinding(changed, prerequisite, changed))
+  assert.throws(() => assertFullRegistrationBinding(result, { ...prerequisite, status: 'failed' }, result))
+  assert.throws(() => assertFullRegistrationBinding(result, prerequisite, { ...result, finishedAt: now - 1 }))
+  for (const status of ['failed', 'running'])
+    assert.throws(() => assertFullRegistrationBinding(result, prerequisite, result,
+      [{ mode: 'ios-smoke', startedAt: now - 40, status }]), /后续失败/)
+  assert.throws(() => assertFullRegistrationBinding(result, prerequisite, result,
+    [{ mode: 'ios-smoke', startedAt: now - 40, status: 'passed', cancelled: true }]), /后续失败/)
+  assert.throws(() => assertFullRegistrationBinding(result, prerequisite, result,
+    [{ mode: 'ios-smoke', status: 'failed' }]), /权威登记损坏/)
+  assert.doesNotThrow(() => assertFullRegistrationBinding(result, prerequisite, result,
+    [{ mode: 'ios-smoke', startedAt: now - 200, status: 'failed' }]))
+})
+
+test('标准完整原生登记拒绝损坏前置和新失败，拒绝后不发布或改写原件', t => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const actions = process.env.GITHUB_ACTIONS
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  delete process.env.GITHUB_ACTIONS
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform)
+    if (actions === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = actions
+  })
+  const p = fixture(t), now = Date.now(), input = 'a'.repeat(64)
+  const { directory: reference, plan } = prepare(p, 'native-sqlite', 'reference')
+  const suite = plan.suites.find(s => s.name === 'native-sqlite')
+  const prerequisite = { status: 'passed', inputHash: input, commonChecks: { input } }
+  const run = path.join(p.root, '.local/ios/tmp/ai-agent/ios-full-proof')
+  const result = { run, mode: 'ios-smoke', status: 'passed', inputHash: input,
+    startedAt: now - 100, finishedAt: now - 50,
+    commonReuse: { sourceResult: JSON.stringify(prerequisite), run: '.local/ios/tmp/ai-agent/ios-command-source' } }
+  const writeState = later => p.write('.local/ios/tmp/ai-agent/ios-verification-state.json',
+    { history: [result, ...later] })
+  p.write(path.relative(p.root, run) + '/result.json', result)
+  const precondition = 'native-sqlite/reports/precondition.json'
+  p.write(path.relative(p.root, reference) + '/' + precondition, prerequisite)
+  const receipt = { plan: plan.id, suite: suite.name, definition: digest(suite), source: plan.source,
+    platform: process.platform, node: process.version, measurementHost: measurementHost(),
+    reports: [{ path: 'reports/precondition.json', role: 'precondition', primary: true,
+      hash: digest(Buffer.from(JSON.stringify(prerequisite))) }] }
+  p.write(path.relative(p.root, reference) + '/native-sqlite/receipt.json', receipt)
+  const original = fs.readFileSync(path.join(run, 'result.json'))
+  const originalPlan = fs.readFileSync(path.join(reference, 'ci-plan.json'))
+  writeState([{ mode: 'ios-smoke', status: 'running', startedAt: now - 40 }])
+  const output = resultsDirectory(p.root, '.local/ios/tmp/ai-agent/ios-ci-import-blocked', true)
+  process.env.GITHUB_ACTIONS = 'true'
+  assert.throws(() => registerFullResult(p.root, output, reference, run), /原 macOS 本机登记/)
+  delete process.env.GITHUB_ACTIONS
+  assert.throws(() => registerFullResult(p.root, output, reference, run), /后续失败/)
+  assert.equal(fs.existsSync(path.join(output, 'ci-plan.json')), false)
+  writeState([])
+  p.write(path.relative(p.root, reference) + '/' + precondition, { ...prerequisite, status: 'failed' })
+  assert.throws(() => registerFullResult(p.root, output, reference, run), /前置原件已变化/)
+  assert.equal(fs.existsSync(path.join(output, 'native-sqlite')), false)
+  assert.deepEqual(fs.readFileSync(path.join(run, 'result.json')), original)
+  assert.deepEqual(fs.readFileSync(path.join(reference, 'ci-plan.json')), originalPlan)
+})
 
 test('键盘前置调试不能冒充业务 CI 套件', () => {
   for (const scenario of ['keyboard-ready','income-note','income-note-after-save']) {

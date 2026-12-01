@@ -10,6 +10,7 @@ import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-p
 export { standaloneCompilerProofs, compilerStageRepairs }
 import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import { aggregatePartials, partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
+import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs } from './ios-ui-preparation-proofs.mjs'
 
 /** Only call after validateSuiteEvidence has checked the sealed original and its actual stage logs.
  * Full Shell reports expose coverage on timings; partial reports additionally declare covered targets.
@@ -29,7 +30,7 @@ export function measuredStageProofs(suite, original) {
         proofs[key + '/app'] = Math.max(proofs[key + '/app'] ?? 0, timing.startedAt)
     }
   }
-  return proofs
+  return { ...proofs, ...uiPreparationStages(original) }
 }
 
 /** Match complete registered local suites, re-reading original evidence through the existing reconciler. */
@@ -56,7 +57,9 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     const definitions = new Map(), compilerProofs = []
     let currentInputs
     try { currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
-    if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs))
+    if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs, environment))
+    const preparationProofs = reuse && required.some(s => s.kind === 'ui')
+      ? uiPreparationProofs(root, currentInputs, environment, partials) : { proofs: [], barriers: {} }
     for (const evidence of directories) {
       try {
         const candidate = read(path.join(evidence, 'ci-plan.json'))
@@ -108,8 +111,11 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
       const actual = definitions.get(suite.name)
       const partial = aggregatePartials(root, suite, environment ?? { unverified: true },
         environment ? partials : [], barriers[suite.name],snapshot.caseInputs)
-      const failure = compilerStageRepairs(partialFailureStatus(root, suite, environment ?? { unverified: true },
-        environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs)
+      const failure = uiPreparationRepairs(compilerStageRepairs(
+        partialFailureStatus(root, suite, environment ?? { unverified: true },
+          environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
+        suite.kind === 'ui' ? preparationProofs.proofs : [], currentInputs,
+        suite.kind === 'ui' ? preparationProofs.barriers : {})
       const passed = actual && isDeepStrictEqual(actual.definition, definition) &&
         !Object.entries(failure.failureTimes).some(([target,time]) => target.startsWith('case/')
           ? time >= actual.startedAt : !(actual.stageProofs?.[target] > time))

@@ -3,12 +3,12 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { createPlan, registry, executionMatrix, assertPlan, remoteSuite } from './lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand } from './lib/ios-ci-run.mjs'
+import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, registerFullResult } from './lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs } from './lib/ios-ci.mjs'
 import { localGate } from './lib/ios-local-gate.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
 import { registryDocumentation } from './lib/ios-ci-docs.mjs'
-import { executeLocalGroup } from './lib/ios-local-delivery.mjs'
+import { executeLocalGroup, rememberLocalResult } from './lib/ios-local-delivery.mjs'
 import { leaseArtifact, finishArtifact, releaseArtifact, registerResultBundles } from './lib/ios-artifacts.mjs'
 
 const root = fs.realpathSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..'))
@@ -55,12 +55,22 @@ try {
           : mode === 'signing-check' ? ['--app','--candidate','--output']
         : mode === 'install-gate' ? ['--input','--output']
         : mode === 'local-gate' ? ['--results','--input']
+        : mode === 'register' ? ['--results','--input','--from']
         : mode === 'result'
             ? ['--results']
             : []
   if (Object.keys(options).some((k) => !allowed.includes(k)))
     throw new Error('参数不适用于该 CI 命令。')
-  if (mode === 'local-gate') {
+  if (mode === 'register') {
+    if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不能登记本机原生结果。')
+    if (!options['--results'] || !options['--input'] || options['--from']?.length !== 1)
+      throw new Error('register 须提供新 --results、参考计划目录 --input 和唯一原件 --from。')
+    const directory = resultsDirectory(root, options['--results'], true)
+    useArtifact(directory, true)
+    registerFullResult(root, directory, options['--input'], options['--from'][0])
+    rememberLocalResult(root, directory)
+    console.log('已复核并登记标准完整原生结果；未执行测试：' + directory)
+  } else if (mode === 'local-gate') {
     if (process.env.GITHUB_ACTIONS === 'true') throw new Error('本地专项核验只能在可信本机执行。')
     if (!options['--results'] || !options['--input']) throw new Error('local-gate 必须提供 --results 与证据清单 --input。')
     const result = localGate(root, resultsDirectory(root, options['--results']), options['--input'])
@@ -176,7 +186,7 @@ try {
     }
   } else
     throw new Error(
-      '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos；result --results PATH。'
+      '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos；register --results NEW_PATH --input REFERENCE_CI --from FULL_RESULT；result --results PATH。'
     )
   }
 } catch (error) {

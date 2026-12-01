@@ -108,7 +108,16 @@ npm run check:ios-app:touch -- --from "$IOS_TOUCH_EVIDENCE" --common-from "$COMM
 
 公共来源可传 `--common-from`；独立编译证明只修复相应源码/探针构建或源资源阶段，不修复单测、恢复或业务，不要求无账本阶段具备业务基线。外层必须成功收尾并释放锁，缓存命中/跳过不算修复；真实来源由完整入口承接，不补写原报告。common/ios-build 新失败或未完成时，先按实际失败阶段局部修复，再使用失败后实际开始的匹配阶段；设备构建与包资源同样约束对应工程结果、完整前置和归档，不要求纯公共检查重做设备阶段。登记损坏先定位，不删除状态或修改旧报告放行。具体消费规则见 [CI 结果机制](../architecture/ci-verification.md#机制结果登记封存与失败屏障)和[公共复用](../architecture/ci-verification.md#机制公共检查复用)。
 
+标准 `check:ios-app:simulator` 使用 `--common-from` 且完整成功，但尚未进入 CI 套件登记时，可复核后登记，不能为补登记重复执行。参考目录必须是同输入的既有本地 CI 计划，含 `native-sqlite` 及同一公共前置；新目录仅汇总原件，不更新执行时间或取得完整候选资格。缺少该关联或核验失败时保持未登记，规则见上述 CI 结果机制。
+
+```bash
+npm run ci:ios-app -- register --results "$IOS_NEW_RESULTS" \
+  --input "$IOS_REFERENCE_CI" --from "$IOS_COMPLETE_NATIVE_RESULT"
+```
+
 设备编译失败可用 `node scripts/ios-app.mjs ios-build --common-from RUN_DIRECTORY` 复用有效公共检查，成功后将新工程结果作为 `--from`。工程前置重验设备构建与资源原日志，只证明实际阶段，不证明安装或业务；不能用模拟器构建替代设备构建。
+
+旧 UI 编译、初始化或启动故障仍阻断时，按具体阶段补验，不为准备层重跑业务组合。独立 `native-build` 仅证明对应的 UI Release 编译；初始化、启动须来自当前有效执行输入和工具链下、外层成功且原件完整的受管 UI 运行。初始化缓存命中不算重做；准备层可独立承接，业务结果仍保持原会话和基线约束，机制见 [CI 结果机制](../architecture/ci-verification.md#机制结果登记封存与失败屏障)。
 
 精确 App 用例失败可使用失败后通过的 common/ios-build 作为前置，目标须在其已核验 Vitest 原报告中明确通过；摘要只有组成功而缺少该用例时，仍需补对应的精确 App 检查。
 

@@ -29,6 +29,15 @@ function temporary(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   return root
 }
+
+test('CSV 保存先核验原生文件面板退出，再验证成功提示，不扩大结果等待', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('func test44DataCsv()'), source.indexOf('func test45DataBackupCancel()'))
+  assert.match(body, /saveNativeFile\(Self.csvFileStem\)[\s\S]*disappears\(app.buttons\["DOCPicker.actionButton"\]\)[\s\S]*appears\("已导出", containing: true\)/)
+  assert.doesNotMatch(body, /timeout:|sleep\(|executionTimeAllowance/)
+  assert.match(body, /cancelNativeFile\(\)/)
+  assert.match(body, /DATA_MANAGEMENT_TOUCH_CSV_SAVED/)
+})
 function cliProject(t) {
   const root = temporary(t)
   for (const file of [

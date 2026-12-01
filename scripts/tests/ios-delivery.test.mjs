@@ -15,8 +15,61 @@ import { measuredStageProofs, compilerStageRepairs } from '../lib/ios-local-gate
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
+import { uiPreparationStages, uiPreparationRepairs } from '../lib/ios-ui-preparation-proofs.mjs'
 
 const repository = path.resolve(fileURLToPath(new URL('../..',import.meta.url)))
+
+test('UI 准备结果只修复真实初始化和启动，不修复业务、安装、缓存或更新失败', () => {
+  const initialize = 'native-initialize/DictionaryTouch/Release'
+  const startup = 'native-startup/DictionaryTouch/Release'
+  const id = 'DictionaryUITests/DictionaryTouchTests/test00EightOriginalEntries'
+  const result = { status: 'passed', configuration: 'Release', executedCases: [id], completedAt: 400,
+    coverage: [initialize, startup], timings: [
+      { stage: 'initialize', status: 'passed', coverage: [initialize], startedAt: 200, finishedAt: 220 },
+      { stage: 'test', status: 'passed', coverage: ['case/' + id], startedAt: 230, finishedAt: 390 }
+    ] }
+  assert.deepEqual(uiPreparationStages(result), { [initialize]: 200, [startup]: 230 })
+  assert.deepEqual(uiPreparationStages({ ...result, coverage: [startup] }), { [startup]: 230 },
+    '缓存初始化即使有计时也不能解除初始化故障')
+  for (const changed of [{ ...result, status: 'failed' }, { ...result, cancelled: true },
+    { ...result, configuration: 'Debug' }, { ...result, failure: { stage: 'test' } },
+    { ...result, executedCases: [] }]) assert.deepEqual(uiPreparationStages(changed), {})
+  assert.equal(uiPreparationStages({ ...result, timings: [result.timings[0],
+    { ...result.timings[1], coverage: [] }] })[startup], undefined)
+  const input = 'a'.repeat(64), failure = { repairs: [], errors: [], failureTimes: {
+    [initialize]: 100, [startup]: 100, ['case/' + id]: 100,
+    'native-install/DictionaryTouch/Release/app': 100, 'native-readback/DictionaryTouch/Release': 100 } }
+  const proof = { status: 'passed', input, stages: uiPreparationStages(result), completedAt: 400, run: 'owned', reportHash: 'b'.repeat(64) }
+  const repaired = uiPreparationRepairs(failure, [proof], input)
+  assert.equal(repaired.failureTimes[initialize], undefined)
+  assert.equal(repaired.failureTimes[startup], undefined)
+  assert.equal(repaired.failureTimes['case/' + id], 100)
+  assert.equal(repaired.failureTimes['native-install/DictionaryTouch/Release/app'], 100)
+  assert.equal(repaired.failureTimes['native-readback/DictionaryTouch/Release'], 100)
+  assert.equal(failure.failureTimes[initialize], 100)
+  for (const invalid of [{ ...proof, status: 'failed' }, { ...proof, input: 'c'.repeat(64) },
+    { ...proof, stages: { [initialize]: 100 } }, { ...proof, completedAt: 199 }])
+    assert.equal(uiPreparationRepairs(failure, [invalid], input).failureTimes[initialize], 100)
+  assert.equal(uiPreparationRepairs(failure, [proof], undefined), failure)
+  assert.equal(uiPreparationRepairs({ ...failure, failureTimes: { [initialize]: 250 } }, [proof], input)
+    .failureTimes[initialize], 250)
+  assert.equal(uiPreparationRepairs(failure, [proof], input, { [initialize]: 250 })
+    .failureTimes[initialize], 250, '其他 UI 用例的更新准备失败也阻断旧成功')
+  assert.equal(uiPreparationRepairs({ ...failure, failureTimes: {} }, [proof], input, { [startup]: 250 })
+    .failureTimes[startup], 250, '不能依赖业务套件是否恰好包含该失败用例')
+})
+
+test('原生独立编译只修复精确 UI Release 编译键，不跨配置或代替设备和数据验证', () => {
+  const input = 'a'.repeat(64), target = 'native-build/DictionaryTouch/Release'
+  const other = ['native-build/App/Debug', 'native-build/DictionaryTouch/Debug',
+    'native-install/DictionaryTouch/Release/app', 'native-initialize/DictionaryTouch/Release', 'case/one']
+  const failure = { failureTimes: Object.fromEntries([target, ...other].map(key => [key, 100])), repairs: [], errors: [] }
+  const proof = { status: 'passed', input, stages: Object.fromEntries([target, ...other].map(key => [key, 200])),
+    completedAt: 300, run: 'compiler', reportHash: 'b'.repeat(64) }
+  const result = compilerStageRepairs(failure, [proof], input)
+  assert.equal(result.failureTimes[target], undefined)
+  for (const key of other) assert.equal(result.failureTimes[key], 100)
+})
 
 test('已校验正式结果只共享当前全输入的类型/资源阶段，不共享安装、数据或旧成功', () => {
   const input='a'.repeat(64), target='check/app-build'
