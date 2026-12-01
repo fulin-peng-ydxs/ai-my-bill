@@ -73,6 +73,30 @@ class SecurityTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 security.release_tool(self.root, 'actionlint')
 
+    def test_download_fresh_redirect_preserves_release_and_limits(self):
+        url = 'https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_checksums.txt'
+        with patch.object(security.subprocess, 'check_output', return_value=b'checksums') as run:
+            self.assertEqual(security.download(url, 1024), b'checksums')
+            self.assertEqual(security.download(url, 1024), b'checksums')
+        first, second = [call.args[0] for call in run.call_args_list]
+        self.assertTrue(first[-1].startswith(url + '?ios-ci-request='))
+        self.assertNotEqual(first[-1], second[-1])
+        for command in [first, second]:
+            self.assertEqual(command[command.index('--max-time') + 1], '30')
+            self.assertEqual(command[command.index('--max-filesize') + 1], '1024')
+            self.assertEqual(command[command.index('--proto') + 1], '=https')
+            self.assertEqual(command[command.index('--proto-redir') + 1], '=https')
+        self.assertEqual(run.call_args.kwargs['timeout'], 35)
+
+    def test_download_failure_and_oversize_remain_failures_without_retry(self):
+        with patch.object(security.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(22, ['curl'])) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                security.download('https://github.com/pinned-release', 4)
+            self.assertEqual(run.call_count, 1)
+        with patch.object(security.subprocess, 'check_output', return_value=b'oversize'):
+            with self.assertRaisesRegex(RuntimeError, 'size limit'):
+                security.download('https://github.com/pinned-release?existing=1', 4)
+
     def test_wrong_version_is_not_executed_as_valid(self):
         with patch.object(security.subprocess, 'check_output', return_value='wrong\n'):
             with self.assertRaisesRegex(RuntimeError, 'version mismatch'):

@@ -683,6 +683,12 @@ test('生效配置：显式配置排除未使用默认项，直接导入及其�
 
 function pageFixture(t) {
   const p = fixture(t)
+  // These positive scope fixtures exercise the reviewed navigation contract;
+  // current unreviewed Swift changes are covered by the fallback cases below.
+  p.write('app/ios/App/UITests/DictionaryTouchTests.swift',
+    execFileSync('git', ['cat-file', 'blob', 'a68f7a17c0f9807fdc666c7a7224ba60df351087'], {
+      cwd: repository, encoding: 'utf8', timeout: 5000
+    }))
   for (const file of ['app/src/main.ts', 'app/src/router/index.ts', 'app/src/views/LedgerView.vue',
     'app/src/views/LedgerEntryPreferenceView.vue', 'app/src/views/ProfileView.vue']) {
     const content = file.endsWith('.vue') ? '<script setup lang="ts">import { value } from "../shared"</script><template><p>page</p></template>' : ''
