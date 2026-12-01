@@ -119,3 +119,22 @@ export function uiPreparationRepairs(failure, proofs, currentInput, barriers = {
   }
   return { ...failure, failureTimes: remaining, repairs }
 }
+
+/** Supplement an already validated complete business result on its own device.
+ * This proves the replacement environment; it does not repair the old device.
+ */
+export function formalUiPreparation(originalStages, proofs, owner) {
+  const stages = { ...originalStages }, repairs = []
+  if (!owner) return { stages, repairs }
+  for (const proof of proofs) {
+    if (JSON.stringify([proof.runId, proof.simulatorId]) !== owner) continue
+    for (const target of [initialization, startup]) {
+      const startedAt = proof.stages[target]
+      if (!Number.isSafeInteger(startedAt) || startedAt <= (stages[target] ?? 0)) continue
+      stages[target] = startedAt
+      repairs.push({ target, run: proof.run, startedAt, completedAt: proof.completedAt,
+        reportHash: proof.reportHash, sharedPreparation: true })
+    }
+  }
+  return { stages, repairs }
+}

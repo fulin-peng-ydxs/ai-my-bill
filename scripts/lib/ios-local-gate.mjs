@@ -10,7 +10,7 @@ import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-p
 export { standaloneCompilerProofs, compilerStageRepairs }
 import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import { aggregatePartials, partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
-import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs } from './ios-ui-preparation-proofs.mjs'
+import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs, formalUiPreparation } from './ios-ui-preparation-proofs.mjs'
 
 /** Only call after validateSuiteEvidence has checked the sealed original and its actual stage logs.
  * Full Shell reports expose coverage on timings; partial reports additionally declare covered targets.
@@ -111,8 +111,8 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
       const actual = definitions.get(suite.name)
       const partial = aggregatePartials(root, suite, environment ?? { unverified: true },
         environment ? partials : [], barriers[suite.name],snapshot.caseInputs)
-      const owners = new Set((partial?.proofs ?? []).map(proof => JSON.stringify([proof.runId, proof.simulatorId])))
-      if (suiteOwners.has(suite.name)) owners.add(suiteOwners.get(suite.name))
+      const owners = suiteOwners.has(suite.name) ? new Set([suiteOwners.get(suite.name)]) :
+        new Set((partial?.proofs ?? []).map(proof => JSON.stringify([proof.runId, proof.simulatorId])))
       let preparationProofs = { proofs: [], barriers: {}, failures: {} }
       if (reuse && suite.kind === 'ui' && owners.size) {
         const key = [...owners].sort().join('|')
@@ -121,6 +121,11 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
             owners.has(JSON.stringify([row.measurement.runId, row.measurement.simulatorId]))), snapshot.caseInputs))
         preparationProofs = preparationCache.get(key)
       }
+      // A complete newer business result may come from a replacement owned device.
+      // Bind its missing preparation to that result's own device, rather than
+      // pretending to repair an old device or transplanting its business baseline.
+      const { stages: stageProofs, repairs: formalPreparation } = formalUiPreparation(
+        actual?.stageProofs, preparationProofs.proofs, actual && suiteOwners.get(suite.name))
       const failure = uiPreparationRepairs(compilerStageRepairs(
         partialFailureStatus(root, suite, environment ?? { unverified: true },
           environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
@@ -129,7 +134,7 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
         suite.kind === 'ui' ? preparationProofs.failures : {})
       const passed = actual && isDeepStrictEqual(actual.definition, definition) &&
         !Object.entries(failure.failureTimes).some(([target,time]) => target.startsWith('case/')
-          ? time >= actual.startedAt : !(actual.stageProofs?.[target] > time))
+          ? time >= actual.startedAt : !(stageProofs[target] > time))
       if (partial?.status === 'passed') {
         const blocked = Object.entries(failure.failureTimes).filter(([target, time]) =>
           !target.startsWith('case/') || partial.proofs.some(proof => target === 'case/' + proof.id && proof.startedAt <= time))
@@ -139,9 +144,10 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
             ? [target.slice(5)] : partial.proofs.map(proof => proof.id)))]
         }
       }
-      report.suites.push(passed ? { suite: suite.name, status: 'passed', ...actual, repairs: failure.repairs,
-        reportHash: failure.repairs.length ? digest([actual.reportHash, failure.repairs]) : actual.reportHash,
-        completedAt: Math.max(actual.completedAt, ...failure.repairs.map(r => r.completedAt)) }
+      const repairs = [...failure.repairs, ...formalPreparation]
+      report.suites.push(passed ? { suite: suite.name, status: 'passed', ...actual, stageProofs, repairs,
+        reportHash: repairs.length ? digest([actual.reportHash, repairs]) : actual.reportHash,
+        completedAt: Math.max(actual.completedAt, ...repairs.map(r => r.completedAt)) }
         : { suite: suite.name, status: 'not-verified', ...partial, blockedBy: failure.failureTimes,
           ...(partial?.status === 'passed' && failure.repairs.length ? { repairs: failure.repairs,
             reportHash: digest([partial.reportHash, failure.repairs]),

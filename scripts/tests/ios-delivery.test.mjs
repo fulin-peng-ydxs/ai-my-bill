@@ -15,10 +15,27 @@ import { measuredStageProofs, compilerStageRepairs } from '../lib/ios-local-gate
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
-import { uiPreparationStages, uiPreparationRepairs, uiPreparationProofs } from '../lib/ios-ui-preparation-proofs.mjs'
+import { uiPreparationStages, uiPreparationRepairs, uiPreparationProofs, formalUiPreparation } from '../lib/ios-ui-preparation-proofs.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = path.resolve(fileURLToPath(new URL('../..',import.meta.url)))
+
+test('完整业务结果只补足自身设备准备，保留真实来源且不代替业务或安装', () => {
+  const initialize = 'native-initialize/DictionaryTouch/Release', startup = 'native-startup/DictionaryTouch/Release'
+  const owner = JSON.stringify(['session-a', 'device-a'])
+  const original = { [startup]: 50, 'case/business': 40 }
+  const proof = { runId: 'session-a', simulatorId: 'device-a', stages: {
+    [initialize]: 100, [startup]: 110, 'case/business': 200, 'native-install/DictionaryTouch/Release/app': 200
+  }, run: 'actual-run', completedAt: 120, reportHash: 'a'.repeat(64) }
+  const result = formalUiPreparation(original, [proof], owner)
+  assert.deepEqual(result.stages, { [initialize]: 100, [startup]: 110, 'case/business': 40 })
+  assert.equal(result.repairs.length, 2)
+  assert.ok(result.repairs.every(row => row.run === proof.run && row.reportHash === proof.reportHash))
+  assert.deepEqual(original, { [startup]: 50, 'case/business': 40 })
+  for (const foreign of [{ ...proof, runId: 'session-b' }, { ...proof, simulatorId: 'device-b' }])
+    assert.deepEqual(formalUiPreparation(original, [foreign], owner), { stages: original, repairs: [] })
+  assert.deepEqual(formalUiPreparation(original, [proof], undefined), { stages: original, repairs: [] })
+})
 
 test('UI 准备结果只修复真实初始化和启动，不修复业务、安装、缓存或更新失败', () => {
   const initialize = 'native-initialize/DictionaryTouch/Release'
