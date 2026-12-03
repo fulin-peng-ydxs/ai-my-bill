@@ -380,6 +380,10 @@ export function assertMeasuredPlan(root, plan, suiteName) {
         digest(definition) !== digest(r.suites[suiteName]) ||
         !equivalentSuiteInputs(root, suite).includes(plan.measurementScopes[suiteName]))
       throw new Error('历史专项的执行输入或定义已失效。')
+    // The coarse full-suite scope omits UI test leaves. Until a complete run issues
+    // per-case bindings, its whole input must also match; native reuse stays scoped.
+    if (suite.kind === 'full' && suite.mode === 'ios-touch' && plan.measurementInput !== measurementInputs(root))
+      throw new Error('完整触摸的测试工程或执行输入已变化。')
     git(root, 'cat-file', '-e', plan.source.commit + '^{commit}')
     return plan
   }

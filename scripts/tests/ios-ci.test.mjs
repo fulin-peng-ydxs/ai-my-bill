@@ -15,6 +15,7 @@ import {
   createPlan,
   digest,
   assertPlan,
+  assertMeasuredPlan,
   registry,
   selectSuites,
   changedPaths
@@ -33,6 +34,16 @@ import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+
+test('完整触摸复用保护整个测试工程，UI 变化不使无关完整原生结果失效', t => {
+  const p = fixture(t)
+  const touch = prepare(p, 'touch', 'touch-scope'), native = prepare(p, 'native-sqlite', 'native-scope')
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, touch.plan, 'touch'))
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, native.plan, 'native-sqlite'))
+  fs.appendFileSync(path.join(p.root, 'app/ios/App/UITests/DictionaryTouchTests.swift'), '\n// Changed UI test input\n')
+  assert.throws(() => assertMeasuredPlan(p.root, touch.plan, 'touch'), /完整触摸/)
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, native.plan, 'native-sqlite'))
+})
 
 test('最终汇总复用完整专项且保留原时间、原件和终态绑定', async t => {
   const p = fixture(t), original = prepare(p, 'secrets', 'original')
