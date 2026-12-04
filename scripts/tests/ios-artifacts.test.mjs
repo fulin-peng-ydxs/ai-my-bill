@@ -286,6 +286,73 @@ test('受保护会话已超过容量时阻止新建，仍保留设备和已有�
   assert.ok(fs.existsSync(file))
 })
 
+test('只读容量准入不依赖无关证据图，清理仍拒绝损坏引用且保护文件不变', t => {
+  const p = fixture(t), kept = p.managed('kept', { protected: true })
+  const broken = '.local/ios/tmp/ai-agent/ios-check-broken/receipt.json'
+  p.write(broken, '{')
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', JSON.stringify({ reference: broken }))
+  const index = path.join(p.root, '.local/ios/maintenance/artifacts.json'), before = fs.readFileSync(index)
+  assert.throws(() => planArtifactCleanup(p.root))
+  assert.deepEqual(assertArtifactSpace(p.root, { createSession: true }), { sessionCount: 0, sessionBytes: 0, releaseBytes: 0 })
+  const archive = p.write('.local/ios/releases/original/App.app/App', 'signed bytes')
+  assert.equal(assertArtifactSpace(p.root, { release: true }).releaseBytes, 12)
+  assert.deepEqual(fs.readFileSync(index), before)
+  assert.equal(fs.readFileSync(archive, 'utf8'), 'signed bytes')
+  assert.ok(fs.existsSync(kept.directory))
+  assert.equal(fs.readFileSync(path.join(p.root, broken), 'utf8'), '{')
+  assert.throws(() => planArtifactCleanup(p.root), '准入不能把损坏引用修成可删除')
+})
+
+test('只读准入计入未登记会话且不纳管，闭合会话不占名额，未知归属仍拒绝', t => {
+  const p = fixture(t)
+  t.mock.method(os, 'homedir', () => p.root)
+  const context = (id, state = 'open') => ({ schema: 1, kind: 'ios-debug', state, appId: 'com.mybill.offline',
+    simulatorId: id, runId: id, name: '我的账单调试-' + id })
+  const a = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', b = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+  p.write('.local/ios/tmp/ai-agent/ios-debug-legacyA/test-context.json', JSON.stringify(context(a)))
+  p.write('Library/Developer/CoreSimulator/Devices/' + a + '/data/file', 'x'.repeat(100))
+  p.write('.local/ios/tmp/ai-agent/ios-debug-legacyB/test-context.json', JSON.stringify(context(b, 'closed')))
+  assert.deepEqual(assertArtifactSpace(p.root, { createSession: true }), { sessionCount: 1, sessionBytes: 100, releaseBytes: 0 })
+  assert.equal(fs.existsSync(path.join(p.root, '.local/ios/maintenance/artifacts.json')), false)
+  p.write('.local/ios/tmp/ai-agent/ios-debug-legacyB/test-context.json', JSON.stringify(context(b)))
+  assert.throws(() => assertArtifactSpace(p.root, { createSession: true }), /数量上限/)
+  p.write('.local/ios/tmp/ai-agent/ios-debug-legacyB/test-context.json', JSON.stringify({ ...context(b), appId: 'unrelated.app' }))
+  assert.throws(() => assertArtifactSpace(p.root, { createSession: true }), /归属/)
+})
+
+test('准入不能将身份变化、回收未完成或计量超时当作零容量', t => {
+  const p = fixture(t), id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+  t.mock.method(os, 'homedir', () => p.root)
+  const rel = '.local/ios/tmp/ai-agent/ios-debug-owned'
+  p.write(rel + '/test-context.json', JSON.stringify({ kind: 'ios-debug', state: 'open', appId: 'com.mybill.offline',
+    runId: id, simulatorId: id, name: '我的账单调试-' + id }))
+  const device = p.write('Library/Developer/CoreSimulator/Devices/' + id + '/data/file', 'kept')
+  const artifact = registerArtifact(p.root, rel, { kind: 'session', active: false })
+  const indexFile = path.join(p.root, '.local/ios/maintenance/artifacts.json'), original = fs.readFileSync(indexFile, 'utf8')
+  let index = JSON.parse(original)
+  index.records.find(r => r.id === artifact).ino++
+  fs.writeFileSync(indexFile, JSON.stringify(index))
+  assert.throws(() => assertArtifactSpace(p.root, { createSession: true }), /身份变化/)
+  index = JSON.parse(original); index.records.find(r => r.id === artifact).state = 'retiring'
+  fs.writeFileSync(indexFile, JSON.stringify(index))
+  assert.throws(() => assertArtifactSpace(p.root, { createSession: true }), /未完成/)
+  fs.writeFileSync(indexFile, original)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now += 6000)
+  assert.throws(() => assertArtifactSpace(p.root, { createSession: true }), /扫描超出预算/)
+  assert.equal(fs.readFileSync(device, 'utf8'), 'kept')
+})
+
+test('发布只读容量准入仍计入原归档与候选并执行原上限，不删除旧包', t => {
+  const p = fixture(t), config = path.join(p.root, 'config/ios-artifacts.json')
+  const policy = JSON.parse(fs.readFileSync(config)); policy.releaseWarningGiB = 0.00000001; policy.releaseStopGiB = 0.0000001
+  fs.writeFileSync(config, JSON.stringify(policy))
+  const a = p.write('.local/ios/releases/original/App.app/App', 'a'.repeat(60))
+  const b = p.write('.local/ios/candidates/pending/App.app/App', 'b'.repeat(60))
+  assert.throws(() => assertArtifactSpace(p.root, { release: true }), /归档上限/)
+  assert.equal(fs.readFileSync(a).length, 60); assert.equal(fs.readFileSync(b).length, 60)
+})
+
 test('每日维护按上海自然日触发，跨午夜首次命令不等满二十四小时', async t => {
   const p = fixture(t)
   let now = Date.parse('2026-11-28T15:59:00Z')
