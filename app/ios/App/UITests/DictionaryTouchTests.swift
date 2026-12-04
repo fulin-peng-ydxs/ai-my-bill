@@ -390,9 +390,15 @@ final class DictionaryTouchTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for:[empty],timeout:3),.completed,"横屏改选前必须清空旧分类：\(observed)")
         }
         // 截图 CGImage 保留原始像素方向；横屏 OCR 必须应用 UIImage 的方向标记。
-        let visibleText: (String) -> CGRect? = { label in
-            let image = XCUIScreen.main.screenshot().image
-            guard let pixels = image.cgImage else { return nil }
+        let visibleFrame: () -> [String: CGRect] = {
+            let screenshot = XCUIScreen.main.screenshot()
+            let diagnostic = FileManager.default.temporaryDirectory.appendingPathComponent("landscape-candidate-\(UUID().uuidString).png")
+            do {
+                try screenshot.pngRepresentation.write(to: diagnostic)
+                print("IOS_CANDIDATE_DIAGNOSTIC=\(diagnostic.path)")
+            } catch { print("IOS_CANDIDATE_DIAGNOSTIC_UNAVAILABLE") }
+            let image = screenshot.image
+            guard let pixels = image.cgImage else { return [:] }
             let handler: VNImageRequestHandler
             switch image.imageOrientation {
             case .up: handler = VNImageRequestHandler(cgImage:pixels,orientation:.up)
@@ -403,13 +409,18 @@ final class DictionaryTouchTests: XCTestCase {
             case .downMirrored: handler = VNImageRequestHandler(cgImage:pixels,orientation:.downMirrored)
             case .leftMirrored: handler = VNImageRequestHandler(cgImage:pixels,orientation:.leftMirrored)
             case .rightMirrored: handler = VNImageRequestHandler(cgImage:pixels,orientation:.rightMirrored)
-            @unknown default: XCTFail("未知截图方向"); return nil
+            @unknown default: XCTFail("未知截图方向"); return [:]
             }
             let request = VNRecognizeTextRequest()
             request.recognitionLanguages = ["zh-Hans", "en-US"]
             request.usesLanguageCorrection = false
-            do { try handler.perform([request]) } catch { return nil }
-            return request.results?.first { $0.topCandidates(1).first?.string == label }?.boundingBox
+            do { try handler.perform([request]) } catch { return [:] }
+            var boxes: [String: CGRect] = [:]
+            for result in request.results ?? [] {
+                guard let text = result.topCandidates(1).first?.string else { continue }
+                if boxes[text] == nil { boxes[text] = result.boundingBox }
+            }
+            return boxes
         }
         let proof = XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         proof.name = "landscape-candidate-before-selection"; proof.lifetime = .keepAlways; add(proof)
@@ -417,28 +428,80 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertTrue(choice.waitForExistence(timeout:3),app.debugDescription)
         // WebKit 键盘平移期间 AX 的布局坐标可能不等于屏幕位置；用可见文字定位，
         // 保留无障碍目标、可点击性及选择后的精确 AX/SQLite 回读，不凭 OCR 判定业务成功。
-        guard let toolbar = visibleText("清除") else { XCTFail("横屏候选工具条不可见"); return }
         let height = app.frame.height
-        let panelTop = max(0,(1 - toolbar.maxY) * height - 10)
+        XCTAssertGreaterThan(app.keyboards.firstMatch.keys.count, 0, "候选操作需要完整软键盘")
+        var scene = visibleFrame()
+        let keyboardFrame = app.keyboards.firstMatch.frame.intersection(app.frame)
+        var keyboardTop = keyboardFrame.minY - app.frame.minY
+        guard !keyboardFrame.isNull && !keyboardFrame.isInfinite && keyboardFrame.width > 0 &&
+            keyboardTop > 0 && keyboardTop < height else {
+            XCTFail("原生键盘边界不可读取：\(keyboardFrame)"); return
+        }
+        let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"])).firstMatch
+        if done.exists {
+            let accessory = done.frame
+            if !accessory.isNull && !accessory.isInfinite && accessory.height > 0 && app.frame.contains(accessory) {
+                keyboardTop = min(keyboardTop, accessory.minY - app.frame.minY)
+            }
+        }
+        guard let initialToolbar = scene["清除"], let initialField = scene["搜索或新增"] else {
+            XCTFail("横屏候选工具条或搜索输入不可见"); return
+        }
+        var panelTop = max(0, (1 - initialToolbar.maxY) * height - 10)
+        var dragSurface = (1 - initialToolbar.midY) * height
+        var above = initialToolbar.midY > initialField.midY
+        var lastField = initialField
+        let candidateBounds: ([String: CGRect]) -> (top: CGFloat, bottom: CGFloat)? = { frame in
+            guard let field = frame["搜索或新增"] else {
+                XCTFail("横屏搜索输入不可见"); return nil
+            }
+            let fieldTop = (1 - field.maxY) * height
+            let fieldBottom = (1 - field.minY) * height
+            let toolbar = frame["清除"]
+            if let toolbar {
+                let toolbarTop = (1 - toolbar.maxY) * height
+                above = toolbarTop < fieldTop
+                guard above || toolbarTop > fieldBottom else {
+                    XCTFail("候选工具条与输入文字重叠"); return nil
+                }
+                panelTop = max(0, toolbarTop - 10)
+                dragSurface = (1 - toolbar.midY) * height
+                lastField = field
+            } else if field.intersection(lastField).isNull {
+                XCTFail("工具条滚出后输入框已迁移，不能沿用旧面板边界"); return nil
+            }
+            // 低高度键盘态的工具条可随候选滚出；缺席时保留已观测的同一面板顶部。
+            let top = toolbar.map { (1 - $0.minY) * height + 6 } ?? panelTop
+            var bottom = min(above ? fieldTop : keyboardTop, keyboardTop) - 6
+            if let save = frame["保存收入"] {
+                let saveTop = (1 - save.maxY) * height
+                if saveTop > top { bottom = min(bottom, saveTop - 6) }
+            }
+            print("IOS_CANDIDATE_BOUNDS \(above ? "above" : "below") top=\(top) bottom=\(bottom) keyboard=\(keyboardTop)")
+            guard panelTop < bottom else { XCTFail("横屏候选没有可见滚动区域：top=\(panelTop) bottom=\(bottom)"); return nil }
+            return (top, bottom)
+        }
         for _ in 0..<3 {
-            if visibleText("工资") != nil { break }
-            guard let field = visibleText("搜索或新增") else { XCTFail("横屏搜索输入不可见"); return }
-            let bottom = (1 - field.maxY) * height - 6
-            // 工具条可能占满当前可见面板；从面板内的空白处拖动，不能从面板与字段之间的间隙开始。
-            let from = max(panelTop + 4,visibleText("清除").map { (1 - $0.midY) * height } ?? panelTop + 12)
-            guard from < bottom else { XCTFail("横屏候选没有可见滚动区域"); return }
+            guard let bounds = candidateBounds(scene), let field = scene["搜索或新增"] else { return }
+            if let visible = scene["工资"] {
+                let center = (1 - visible.midY) * height
+                if center > bounds.top && center < bounds.bottom { break }
+            }
+            // 工具条占满窗口时从其空白表面起拖；不能把面板与输入框之间的间隙当作内容区。
+            let from = min(scene["清除"] == nil ? panelTop + 12 : dragSurface, bounds.bottom - 4)
+            guard from > panelTop else { XCTFail("候选面板没有安全拖动起点"); return }
             let to = max(1,from - 44)
             let origin = app.coordinate(withNormalizedOffset:.zero)
-            origin.withOffset(CGVector(dx:app.frame.width / 2,dy:from)).press(forDuration:0.1,
-                thenDragTo:origin.withOffset(CGVector(dx:app.frame.width / 2,dy:to)),withVelocity:.slow,thenHoldForDuration:0.2)
+            let x = field.midX * app.frame.width
+            origin.withOffset(CGVector(dx:x,dy:from)).press(forDuration:0.1,
+                thenDragTo:origin.withOffset(CGVector(dx:x,dy:to)),withVelocity:.slow,thenHoldForDuration:0.2)
+            scene = visibleFrame()
         }
-        guard let visible = visibleText("工资"), let field = visibleText("搜索或新增") else {
+        guard let visible = scene["工资"], let bounds = candidateBounds(scene) else {
             XCTFail("有界滚动后工资候选仍不可见"); return
         }
-        let top = visibleText("清除").map { (1 - $0.minY) * height + 6 } ?? panelTop
-        let bottom = (1 - field.maxY) * height - 6
         let center = (1 - visible.midY) * height
-        XCTAssertTrue(center > top && center < bottom,"候选实际点击点必须位于工具条下、输入框上")
+        XCTAssertTrue(center > bounds.top && center < bounds.bottom,"候选实际点击点必须位于真实内容区且避开键盘及保存栏")
         XCTAssertTrue(choice.isHittable,app.debugDescription)
         app.coordinate(withNormalizedOffset:CGVector(dx:visible.midX,dy:1 - visible.midY)).tap()
         dismissSearchKeyboard()
