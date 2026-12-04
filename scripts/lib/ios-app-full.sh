@@ -116,6 +116,12 @@ positive_test() {
   shift
   prepare_test "${test_log}" "$@" || return
   phase test "${RECOVERY_COVERAGE:-native-startup/${TEST_SCHEME}/${TEST_CONFIG}}" "${test_log}" || return
+  if [[ "${TEST_SCHEME}" == DictionaryTouch ]]; then
+    # 与局部入口共用原生预启动语义：消耗同一测试启动窗口，不占首个业务用例的 60 秒。
+    : > "${test_log%.log}-app-stdout.log"
+    : > "${test_log%.log}-app-stderr.log"
+    xcrun simctl launch "--stdout=${test_log%.log}-app-stdout.log" "--stderr=${test_log%.log}-app-stderr.log" "${SIMULATOR_ID}" com.mybill.offline > "${test_log%.log}-launch.log" 2>&1 || return
+  fi
   xcodebuild test-without-building -collect-test-diagnostics never "${TEST_ARGS[@]}" > "${test_log}" 2>&1
 }
 

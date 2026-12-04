@@ -2,11 +2,43 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import os from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { simctlOutput, simctlSync } from '../lib/ios-simctl-sync.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
+test('完整 UI 预启动使用原测试启动窗口，保留过滤参数且启动失败不执行用例', t => {
+  const source = fs.readFileSync(path.join(root, 'scripts/lib/ios-app-full.sh'), 'utf8')
+  const body = source.slice(source.indexOf('positive_test() {'), source.indexOf('\nif [[ "${MYBILL_COMMON_REUSED:-}"'))
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-full-prelaunch-')))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  for (const [scheme, launchExit] of [['App', 0], ['DictionaryTouch', 0], ['DictionaryTouch', 17]]) {
+    const log = path.join(dir, scheme + '-' + launchExit + ' test.log')
+    const calls = log + '.calls'
+    const result = spawnSync('bash', ['-s'], {
+      input: `set -euo pipefail
+prepare_test() { TEST_SCHEME="$SCHEME"; TEST_CONFIG=Release; TEST_ARGS=(-only-testing:Original/Target); }
+phase() { printf 'phase|%s|%s\\n' "$1" "$2" >> "$CALLS"; }
+xcrun() { printf 'launch' >> "$CALLS"; printf '|%s' "$@" >> "$CALLS"; printf '\\n' >> "$CALLS"; return "$LAUNCH_EXIT"; }
+xcodebuild() { printf 'test' >> "$CALLS"; printf '|%s' "$@" >> "$CALLS"; printf '\\n' >> "$CALLS"; }
+${body}
+positive_test "$TEST_LOG" -only-testing:Original/Target
+`, env: { ...process.env, CALLS: calls, SCHEME: scheme, LAUNCH_EXIT: String(launchExit), TEST_LOG: log, SIMULATOR_ID: 'owned device' }, encoding: 'utf8'
+    })
+    assert.equal(result.status, launchExit, result.stderr)
+    const lines = fs.readFileSync(calls, 'utf8').trim().split('\n')
+    assert.equal(lines[0], 'phase|test|native-startup/' + scheme + '/Release')
+    const started = lines.filter(line => line.startsWith('test|'))
+    assert.deepEqual(started, launchExit ? [] : ['test|test-without-building|-collect-test-diagnostics|never|-only-testing:Original/Target'])
+    if (scheme === 'DictionaryTouch') {
+      assert.equal(lines[1], 'launch|simctl|launch|--stdout=' + log.replace(/\.log$/, '-app-stdout.log') +
+        '|--stderr=' + log.replace(/\.log$/, '-app-stderr.log') + '|owned device|com.mybill.offline')
+      assert.ok(fs.existsSync(log.replace(/\.log$/, '-launch.log')))
+    } else assert.ok(!lines.some(line => line.startsWith('launch|')))
+  }
+})
+
 test('完整原生入口与局部入口共用可信 simctl 解析，生命周期不重复执行 SDK 包装器且参数完整', t => {
   const source = fs.readFileSync(path.join(root, 'scripts/lib/ios-app-full.sh'), 'utf8')
   const adapter = source.split('# full-simctl-adapter:start')[1].split('# full-simctl-adapter:end')[0]
