@@ -783,8 +783,15 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
       const start = swift.indexOf('private func dismissNativeKeyboard()')
       verify(swift.slice(0, start) + swift.slice(start).replace(check, ''))
     }, check)
-  assert.throws(() => verify(swift.replace('if app.keyboards.firstMatch.exists {', 'if true {')))
-  assert.throws(() => verify(swift.replace('disappears(app.keyboards.firstMatch)', 'app.webViews.firstMatch.swipeUp()')))
+  const mutateDismissal = (before, after) => {
+    const start = swift.indexOf('private func dismissNativeKeyboard()')
+    const end = swift.indexOf('private func searchAndGoToLastPage(', start)
+    const body = swift.slice(start, end)
+    assert.ok(body.includes(before), '负例必须实际改动目标收键盘函数')
+    return swift.slice(0, start) + body.replace(before, after) + swift.slice(end)
+  }
+  assert.throws(() => verify(mutateDismissal('if app.keyboards.firstMatch.exists {', 'if true {')))
+  assert.throws(() => verify(mutateDismissal('disappears(app.keyboards.firstMatch)', 'app.webViews.firstMatch.swipeUp()')))
   assert.throws(() => verify(swift.replace('expectValue(amount, original)', 'expectValue(amount, "")')))
   const target = swift.indexOf('func test16IncomeContinueEdit()')
   assert.throws(() => verify(swift.slice(0,target) + swift.slice(target).replace('expectValue(note, "T6 edited")', '')))
