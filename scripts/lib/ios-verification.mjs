@@ -584,8 +584,33 @@ export function finishFull(root, attempt, error, failedCases = []) {
   const state = readState(root)
   if (state.attempts[attempt.mode]?.run !== attempt.run) throw new Error('验收状态归属变化，拒绝覆盖。')
   const timings = finishPhases(attempt.run, error)
+  const checkpoint = state.attempts[attempt.mode].touchCheckpoint
+  let stageIncident
+  if (attempt.mode === 'ios-touch' && checkpoint) {
+    try {
+      if (!/^\.local\/ios\/tmp\/ai-agent\/native-[A-Za-z0-9]+\/touch-checkpoints\/(?:prepared|touch(?:-[a-z-]+)?)\/checkpoint.json$/.test(checkpoint.path ?? ''))
+        throw new Error('触摸阶段发布路径无效，不能重分类故障次数。')
+      const file = path.join(root, checkpoint.path), raw = fs.readFileSync(file), meta = JSON.parse(raw)
+      if (fs.realpathSync(file) !== file || digest(raw) !== checkpoint.hash ||
+          meta.attempt !== path.relative(root, attempt.run) || meta.input !== attempt.inputHash ||
+          meta.fingerprint !== attempt.fingerprint || meta.index !== checkpoint.index || meta.stage !== checkpoint.stage)
+        throw new Error('触摸阶段发布不完整，保留失败。')
+      const completed = state.history.filter(row => row.run !== attempt.run && row.mode === attempt.mode &&
+        row.fingerprint === attempt.fingerprint && row.status === 'passed' && row.finishedAt < attempt.startedAt)
+        .at(-1)?.finishedAt ?? 0
+      const incident = 'touch-stage/' + completed + '/' + checkpoint.index
+      const prior = state.history.filter(row => row.run !== attempt.run && row.mode === attempt.mode &&
+        row.fingerprint === attempt.fingerprint && row.incident === incident)
+      stageIncident = { touchCheckpoint: checkpoint, initialIncident: attempt.incident, initialRetry: attempt.retry,
+        incident, retry: Math.max(prior.length, ...prior.map(row => (row.retry ?? 0) + 1), 0) }
+    } catch (checkpointError) {
+      error = error ? new AggregateError([error, checkpointError], '验收失败且阶段发布无效') : checkpointError
+      stageIncident = { invalidTouchCheckpoint: checkpoint }
+    }
+  }
   const result = {
     ...attempt,
+    ...stageIncident,
     status: error ? 'failed' : 'passed',
     finishedAt: Date.now(),
     failedCases,

@@ -8,6 +8,7 @@ import { requiredModePhases, assertModePhases, assertScriptReport } from './ios-
 import { coverageReport } from './ios-coverage.mjs'
 import { assertEvidenceTerminal, assertTerminalRecord } from './ios-evidence-terminal.mjs'
 import { standaloneCompilerProofs } from './ios-compiler-proofs.mjs'
+import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const host = () => [process.version, process.platform, process.arch, release()].join('/')
@@ -202,6 +203,7 @@ export function readCommonChecks(root, directory, currentInput = inputHash(root)
   const appTests = vitestTargets(JSON.parse(raw(tests.report)), root)
   if (phases.some(phase => phase.finishedAt > result.finishedAt)) throw new Error('公共检查阶段晚于原执行终态。')
   const repairs = validateCommonReuse(root, result, raw, currentInput)
+  validateTouchReuse(root, result)
   const terminal = assertEvidenceTerminal(root, result, { completedAt: result.finishedAt }, result.mode, { requireCleanup: true })
   if (terminal.common?.run !== path.relative(root, run) || terminal.common?.input !== proof.input)
     throw new Error('公共检查外层命令与原执行结果不匹配。')

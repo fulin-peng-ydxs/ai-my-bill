@@ -23,6 +23,7 @@ import {
   sourceHash
 } from './lib/ios-debug.mjs'
 import {
+  readState,
   verificationHash,
   inputHash,
   requireEvidenceSet,
@@ -799,7 +800,7 @@ async function main(args) {
       )
     for (let i = 1; i < args.length; i += 2) {
       if (
-        !['--session', '--from', '--common-from'].includes(args[i]) ||
+        !['--session', '--from', '--common-from', '--resume-from'].includes(args[i]) ||
         !args[i + 1] ||
         (args[i] !== '--from' && Object.hasOwn(options, args[i]))
       )
@@ -811,6 +812,8 @@ async function main(args) {
       throw new Error('完整验收前必须先通过局部验证，并用 --from RUN_DIRECTORY 指定成功证据。')
     if (!guarded && (evidencePaths.length || options['--session'])) throw new Error('工程入口不接受设备或局部过滤。')
     const session = options['--session'] ? readSession(temporary, options['--session']) : undefined
+    if (options['--resume-from'] && (args[0] !== 'ios-touch' || !session))
+      throw new Error('--resume-from 仅用于同一受管会话的完整触摸续验。')
     const scriptPath = path.join(root, 'scripts/lib/ios-app-full.sh')
     const script = fs.readFileSync(scriptPath, 'utf8')
     // Shell 会逐段读取脚本；用校验后的不可变输入，避免运行中编辑文件造成偏移/解析错误。
@@ -818,6 +821,9 @@ async function main(args) {
     const toolchain = guarded ? await nativeToolchain() : undefined
     const fingerprint = guarded ? verificationHash(root, toolchain) : undefined
     const evidence = guarded ? requireEvidenceSet(root, evidencePaths, inputHash(root), toolchain) : undefined
+    const touchResume = options['--resume-from']
+      ? (await import('./lib/ios-touch-checkpoints.mjs')).readTouchResume(root, options['--resume-from'], session.directory, fingerprint, toolchain)
+      : undefined
     const attempt = guarded
       ? beginFull(root, args[0], evidence, fingerprint, process.pid, {
           inputHash: inputHash(root),
@@ -830,6 +836,14 @@ async function main(args) {
           startedAt: Date.now(),
           run: ownedTemporary(temporary, 'ios-command-')
         }
+    if (touchResume) {
+      attempt.touchResume = touchResume
+      const state = readState(root)
+      state.attempts[args[0]] = attempt
+      state.history = state.history.map(row => row.run === attempt.run ? attempt : row)
+      writeJson(path.join(temporary, 'ios-verification-state.json'), state)
+      writeJson(path.join(attempt.run, 'result.json'), attempt)
+    }
     if (guarded && retentionEnabled) {
       const relative = path.relative(root, attempt.run)
       artifactIds.push(registerArtifact(root, relative, { kind: 'log', input: artifactInput }))
@@ -1147,7 +1161,7 @@ try {
         const cacheInputs = builds ? ['.local/ios/DerivedData', '.local/ios/SourcePackages'] :
           packagedResources ? ['.local/ios/DerivedData'] : []
         artifactLeases.push(...leaseArtifactInputs(root, [...cacheInputs,
-          ...args.flatMap((argument, index) => ['--from', '--common-from'].includes(argument) && args[index + 1]
+          ...args.flatMap((argument, index) => ['--from', '--common-from', '--resume-from'].includes(argument) && args[index + 1]
             ? [path.relative(root, path.resolve(args[index + 1]))] : []),
           ...(args.includes('--session') ? [path.relative(root, path.resolve(args[args.indexOf('--session') + 1]))] : [])]))
         // Maintenance failures cannot turn an executed test into success or hide its primary failure.

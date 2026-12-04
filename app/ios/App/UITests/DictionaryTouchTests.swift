@@ -208,7 +208,8 @@ final class DictionaryTouchTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = original }
         // 受管脚本已把 App 置前台时，setUp 不会走 launch 分支；仍需激活冷 WebKit。
         activateWebContent()
-        appears("记一笔", timeout: 20)
+        let heading = app.staticTexts.matching(NSPredicate(format: "label == %@", "记一笔")).firstMatch
+        XCTAssertTrue(heading.exists || heading.waitForExistence(timeout: 20), "记账页标题未就绪")
         let price = app.textFields.matching(NSPredicate(format:"identifier == %@ OR label == %@","expense-unit-price","单价")).firstMatch
         for orientation in [UIDeviceOrientation.portrait,.landscapeLeft] {
             if XCUIDevice.shared.orientation != orientation { XCUIDevice.shared.orientation = orientation }
@@ -221,12 +222,8 @@ final class DictionaryTouchTests: XCTestCase {
             let search = app.searchFields.firstMatch
             XCTAssertTrue(search.exists || search.waitForExistence(timeout: 3))
             if orientation == .landscapeLeft { expectValue(search,"中文输入") }
-            if orientation == .portrait {
-                // 空框沿用键盘前置的正文点按；横屏已有查询，不再查找隐藏的占位文字。
-                tapVisibleText("搜索账目", containing: true)
-            } else {
-                search.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            }
+            // 使用已读取的真实搜索控件；低对比度占位文字不作为输入会话的前置条件。
+            search.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(app.keyboards.firstMatch.exists || app.keyboards.firstMatch.waitForExistence(timeout: 3))
             if orientation == .portrait {
                 // 系统引导优先读原生 UIKit 文本/按钮；没有引导时不做整屏 OCR。

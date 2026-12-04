@@ -262,6 +262,8 @@ export function suiteMeasurement(root, suite) {
   const capacity = suite.kind === 'scenario' && /^scale-\d+$/.test(suite.scenario)
   if (capacity)
     inputs.push('config/ios-simulator-performance.json', 'scripts/lib/ios-simulator-performance.mjs')
+  if (suite.kind === 'full' && suite.mode === 'ios-touch')
+    inputs.push('scripts/lib/ios-touch-checkpoints.mjs')
   return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'), false, capacity, boot,
     undefined, false, suite.kind === 'full' && suite.mode === 'ios-smoke')
 }

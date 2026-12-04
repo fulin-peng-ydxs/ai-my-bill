@@ -174,6 +174,10 @@ JS
     fi
   }
   # full-simctl-adapter:end
+  TOUCH_RESUME_INDEX=-1
+  if [[ "${MODE}" == ios-touch ]]; then
+    TOUCH_RESUME_INDEX="$(node scripts/lib/ios-touch-checkpoints.mjs status "${MYBILL_FULL_ATTEMPT}")"
+  fi
   if [[ -n "${MYBILL_FULL_SESSION:-}" ]]; then
     # 借用只限本仓库明确打开的调试会话；独立校验后才允许结束/卸载其中的合成测试 App。
     SESSION_INFO="$(node --input-type=module - "${MYBILL_FULL_SESSION}" "${RUN_DIRECTORY}/inspect" <<'JS'
@@ -193,7 +197,8 @@ JS
     SIMULATOR_STATE="$(node -e 'console.log(JSON.parse(process.argv[1]).state)' "${SESSION_INFO}")"
     xcrun simctl bootstatus "${SIMULATOR_ID}" -b > "${RUN_DIRECTORY}/boot.log" 2>&1
     INSTALLED="$(xcrun simctl listapps "${SIMULATOR_ID}" | plutil -convert json -o - - | node -e 'let s=""; process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(Boolean(JSON.parse(s)["com.mybill.offline"])))')"
-    # 与局部入口共用归属校验；完整流程明确冷重置，卸载成功后失效旧登记，不能留下误拦后续调试的回执。
+    # 续验保留安装，恢复前另核验同一会话、实际 App 和沙盒归属。
+    if [[ "${TOUCH_RESUME_INDEX}" == -1 ]]; then
     node --input-type=module - "${MYBILL_FULL_SESSION}" "${SIMULATOR_ID}" "${INSTALLED}" "${RUN_DIRECTORY}/reset-stop" <<'JS'
 import { execFileSync } from 'node:child_process'
 import { simctlSync, simctlOutput } from './scripts/lib/ios-simctl-sync.mjs'
@@ -220,6 +225,7 @@ await inspectInstallation(session, container, hash, async (lease, mode) => {
 if (installed) sim('uninstall', session.context.simulatorId, APP_ID)
 forgetInstallation(session)
 JS
+    fi
     echo "完整验收借用本轮设备 ${SIMULATOR_ID}；重置合成 App 数据，退出时关闭设备运行并保留会话。"
   else
     SIMULATOR_ID="$(xcrun simctl create '我的账单离线原生测试' com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro-Max com.apple.CoreSimulator.SimRuntime.iOS-27-0)"
@@ -233,6 +239,7 @@ JS
   XCODE_ARGUMENTS=("${XCODE_COMMON_ARGUMENTS[@]}" -scheme App)
   # 先完成首次运行时/正式账本初始化，再由 XCTest 重新启动宿主，分离环境准备和测试。
   # 这不是冷启动性能验收；readyWebView 的 20 秒和单用例 60 秒预算保持不变。
+  if [[ "${TOUCH_RESUME_INDEX}" == -1 ]]; then
   prepare_test "${RUN_DIRECTORY}/prepare.log" "${XCODE_ARGUMENTS[@]}" -destination "platform=iOS Simulator,id=${SIMULATOR_ID}"
   phase initialize native-initialize/App/Debug "${RUN_DIRECTORY}/prepare-host.log"
   : > "${RUN_DIRECTORY}/prepare-app-stdout.log"
@@ -242,12 +249,8 @@ JS
   PREPARE_CONTAINER="$(xcrun simctl get_app_container "${SIMULATOR_ID}" com.mybill.offline data)"
   python3 scripts/fixtures/dictionary-touch.py wait-initialized "${PREPARE_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/unused-receipt.json" > "${RUN_DIRECTORY}/prepare-host.log" 2>&1
   xcrun simctl terminate "${SIMULATOR_ID}" com.mybill.offline
+  fi
   if [[ "${MODE}" == ios-touch ]]; then
-    # 正式生命周期先创建空账本；夹具仅写本轮模拟器、进程关闭后的文件，不启用 T6 保存。
-    if ! positive_test "${RUN_DIRECTORY}/touch-initialize.log" "${XCODE_ARGUMENTS[@]}" -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:NativeTests/NativeSqliteTests/testBundledEntryAndNativeSqliteBridge -resultBundlePath "${RUN_DIRECTORY}/touch-initialize.xcresult"; then
-      tail -60 "${RUN_DIRECTORY}/touch-initialize.log" >&2
-      exit 1
-    fi
     stop_owned_app() {
       local stop_log="$1"
       local termination_status=0
@@ -260,6 +263,18 @@ JS
       # XCTest 安装校验/重启可能搬迁沙盒；每组回读和下一组夹具都使用停止后的实际路径。
       APP_CONTAINER="$(xcrun simctl get_app_container "${SIMULATOR_ID}" com.mybill.offline data)"
     }
+    checkpoint_touch() {
+      # 未借用受管会话的旧入口仍执行全部阶段，不生成可续验状态。
+      if [[ -z "${MYBILL_FULL_SESSION:-}" ]]; then return; fi
+      node scripts/lib/ios-touch-checkpoints.mjs publish "${MYBILL_FULL_ATTEMPT}" "${RUN_DIRECTORY}" "$1" "${MYBILL_FULL_SESSION}" "${APP_CONTAINER}" "$(xcrun simctl get_app_container "${SIMULATOR_ID}" com.mybill.offline app)"
+    }
+    if [[ "${TOUCH_RESUME_INDEX}" == -1 ]]; then
+    # 正式生命周期先创建空账本；夹具仅写本轮模拟器、进程关闭后的文件，不启用 T6 保存。
+    if ! positive_test "${RUN_DIRECTORY}/touch-initialize.log" "${XCODE_ARGUMENTS[@]}" -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:NativeTests/NativeSqliteTests/testBundledEntryAndNativeSqliteBridge -resultBundlePath "${RUN_DIRECTORY}/touch-initialize.xcresult"; then
+      tail -60 "${RUN_DIRECTORY}/touch-initialize.log" >&2
+      exit 1
+    fi
+
     stop_owned_app "${RUN_DIRECTORY}/touch-stop.log"
     # 在本轮空模拟器上证明两个直接测试入口没有清单时会拒绝，且不会写入业务数据。
     assert_unowned_rejected() {
@@ -293,6 +308,12 @@ JS
     # 在字典/偏好等业务触摸前保存同一安装的清空参照，T12 不从已修改的账本猜默认值。
     python3 scripts/fixtures/dictionary-touch.py capture-data-defaults "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-data-fixture.json"
     python3 scripts/fixtures/dictionary-touch.py prepare "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
+    checkpoint_touch prepared
+    else
+      stop_owned_app "${RUN_DIRECTORY}/resume-stop.log"
+      node scripts/lib/ios-touch-checkpoints.mjs restore "${MYBILL_FULL_ATTEMPT}" "${RUN_DIRECTORY}" "${APP_CONTAINER}" "$(xcrun simctl get_app_container "${SIMULATOR_ID}" com.mybill.offline app)"
+    fi
+    if (( TOUCH_RESUME_INDEX < 1 )); then
     if ! positive_test "${RUN_DIRECTORY}/touch.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -skip-testing:DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady -skip-testing:DictionaryUITests/DictionaryTouchTests/test11ProductLastPage -skip-testing:DictionaryUITests/DictionaryTouchTests/test12MergeLastPageProduct -skip-testing:DictionaryUITests/DictionaryTouchTests/test13UnitLastPage -skip-testing:DictionaryUITests/DictionaryTouchTests/test14DisableLastPageUnit -skip-testing:DictionaryUITests/DictionaryTouchTests/test15ExpensePrepareSave -skip-testing:DictionaryUITests/DictionaryTouchTests/test15ExpenseRestart -skip-testing:DictionaryUITests/DictionaryTouchTests/test15ExpenseWriteReopen -skip-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeAConfigure -skip-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeBSaveContinue -skip-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeCFocusHandoff -skip-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeContinueEdit -skip-testing:DictionaryUITests/DictionaryTouchTests/test17ExpenseTemplateUpsert -skip-testing:DictionaryUITests/DictionaryTouchTests/test18ExpenseTemplateFill -skip-testing:DictionaryUITests/DictionaryTouchTests/test19DisableTemplateUnit -skip-testing:DictionaryUITests/DictionaryTouchTests/test20TemplateFallbackRemove -skip-testing:DictionaryUITests/DictionaryTouchTests/test21IncomeTemplateCycle -skip-testing:DictionaryUITests/DictionaryTouchTests/test22PrepareDualDrafts -skip-testing:DictionaryUITests/DictionaryTouchTests/test23SaveThemePreference -skip-testing:DictionaryUITests/DictionaryTouchTests/test24RelaunchPersonalState -skip-testing:DictionaryUITests/DictionaryTouchTests/test25ResetPreferencesKeepsDrafts -skip-testing:DictionaryUITests/DictionaryTouchTests/test26AdjustmentCreate -skip-testing:DictionaryUITests/DictionaryTouchTests/test27AdjustmentLimits -skip-testing:DictionaryUITests/DictionaryTouchTests/test28SourceTrashRestore -skip-testing:DictionaryUITests/DictionaryTouchTests/test29LinkedPurgeCancelConfirm -skip-testing:DictionaryUITests/DictionaryTouchTests/test30AutomaticCleanup -skip-testing:DictionaryUITests/DictionaryTouchTests/test31LedgerPagingSearch -skip-testing:DictionaryUITests/DictionaryTouchTests/test32LedgerFilterReset -skip-testing:DictionaryUITests/DictionaryTouchTests/test33LedgerEditReturn -skip-testing:DictionaryUITests/DictionaryTouchTests/test34LedgerUnicodeInput -skip-testing:DictionaryUITests/DictionaryTouchTests/test35LedgerUnicodePaste -skip-testing:DictionaryUITests/DictionaryTouchTests/test36ReportOverview -skip-testing:DictionaryUITests/DictionaryTouchTests/test37ReportTimeGrains -skip-testing:DictionaryUITests/DictionaryTouchTests/test38ReportDrillReturn -skip-testing:DictionaryUITests/DictionaryTouchTests/test39ReportComparison -skip-testing:DictionaryUITests/DictionaryTouchTests/test37ReportTimeGrainsQuarterYear -skip-testing:DictionaryUITests/DictionaryTouchTests/test36ReportTimePreparation -skip-testing:DictionaryUITests/DictionaryTouchTests/test00PrepareReportApp -skip-testing:DictionaryUITests/DictionaryTouchTests/test40ExpenseDimensionGroups -skip-testing:DictionaryUITests/DictionaryTouchTests/test41ExpenseDimensionAnalysis -skip-testing:DictionaryUITests/DictionaryTouchTests/test42IncomeDimensions -skip-testing:DictionaryUITests/DictionaryTouchTests/test43QualityThresholdDrill -skip-testing:DictionaryUITests/DictionaryTouchTests/test00PrepareDimensionReport -skip-testing:DictionaryUITests/DictionaryTouchTests/test40ExpensePaymentChannels -skip-testing:DictionaryUITests/DictionaryTouchTests/test40ExpenseLocations -skip-testing:DictionaryUITests/DictionaryTouchTests/test41ExpenseFrequencyQuality -skip-testing:DictionaryUITests/DictionaryTouchTests/test42IncomePayerName -skip-testing:DictionaryUITests/DictionaryTouchTests/test42IncomeFrequency -skip-testing:DictionaryUITests/DictionaryTouchTests/test45DataBackupCancel -skip-testing:DictionaryUITests/DictionaryTouchTests/test44DataCsv -skip-testing:DictionaryUITests/DictionaryTouchTests/test45DataBackupSave -skip-testing:DictionaryUITests/DictionaryTouchTests/test46DataWrongPassword -skip-testing:DictionaryUITests/DictionaryTouchTests/test47DataRestorePreviewCancel -skip-testing:DictionaryUITests/DictionaryTouchTests/test48DataRestoreConfirm -skip-testing:DictionaryUITests/DictionaryTouchTests/test49DataClearCancelConfirm -skip-testing:DictionaryUITests/DictionaryTouchTests/test50DataExternalRestore -skip-testing:DictionaryUITests/DictionaryTouchTests/test54InternalSnapshotRecovery -skip-testing:DictionaryUITests/DictionaryTouchTests/test55StartupSnapshotRecovery -resultBundlePath "${RUN_DIRECTORY}/touch.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch.log" >&2
       exit 1
@@ -301,6 +322,9 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-final-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-readback.log"
+    checkpoint_touch touch
+    fi
+    if (( TOUCH_RESUME_INDEX < 2 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-paging "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-paging.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test11ProductLastPage -only-testing:DictionaryUITests/DictionaryTouchTests/test12MergeLastPageProduct -only-testing:DictionaryUITests/DictionaryTouchTests/test13UnitLastPage -only-testing:DictionaryUITests/DictionaryTouchTests/test14DisableLastPageUnit -resultBundlePath "${RUN_DIRECTORY}/touch-paging.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-paging.log" >&2
@@ -309,6 +333,9 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-paging-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-paging-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-paging "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-paging-readback.log"
+    checkpoint_touch touch-paging
+    fi
+    if (( TOUCH_RESUME_INDEX < 3 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-entry "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-entry.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady -only-testing:DictionaryUITests/DictionaryTouchTests/test15ExpensePrepareSave -only-testing:DictionaryUITests/DictionaryTouchTests/test15ExpenseRestart -only-testing:DictionaryUITests/DictionaryTouchTests/test15ExpenseWriteReopen -only-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeAConfigure -only-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeBSaveContinue -only-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeCFocusHandoff -only-testing:DictionaryUITests/DictionaryTouchTests/test16IncomeContinueEdit -resultBundlePath "${RUN_DIRECTORY}/touch-entry.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-entry.log" >&2
@@ -317,6 +344,9 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-entry-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-entry-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-entry "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-entry-readback.log"
+    checkpoint_touch touch-entry
+    fi
+    if (( TOUCH_RESUME_INDEX < 4 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-personal "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-personal.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test17ExpenseTemplateUpsert -only-testing:DictionaryUITests/DictionaryTouchTests/test18ExpenseTemplateFill -only-testing:DictionaryUITests/DictionaryTouchTests/test19DisableTemplateUnit -only-testing:DictionaryUITests/DictionaryTouchTests/test20TemplateFallbackRemove -only-testing:DictionaryUITests/DictionaryTouchTests/test21IncomeTemplateCycle -only-testing:DictionaryUITests/DictionaryTouchTests/test22PrepareDualDrafts -only-testing:DictionaryUITests/DictionaryTouchTests/test23SaveThemePreference -only-testing:DictionaryUITests/DictionaryTouchTests/test24RelaunchPersonalState -only-testing:DictionaryUITests/DictionaryTouchTests/test25ResetPreferencesKeepsDrafts -resultBundlePath "${RUN_DIRECTORY}/touch-personal.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-personal.log" >&2
@@ -325,6 +355,9 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-personal-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-personal-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-personal "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-personal-readback.log"
+    checkpoint_touch touch-personal
+    fi
+    if (( TOUCH_RESUME_INDEX < 5 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-lifecycle "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-lifecycle.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test26AdjustmentCreate -only-testing:DictionaryUITests/DictionaryTouchTests/test27AdjustmentLimits -only-testing:DictionaryUITests/DictionaryTouchTests/test28SourceTrashRestore -only-testing:DictionaryUITests/DictionaryTouchTests/test29LinkedPurgeCancelConfirm -only-testing:DictionaryUITests/DictionaryTouchTests/test30AutomaticCleanup -resultBundlePath "${RUN_DIRECTORY}/touch-lifecycle.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-lifecycle.log" >&2
@@ -333,6 +366,9 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-lifecycle-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-lifecycle-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-lifecycle "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-lifecycle-readback.log"
+    checkpoint_touch touch-lifecycle
+    fi
+    if (( TOUCH_RESUME_INDEX < 6 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-query "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-query.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test31LedgerPagingSearch -only-testing:DictionaryUITests/DictionaryTouchTests/test32LedgerFilterReset -only-testing:DictionaryUITests/DictionaryTouchTests/test33LedgerEditReturn -only-testing:DictionaryUITests/DictionaryTouchTests/test34LedgerUnicodeInput -only-testing:DictionaryUITests/DictionaryTouchTests/test35LedgerUnicodePaste -resultBundlePath "${RUN_DIRECTORY}/touch-query.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-query.log" >&2
@@ -341,7 +377,10 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-query-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-query-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-query "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-query-readback.log"
+    checkpoint_touch touch-query
+    fi
     # 与局部入口共用绝对日期 JSON；原生页面应用同一 CUSTOM 范围，不依赖准备/执行时钟。
+    if (( TOUCH_RESUME_INDEX < 7 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-report "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-report.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test00PrepareReportApp -only-testing:DictionaryUITests/DictionaryTouchTests/test36ReportOverview -only-testing:DictionaryUITests/DictionaryTouchTests/test36ReportTimePreparation -only-testing:DictionaryUITests/DictionaryTouchTests/test37ReportTimeGrains -only-testing:DictionaryUITests/DictionaryTouchTests/test37ReportTimeGrainsQuarterYear -only-testing:DictionaryUITests/DictionaryTouchTests/test38ReportDrillReturn -only-testing:DictionaryUITests/DictionaryTouchTests/test39ReportComparison -resultBundlePath "${RUN_DIRECTORY}/touch-report.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-report.log" >&2
@@ -350,7 +389,10 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-report-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-report-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-report "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-report-readback.log"
+    checkpoint_touch touch-report
+    fi
     # T11 与局部场景共用夹具和业务触摸；在 T10 读回之后准备，不污染旧固定合计。
+    if (( TOUCH_RESUME_INDEX < 8 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-dimensions "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-dimensions.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test00PrepareDimensionReport -only-testing:DictionaryUITests/DictionaryTouchTests/test40ExpenseDimensionGroups -only-testing:DictionaryUITests/DictionaryTouchTests/test41ExpenseDimensionAnalysis -only-testing:DictionaryUITests/DictionaryTouchTests/test42IncomeDimensions -only-testing:DictionaryUITests/DictionaryTouchTests/test43QualityThresholdDrill -only-testing:DictionaryUITests/DictionaryTouchTests/test40ExpensePaymentChannels -only-testing:DictionaryUITests/DictionaryTouchTests/test40ExpenseLocations -only-testing:DictionaryUITests/DictionaryTouchTests/test41ExpenseFrequencyQuality -only-testing:DictionaryUITests/DictionaryTouchTests/test42IncomePayerName -only-testing:DictionaryUITests/DictionaryTouchTests/test42IncomeFrequency -resultBundlePath "${RUN_DIRECTORY}/touch-dimensions.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-dimensions.log" >&2
@@ -359,6 +401,9 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-dimensions-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-dimensions-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-dimensions "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-fixture.json" | tee "${RUN_DIRECTORY}/touch-dimensions-readback.log"
+    checkpoint_touch touch-dimensions
+    fi
+    if (( TOUCH_RESUME_INDEX < 9 )); then
     python3 scripts/fixtures/dictionary-touch.py prepare-data "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-data-fixture.json"
     if ! positive_test "${RUN_DIRECTORY}/touch-data.log" "${XCODE_COMMON_ARGUMENTS[@]}" -scheme DictionaryTouch -configuration Release -destination "platform=iOS Simulator,id=${SIMULATOR_ID}" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 -only-testing:DictionaryUITests/DictionaryTouchTests/test45DataBackupCancel -only-testing:DictionaryUITests/DictionaryTouchTests/test44DataCsv -only-testing:DictionaryUITests/DictionaryTouchTests/test45DataBackupSave -only-testing:DictionaryUITests/DictionaryTouchTests/test46DataWrongPassword -only-testing:DictionaryUITests/DictionaryTouchTests/test47DataRestorePreviewCancel -only-testing:DictionaryUITests/DictionaryTouchTests/test48DataRestoreConfirm -only-testing:DictionaryUITests/DictionaryTouchTests/test49DataClearCancelConfirm -only-testing:DictionaryUITests/DictionaryTouchTests/test50DataExternalRestore -resultBundlePath "${RUN_DIRECTORY}/touch-data.xcresult"; then
       tail -80 "${RUN_DIRECTORY}/touch-data.log" >&2
@@ -367,6 +412,8 @@ JS
     stop_owned_app "${RUN_DIRECTORY}/touch-data-stop.log"
     phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/touch-data-readback.log"
     python3 scripts/fixtures/dictionary-touch.py check-data "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-data-fixture.json" | tee "${RUN_DIRECTORY}/touch-data-readback.log"
+    checkpoint_touch touch-data
+    fi
     # 恢复两种入口分别准备来源、触摸确认、真实回读；不混入早期字典场景。
     for RECOVERY_CASE in 64 65; do
       if [[ "${RECOVERY_CASE}" == 64 ]]; then
@@ -376,6 +423,8 @@ JS
         RECOVERY_METHOD=test55StartupSnapshotRecovery
         RECOVERY_STAGE=touch-recovery-startup
       fi
+      if [[ "${RECOVERY_CASE}" == 64 ]]; then RECOVERY_INDEX=10; else RECOVERY_INDEX=11; fi
+      if (( TOUCH_RESUME_INDEX >= RECOVERY_INDEX )); then continue; fi
       python3 scripts/fixtures/dictionary-touch.py "prepare-recovery-${RECOVERY_CASE}" "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-data-fixture.json"
       if [[ "${RECOVERY_CASE}" == 65 ]]; then
         python3 - "${APP_CONTAINER}" <<'PYFAULT'
@@ -393,6 +442,7 @@ PYFAULT
       stop_owned_app "${RUN_DIRECTORY}/${RECOVERY_STAGE}-stop.log"
       phase check native-readback/DictionaryTouch/Release "${RUN_DIRECTORY}/${RECOVERY_STAGE}-readback.log"
       python3 scripts/fixtures/dictionary-touch.py "debug-check-data-${RECOVERY_CASE}" "${APP_CONTAINER}" "${SIMULATOR_ID}" "${RUN_DIRECTORY}/touch-data-fixture.json" | tee "${RUN_DIRECTORY}/${RECOVERY_STAGE}-readback.log"
+      checkpoint_touch "${RECOVERY_STAGE}"
     done
     run_phase check check/resources/simulator "${RUN_DIRECTORY}/simulator-resources.log" '' node scripts/verify-ios-resources.mjs .local/ios/DerivedData/Build/Products/Release-iphonesimulator/App.app
     sed -n '/DICTIONARY_TOUCH_/p; /LEDGER_QUERY_TOUCH_/p; /REPORT_TOUCH_/p; /REPORT_DIMENSION_/p; /REPORT_QUALITY_/p; /DATA_MANAGEMENT_/p; /Executed .* tests\{0,1\}, with/p; /\*\* TEST SUCCEEDED \*\*/p' "${RUN_DIRECTORY}/touch.log" "${RUN_DIRECTORY}/touch-paging.log" "${RUN_DIRECTORY}/touch-entry.log" "${RUN_DIRECTORY}/touch-personal.log" "${RUN_DIRECTORY}/touch-lifecycle.log" "${RUN_DIRECTORY}/touch-query.log" "${RUN_DIRECTORY}/touch-report.log" "${RUN_DIRECTORY}/touch-dimensions.log" "${RUN_DIRECTORY}/touch-data.log"

@@ -18,6 +18,7 @@ import { errorMessage } from './ios-errors.mjs'
 import { assertBootStatus } from './ios-boot-proof.mjs'
 import { registerArtifact } from './ios-artifacts.mjs'
 import { readCommonChecks, validateCommonChecks, validateCommonReuse, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
+import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
 
@@ -555,6 +556,7 @@ function validateReports(root, directory, suite, receipt,plan) {
         throw new Error('原生 SQLite 实际执行不完整。')
     }
     if (suite.mode === 'ios-touch') {
+      validateTouchReuse(root, result)
       const logs = result.timings
         .filter((p) => p.stage === 'test')
         .map((p) => phaseRaw(p.log))
