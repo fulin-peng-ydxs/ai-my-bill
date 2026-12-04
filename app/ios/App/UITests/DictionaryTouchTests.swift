@@ -375,16 +375,19 @@ final class DictionaryTouchTests: XCTestCase {
         }
         XCTAssertTrue(input.frame.midY > 125 && input.frame.midY < 230,"候选输入中心未进入横屏正文")
         let previous = input.value as? String ?? ""
-        // 一次原生点按聚焦并置尾，避免键盘重排后再次消费旧 AX 坐标。
+        // 一次点按聚焦；键盘重排后用原生快捷键明确置尾，不再次消费旧 AX 坐标。
         input.coordinate(withNormalizedOffset:CGVector(dx:0.99,dy:0.5)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:3))
         if !previous.isEmpty && previous != input.placeholderValue {
+            app.typeKey(XCUIKeyboardKey.rightArrow.rawValue,modifierFlags:.command)
             app.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:previous.count))
+            var observed = "尚未读取"
             let empty = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-                guard let value = input.value as? String else { return false }
+                guard let value = input.value as? String else { observed = "不可读取"; return false }
+                observed = value
                 return value.isEmpty || value == input.placeholderValue
             },object:nil)
-            XCTAssertEqual(XCTWaiter.wait(for:[empty],timeout:3),.completed,"横屏改选前必须清空旧分类")
+            XCTAssertEqual(XCTWaiter.wait(for:[empty],timeout:3),.completed,"横屏改选前必须清空旧分类：\(observed)")
         }
         // 截图 CGImage 保留原始像素方向；横屏 OCR 必须应用 UIImage 的方向标记。
         let visibleText: (String) -> CGRect? = { label in
