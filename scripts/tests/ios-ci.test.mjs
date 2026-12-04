@@ -1221,14 +1221,21 @@ test('CI 取消后新补偿组仍归外层清理，登记前后中断不放行�
           const gate = path.join(p.root, 'gate.json'), sealFailure = path.join(p.root, 'seal-failure.json')
           const workerResult = path.join(p.root, 'worker-result.json')
           const executionBudget = mode === 'timeout' ? 5000 : 10000
-          const xcrun = p.write('bin/xcrun', `#!${process.execPath}
-const fs=require('node:fs'),a=process.argv.slice(2);
-if(a[0]==='--find')console.log('/controlled/sdk/usr/bin/simctl');
-else if(a[0]==='--sdk'){${mode === 'slow-preflight' ? 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,650);' : ''}console.log('27.0')}
-else if(a[2]==='runtimes')console.log(JSON.stringify({runtimes:[{identifier:'com.apple.CoreSimulator.SimRuntime.iOS-27-0',isAvailable:true,buildversion:'TEST'}]}));
-else if(a[1]==='create'){fs.writeFileSync(${JSON.stringify(initial)},JSON.stringify({pid:process.pid,parent:process.ppid}));setInterval(()=>{},1000)}
-else if(a[2]==='devices'){process.on('SIGTERM',()=>{});fs.writeFileSync(${JSON.stringify(late)},String(process.pid));setInterval(()=>{},1000)}
-else process.exit(2);
+          // 受控 SDK 使用 shell 内建完成就绪登记；不把额外 Node VM 启动争用
+          // 塞进 500ms 清理窗口。执行预算、强杀宽限及所有进程存活断言保持。
+          const xcrun = p.write('bin/xcrun', `#!/bin/sh
+if [ "$1" = '--find' ]; then printf '%s\\n' '/controlled/sdk/usr/bin/simctl'
+elif [ "$1" = '--sdk' ]; then ${mode === 'slow-preflight' ? 'sleep 0.65;' : ''} printf '%s\\n' '27.0'
+elif [ "$3" = 'runtimes' ]; then printf '%s\\n' '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-0","isAvailable":true,"buildversion":"TEST"}]}'
+elif [ "$2" = 'create' ]; then
+  printf '{"pid":%s,"parent":%s}' "$$" "$PPID" > ${JSON.stringify(initial)}
+  while :; do sleep 1; done
+elif [ "$3" = 'devices' ]; then
+  trap '' TERM
+  printf '%s' "$$" > ${JSON.stringify(late)}
+  while :; do sleep 1; done
+else exit 2
+fi
 `)
           fs.chmodSync(xcrun, 0o755)
           const xcode = p.write('bin/xcodebuild', '#!/bin/sh\nprintf "Xcode 27.0\\n"\n')
