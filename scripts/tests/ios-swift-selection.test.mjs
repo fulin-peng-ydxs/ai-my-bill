@@ -106,3 +106,17 @@ test('选测修正不改写执行摘要：普通文本的历史保守依赖继�
   assert.notEqual(swiftCaseInput(source, 'testIndependent'), swiftCaseInput(changedHelper(source), 'testIndependent'),
     '原执行摘要仍绑定其原有依赖；不能通过选测修正重签历史结果')
 })
+
+test('真实横竖屏用例中的局部键盘闭包不扩散其他 UI 专项', () => {
+  const root = new URL('../../', import.meta.url).pathname
+  const before = fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+  const after = before.replace('键盘缺少屏内的完成按钮', '键盘完成按钮尚未位于屏内')
+  assert.notEqual(before, after)
+  const changes = new Map([[file, { before, after }]])
+  const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })
+  assert.deepEqual(suites.filter(suite => !remoteSuite(suite)).map(suite => suite.name), ['ui-ios-interaction'])
+  assert.ok(suites.some(suite => suite.name === 'native-build'))
+  assert.ok(suites.some(suite => suite.name === 'app-common'))
+  assert.notEqual(swiftSelectionInput(before, 'test51IosKeyboardNavigation'), swiftSelectionInput(after, 'test51IosKeyboardNavigation'))
+  assert.equal(swiftSelectionInput(before, 'test00DebugKeyboardReady'), swiftSelectionInput(after, 'test00DebugKeyboardReady'))
+})

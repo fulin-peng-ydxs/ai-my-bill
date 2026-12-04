@@ -204,7 +204,7 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test51IosKeyboardNavigation() {
-        func dismissNavigationSearchKeyboard() {
+        let dismissNavigationSearchKeyboard = { [self] in
             guard app.keyboards.firstMatch.exists else { return }
             var target: CGRect?
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
