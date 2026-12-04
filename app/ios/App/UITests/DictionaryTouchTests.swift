@@ -234,9 +234,8 @@ final class DictionaryTouchTests: XCTestCase {
             if orientation == .portrait {
                 search.typeText("中文输入")
             } else {
-                // 横屏消费竖屏留下的同一搜索，再真实退格；避免重复输入整条文本。
-                search.coordinate(withNormalizedOffset:CGVector(dx:0.99,dy:0.5)).tap()
-                search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,count:4))
+                // 已真实聚焦，直接消费当前原生输入会话；不二次点按或让 AX 字段重新定位光标。
+                app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,count:4))
             }
             // 完成原生预编辑后才读提交值；不重复输入，也不扩大原 3 秒精确值窗口。
             dismissSearchKeyboard()
