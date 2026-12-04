@@ -43,6 +43,7 @@ import {
   needsPhaseRepair,
   selectedCoverage
 } from './lib/ios-verification.mjs'
+import { readTouchResume } from './lib/ios-touch-checkpoints.mjs'
 
 import { checkNames, checkDefinition } from './lib/ios-checks.mjs'
 import { captureCommonChecks, restoreCommonChecks, hasCommonCheckStages, registerEngineering } from './lib/ios-common-checks.mjs'
@@ -822,7 +823,7 @@ async function main(args) {
     const fingerprint = guarded ? verificationHash(root, toolchain) : undefined
     const evidence = guarded ? requireEvidenceSet(root, evidencePaths, inputHash(root), toolchain) : undefined
     const touchResume = options['--resume-from']
-      ? (await import('./lib/ios-touch-checkpoints.mjs')).readTouchResume(root, options['--resume-from'], session.directory, fingerprint, toolchain)
+      ? readTouchResume(root, options['--resume-from'], session.directory, fingerprint, toolchain)
       : undefined
     const attempt = guarded
       ? beginFull(root, args[0], evidence, fingerprint, process.pid, {
