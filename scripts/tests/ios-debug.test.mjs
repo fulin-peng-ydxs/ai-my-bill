@@ -796,6 +796,20 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
   const target = swift.indexOf('func test16IncomeContinueEdit()')
   assert.throws(() => verify(swift.slice(0,target) + swift.slice(target).replace('expectValue(note, "T6 edited")', '')))
 })
+
+test('支出保存经原页面从收入切回支出，不继承前组最近记账类型', () => {
+  const swift = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const body = swift.slice(swift.indexOf('func test15ExpensePrepareSave()'), swift.indexOf('func test15ExpenseRestart()'))
+  const verify = value => {
+    assert.match(value, /tap\("记一笔"\)[\s\S]*tap\("收入"\)[\s\S]*tap\("支出"\)[\s\S]*tap\("选择或新增商品"\)[\s\S]*tap\("保存支出"\)/)
+    assert.match(value, /expectSavedSummary\("测试苹果 · −¥15", "测试水果 · 测试现金"\)/)
+    assert.doesNotMatch(value, /UserDefaults|evaluateJavaScript|sqlite|sleep\(/)
+  }
+  verify(body)
+  assert.throws(() => verify(body.replace('tap("支出")', '')))
+  assert.throws(() => verify(body.replace('tap("收入")', '')))
+  assert.throws(() => verify(body.replace('expectSavedSummary("测试苹果 · −¥15", "测试水果 · 测试现金")', '')))
+})
 test('T8 局部选择保留业务前置并隔离清理场景', () => {
   const selected = selection('--scenario', 'lifecycle-cycle', [])
   assert.equal(selected.fixture, 'lifecycle-26,27,28,29,30')

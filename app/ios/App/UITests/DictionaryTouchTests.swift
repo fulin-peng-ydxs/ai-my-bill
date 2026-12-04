@@ -811,6 +811,9 @@ final class DictionaryTouchTests: XCTestCase {
 
     func test15ExpensePrepareSave() {
         tap("记一笔")
+        // 前一组可保留收入偏好；经原页面建立类型前置，不依赖默认支出或改写偏好文件。
+        tap("收入")
+        tap("支出")
         tap("选择或新增商品")
         tap("测试苹果")
         replaceEntryField("expense-quantity", "数量", "1.25")
