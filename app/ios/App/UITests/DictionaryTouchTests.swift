@@ -204,6 +204,29 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test51IosKeyboardNavigation() {
+        func dismissNavigationSearchKeyboard() {
+            guard app.keyboards.firstMatch.exists else { return }
+            var target: CGRect?
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let screen = self.app.frame
+                let button = self.app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"])).firstMatch
+                guard button.exists else { return false }
+                let frame = button.frame
+                if !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 && screen.contains(frame) {
+                    target = frame
+                    return true
+                }
+                return false
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "键盘缺少屏内的完成按钮")
+            guard let target else { return }
+            // 此路径的 UIKit 按钮可有有效屏内 frame，却无法提供 AX 激活点。
+            // 只点按已读取的原生按钮位置，并以键盘实际消失核验操作，不重试输入。
+            let screen = app.frame
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: target.midX - screen.minX, dy: target.midY - screen.minY)).tap()
+            disappears(app.keyboards.firstMatch)
+        }
         let original = XCUIDevice.shared.orientation
         defer { XCUIDevice.shared.orientation = original }
         // 受管脚本已把 App 置前台时，setUp 不会走 launch 分支；仍需激活冷 WebKit。
@@ -245,7 +268,7 @@ final class DictionaryTouchTests: XCTestCase {
                 app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue,count:4))
             }
             // 完成原生预编辑后才读提交值；不重复输入，也不扩大原 3 秒精确值窗口。
-            dismissSearchKeyboard()
+            dismissNavigationSearchKeyboard()
             if orientation == .portrait {
                 expectValue(search,"中文输入")
             } else {
