@@ -193,17 +193,11 @@ final class DictionaryTouchTests: XCTestCase {
 
     private func completeKeyboardIntroductionIfPresent() {
         // iOS 首次键盘可能覆盖滑行输入引导；底层 keys 仍存在，不能据此当作可操作键盘。
-        // 必须先识别已知系统提示，不能泛化点击业务中的 Continue。
-        let introduction = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Speed up your typing")).firstMatch
-        if introduction.exists || visualText("Speed up your typing", containing: true) != nil {
-            let continueButton = app.buttons["Continue"]
-            if continueButton.exists {
-                continueButton.tap()
-            } else {
-                tapVisibleText("Continue")
-            }
+        // 仅处理本轮录像确认的系统引导，不泛化点击任意 Continue 或处理业务弹窗。
+        if visualText("Speed up your typing", containing: true) != nil {
+            tapVisibleText("Continue")
             let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                !introduction.exists && self.visualText("Speed up your typing", containing: true) == nil
+                self.visualText("Speed up your typing", containing: true) == nil
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
         }
@@ -234,7 +228,14 @@ final class DictionaryTouchTests: XCTestCase {
             if orientation == .portrait {
                 // 系统引导优先读原生 UIKit 文本/按钮；没有引导时不做整屏 OCR。
                 let introduction = app.staticTexts.matching(NSPredicate(format:"label CONTAINS[c] %@","Speed up your typing")).firstMatch
-                if introduction.exists || app.buttons["Continue"].exists { completeKeyboardIntroductionIfPresent() }
+                let continueButton = app.buttons["Continue"]
+                if introduction.exists && continueButton.exists {
+                    continueButton.tap()
+                    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !introduction.exists }, object: nil)
+                    XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
+                } else if introduction.exists || continueButton.exists {
+                    completeKeyboardIntroductionIfPresent()
+                }
             }
             XCTAssertGreaterThan(app.keyboards.firstMatch.keys.count, 0)
             if orientation == .portrait {
