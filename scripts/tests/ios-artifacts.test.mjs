@@ -21,6 +21,8 @@ function hashableProject(p) {
   p.write('scripts/tests/ios-controlled.test.mjs', '// controlled fixture')
 }
 function fixture(t) {
+  // Quota cases control their own pressure; the host's unrelated disk usage is not a test input.
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: 100 * 1024 ** 3, bsize: 1 }))
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-artifacts-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const write = (relative, text = 'artifact') => {
