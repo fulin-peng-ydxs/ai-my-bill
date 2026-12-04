@@ -34,17 +34,45 @@ function productionFile(file, documentation = new Set()) {
   return true
 }
 
-function productionJson(file, text) {
+const objectRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/** Only exact, directly declared developer scopes with a consistent lock graph can be omitted.
+ * Global, shared, nested or unknown overrides remain production inputs.
+ */
+function productionOverrides(manifest, lock) {
+  if (!objectRecord(manifest.overrides) || !objectRecord(lock?.packages) || ![2, 3].includes(lock.lockfileVersion))
+    return manifest.overrides
+  const root = lock.packages[''], entries = Object.entries(lock.packages)
+  const retained = Object.entries(manifest.overrides).filter(([scope, rule]) => {
+    if (!/^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/.test(scope) ||
+        typeof manifest.devDependencies?.[scope] !== 'string' ||
+        manifest.dependencies?.[scope] !== undefined || manifest.optionalDependencies?.[scope] !== undefined ||
+        root?.devDependencies?.[scope] !== manifest.devDependencies[scope] ||
+        root?.dependencies?.[scope] !== undefined || root?.optionalDependencies?.[scope] !== undefined ||
+        !objectRecord(rule) || !Object.keys(rule).length ||
+        Object.values(rule).some(value => typeof value !== 'string' || !value.trim())) return true
+    const parents = entries.filter(([location]) => location === `node_modules/${scope}` || location.endsWith(`/node_modules/${scope}`))
+    if (!parents.length || parents.some(([, entry]) => entry?.dev !== true || entry.link === true)) return true
+    return entries.some(([, entry]) => entry?.dev !== true && (entry?.name === scope ||
+      ['dependencies', 'optionalDependencies', 'peerDependencies'].some(field =>
+        Object.entries(entry?.[field] ?? {}).some(([name, version]) => name === scope ||
+          (typeof version === 'string' && (version === `npm:${scope}` || version.startsWith(`npm:${scope}@`)))))))
+  })
+  return retained.length ? Object.fromEntries(retained) : undefined
+}
+
+function productionJson(file, text, context) {
   const value = JSON.parse(text)
   if (file === 'app/package.json') {
-    const { name, version, dependencies, optionalDependencies, overrides, browserslist } = value
+    const { name, version, dependencies, optionalDependencies, browserslist } = value
+    const overrides = context ? productionOverrides(value, context()) : value.overrides
     return { name, version, dependencies, optionalDependencies, overrides, browserslist,
       scripts: Object.fromEntries(Object.entries(value.scripts ?? {}).filter(([name]) => ['prebuild', 'build', 'postbuild', 'native:sync', 'ios:build'].includes(name))) }
   }
   if (file === 'app/package-lock.json') {
     if (!value.packages || value.lockfileVersion < 2) throw new Error('无法区分运行依赖，拒绝忽略锁文件。')
     return { lockfileVersion: value.lockfileVersion, packages: Object.fromEntries(Object.entries(value.packages)
-      .filter(([, entry]) => !entry.dev).map(([name, entry]) => [name, name === '' ? productionJson('app/package.json', JSON.stringify(entry)) : entry])) }
+      .filter(([, entry]) => !entry.dev).map(([name, entry]) => [name, name === '' ? productionJson('app/package.json', JSON.stringify(entry), context) : entry])) }
   }
   return value
 }
@@ -61,12 +89,21 @@ export function productionIdentity(root, revision = 'HEAD') {
     return { file, mode: match?.[1], object: match?.[2] }
   })
   const documentation = referencedMarkdown(root, entries, productionFile)
+  // Read the lock from the same immutable revision, never from the working tree.
+  let lock
+  const lockContext = () => {
+    if (lock === undefined) {
+      const entry = entries.find(entry => entry.file === 'app/package-lock.json')
+      lock = entry ? JSON.parse(git(root, 'show', commit + ':app/package-lock.json')) : null
+    }
+    return lock
+  }
   const rows = entries.flatMap(({ file, mode, object }) => {
     if (!productionFile(file, documentation)) return []
     if (!['100644', '100755'].includes(mode)) throw new Error('生产输入含链接或非普通文件。')
     let content = object
     if (['app/package.json', 'app/package-lock.json'].includes(file))
-      content = hash(JSON.stringify(ordered(productionJson(file, git(root, 'show', commit + ':' + file)))))
+      content = hash(JSON.stringify(ordered(productionJson(file, git(root, 'show', commit + ':' + file), lockContext))))
     return [[file, mode, content]]
   })
   return { commit, input: hash(JSON.stringify(rows)) }

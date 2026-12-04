@@ -105,6 +105,80 @@ test('人工验收分流：开发依赖变化可复用，运行依赖变化不�
   assert.throws(() => productionIdentity(p.root))
 })
 
+test('人工验收：开发工具专属覆盖复用原候选及反馈，不改原包或签名记录', t => {
+  const p = fixture(t)
+  const pkg = { version: '0.2.1', dependencies: { vue: '1' }, devDependencies: { '@capacitor/cli': '8.6.2' } }
+  const lock = { lockfileVersion: 3, packages: {
+    '': structuredClone(pkg), 'node_modules/vue': { version: '1' },
+    'node_modules/@capacitor/cli': { version: '8.6.2', dev: true, dependencies: { tar: '^7.5.3' } },
+    'node_modules/tar': { version: '7.5.23', dev: true }
+  } }
+  p.write('app/package.json', JSON.stringify(pkg))
+  p.write('app/package-lock.json', JSON.stringify(lock))
+  const base = p.commit(), original = productionIdentity(p.root).input, c = candidate(p)
+  recordManualAcceptance(p.root, c.dir, feedback, c.installation, p.signer, p.pair.privateKey)
+  const index = path.join(p.root, '.local/ios/acceptance/index.json')
+  const originalIndex = fs.readFileSync(index), originalPackage = fs.readFileSync(path.join(c.dir, 'release.json'))
+  pkg.overrides = { '@capacitor/cli': { tar: '8.1.1' } }
+  lock.packages['node_modules/tar'].version = '8.1.1'
+  p.write('app/package.json', JSON.stringify(pkg))
+  p.write('app/package-lock.json', JSON.stringify(lock))
+  p.commit()
+  assert.equal(productionIdentity(p.root).input, original)
+  assert.equal(manualRequirement(p.root, base).required, false)
+  assert.equal(readManualAcceptance(p.root, { ...productionIdentity(p.root), required: true }, p.signers).payload.artifactHash, c.data.artifactHash)
+  assert.deepEqual(fs.readFileSync(index), originalIndex)
+  assert.deepEqual(fs.readFileSync(path.join(c.dir, 'release.json')), originalPackage)
+})
+
+test('人工验收：运行、共享、全局及未知覆盖保留验收要求', t => {
+  const variants = [
+    ['运行父依赖', (pkg, lock) => { pkg.overrides = { vue: { tar: '8.1.1' } } }],
+    ['全局覆盖', pkg => { pkg.overrides = { tar: '8.1.1' } }],
+    ['未知父依赖', pkg => { pkg.overrides = { unknown: { tar: '8.1.1' } } }],
+    ['版本限定未知范围', pkg => { pkg.overrides = { '@capacitor/cli@8': { tar: '8.1.1' } } }],
+    ['缺少锁项', (pkg, lock) => { pkg.overrides = { '@capacitor/cli': { tar: '8.1.1' } }; delete lock.packages['node_modules/@capacitor/cli'] }],
+    ['父依赖共享', (pkg, lock) => { pkg.overrides = { '@capacitor/cli': { tar: '8.1.1' } }; lock.packages['node_modules/@capacitor/cli'].dev = false }],
+    ['运行别名指向父依赖', (pkg, lock) => { pkg.overrides = { '@capacitor/cli': { tar: '8.1.1' } }; lock.packages['node_modules/vue'].dependencies = { cli: 'npm:@capacitor/cli@8.6.2' } }],
+    ['开发与运行覆盖混合', pkg => { pkg.overrides = { '@capacitor/cli': { tar: '8.1.1' }, vue: '2' } }],
+    ['根锁清单不一致', (pkg, lock) => { pkg.overrides = { '@capacitor/cli': { tar: '8.1.1' } }; lock.packages[''].devDependencies['@capacitor/cli'] = 'other' }],
+    ['未知覆盖结构', pkg => { pkg.overrides = { '@capacitor/cli': { tar: { '.': '8.1.1' } } } }],
+    ['运行锁项同时变化', (pkg, lock) => { pkg.overrides = { '@capacitor/cli': { tar: '8.1.1' } }; lock.packages['node_modules/vue'].version = '2' }]
+  ]
+  for (const [name, change] of variants) {
+    const p = fixture(t)
+    const pkg = { version: '0.2.1', dependencies: { vue: '1' }, devDependencies: { '@capacitor/cli': '8.6.2' } }
+    const lock = { lockfileVersion: 3, packages: {
+      '': structuredClone(pkg), 'node_modules/vue': { version: '1' },
+      'node_modules/@capacitor/cli': { version: '8.6.2', dev: true, dependencies: { tar: '^7.5.3' } },
+      'node_modules/tar': { version: '7.5.23', dev: true }
+    } }
+    p.write('app/package.json', JSON.stringify(pkg))
+    p.write('app/package-lock.json', JSON.stringify(lock))
+    const base = p.commit()
+    change(pkg, lock)
+    p.write('app/package.json', JSON.stringify(pkg))
+    p.write('app/package-lock.json', JSON.stringify(lock))
+    p.commit()
+    assert.equal(manualRequirement(p.root, base).required, true, name)
+  }
+})
+
+test('人工验收：开发覆盖按指定 Git 修订读取，工作区锁文件不参与豁免', t => {
+  const p = fixture(t)
+  const pkg = { devDependencies: { '@capacitor/cli': '8.6.2' }, overrides: { '@capacitor/cli': { tar: '8.1.1' } } }
+  p.write('app/package.json', JSON.stringify(pkg))
+  p.write('app/package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': pkg,
+    'node_modules/@capacitor/cli': { version: '8.6.2', dev: false } } }))
+  const shared = p.commit(), before = productionIdentity(p.root, shared).input
+  p.write('app/package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': pkg,
+    'node_modules/@capacitor/cli': { version: '8.6.2', dev: true } } }))
+  assert.equal(productionIdentity(p.root, shared).input, before)
+  p.commit()
+  assert.notEqual(productionIdentity(p.root).input, before)
+  assert.equal(productionIdentity(p.root, shared).input, before)
+})
+
 test('人工验收分流：测试命名随包资源不豁免，源码说明文档不误拦，实际引用的 Markdown 仍受保护', t => {
   const p = fixture(t)
   for (const file of ['app/src/domain/README.md', 'app/src/architecture.md', 'app/docs/use.md']) {
