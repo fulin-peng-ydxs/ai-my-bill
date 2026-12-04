@@ -458,6 +458,12 @@ test('iOS 搜索触摸等待完整键盘并处理首次引导，不作废其他�
   assert.notEqual(swiftCaseInput(swift,'test51IosKeyboardNavigation'),swiftCaseInput(previous,'test51IosKeyboardNavigation'))
 })
 
+test('iOS 候选日期在真实键盘就绪后输入并精确回读',()=>{
+  const swift=fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift',import.meta.url),'utf8')
+  const body=swift.slice(swift.indexOf('func test52IosCandidatesAndDate()'),swift.indexOf('func test53IosLandscapeCandidates()'))
+  assert.match(body,/if !app.keyboards.firstMatch.exists \{\s*search.coordinate[\s\S]*XCTAssertTrue\(app.keyboards.firstMatch.waitForExistence\(timeout:3\)\)[\s\S]*app.typeText\("其他"\)[\s\S]*expectValue\(search,"其他"\)[\s\S]*tap\("其他收入"\)/)
+})
+
 test('iOS 横屏候选完整组合保留键盘前置、边界及精确回读',()=>{
   const swift=fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift',import.meta.url),'utf8')
   const start=swift.indexOf('func test53IosLandscapeCandidates()'),end=swift.indexOf('\n    private func ',start)

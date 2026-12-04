@@ -286,7 +286,15 @@ final class DictionaryTouchTests: XCTestCase {
         if !category.exists || !category.isHittable { tap("分类") }
         tap("收入分类")
         tap("搜索或新增")
-        entryField("income-category-search","搜索收入分类").typeText("其他")
+        let search = entryField("income-category-search","搜索收入分类")
+        // WebKit 可留下聚焦的 AX 快照，但上一轮收键盘后原生键盘并未恢复。
+        // 只在键盘缺失时对真实搜索框补一次触摸，不向失焦的旧快照发送文字。
+        if !app.keyboards.firstMatch.exists {
+            search.coordinate(withNormalizedOffset:CGVector(dx:0.99,dy:0.5)).tap()
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:3))
+        app.typeText("其他")
+        expectValue(search,"其他")
         tap("其他收入")
         tap("支出")
         app.webViews.firstMatch.swipeUp()
