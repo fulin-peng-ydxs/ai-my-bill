@@ -1252,29 +1252,46 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test33LedgerEditReturn() {
-        let tapQueryIncomeRow = { (title: String) in
+        let tapQueryIncomeRow = { (title: String, allowScroll: Bool) in
             let rows = self.app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "收入 " + title + "，"))
             let list = self.app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "收支明细列表")).firstMatch
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard rows.count == 1, list.exists else { return false }
+                rows.count == 1 && list.exists
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
+                XCTFail("明细收入行尚未唯一加载：\(title)")
+                return
+            }
+            for attempt in 0..<3 {
+                guard rows.count == 1, list.exists else {
+                    XCTFail("明细收入行或列表在定位时变化")
+                    return
+                }
                 let frame = rows.firstMatch.frame
                 let bounds = list.frame.intersection(self.app.frame)
                 guard !frame.isNull, !frame.isInfinite, frame.width > 0, frame.height > 0,
-                      !bounds.isNull, !bounds.isInfinite else { return false }
-                return bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
-            }, object: nil)
-            guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
-                XCTFail("明细收入行尚未唯一呈现在可见列表内：\(title)")
-                return
+                      !bounds.isNull, !bounds.isInfinite else {
+                    XCTFail("明细收入行或列表边界无效")
+                    return
+                }
+                if bounds.contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                    rows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    return
+                }
+                // 完整夹具含前序业务行；首次定位最多两次滚动，返回后不补滚动。
+                guard allowScroll && attempt < 2 else {
+                    XCTFail("明细收入行未保持在可见列表内：\(title)")
+                    return
+                }
+                if frame.midY < bounds.minY { self.app.webViews.firstMatch.swipeDown() }
+                else { self.app.webViews.firstMatch.swipeUp() }
             }
-            // WebKit 的 Other 行没有 AX activation point；坐标仍绑定精确行和可见列表。
-            rows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
         tap("收支明细")
         let expected = scrollLedgerEnd()
         tap("加载更多")
         _ = scrollLedgerEnd()
-        tapQueryIncomeRow("查询工资00")
+        tapQueryIncomeRow("查询工资00", true)
         appears("编辑收入")
         tap("补充信息")
         let note = app.textViews.firstMatch
@@ -1288,7 +1305,7 @@ final class DictionaryTouchTests: XCTestCase {
         tap("我的")
         appears("默认资金渠道")
         tap("收支明细")
-        tapQueryIncomeRow("查询工资00")
+        tapQueryIncomeRow("查询工资00", false)
         appears("编辑收入")
         tap("补充信息")
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 3))
