@@ -3,10 +3,21 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { swiftCaseInput } from '../lib/ios-execution-inputs.mjs'
 import { uiPageSeeds } from '../lib/ios-ui-dependencies.mjs'
 import os from 'node:os'
 import path from 'node:path'
+
+test('开发工具的 glob 匹配不被原型键污染，合法大小写选项仍有效', () => {
+  const require = createRequire(import.meta.url)
+  const { minimatch } = require('../../app/node_modules/minimatch')
+  const pattern = 'security-cache-boundary-app.txt', file = pattern.toUpperCase()
+  minimatch(file, pattern, JSON.parse('{"__proto__":{"nocase":true}}'))
+  assert.equal(minimatch(file, pattern), false, '不能污染后续无选项调用的共享缓存')
+  assert.equal(minimatch(file, pattern, { nocase: true }), true)
+  assert.equal(minimatch('src/a.ts', 'src/**/*.ts'), true)
+})
 
 test('固定安全工具下载校验、缓存、工作流和 Gitleaks 范围及精确例外拒绝', () => {
   const run = spawnSync('python3', ['-B', new URL('./ios-security-cases.py', import.meta.url).pathname], {
