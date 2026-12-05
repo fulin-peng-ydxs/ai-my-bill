@@ -941,7 +941,7 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
     assert.match(introduction, /if visualText\("Speed up your typing", containing: true\) != nil \{[\s\S]*tapVisibleText\("Continue"\)[\s\S]*self.visualText\("Speed up your typing", containing: true\) == nil[\s\S]*XCTWaiter.wait\(for: \[dismissed\], timeout: 3\)/)
     assert.match(body, /guard let value = field.value as\? String else \{ return false \}/)
     assert.match(body,/if visualText\("记一笔"\) == nil \{ activateWebContent\(\) \}/)
-    assert.doesNotMatch(body, /typeText\(|field.tap\(|sleep\(/, '只验键盘就绪，不额外提交和清除搜索')
+    assert.doesNotMatch(body, /typeText\(|sleep\(/, '只聚焦键盘，不额外输入、提交和清除搜索')
     const visible = source.slice(source.indexOf('private func tapVisibleText('), source.indexOf('private func appears('))
     assert.match(visible, /containing: Bool = false/)
     assert.match(visible, /self.visualText\(label, containing: containing\)/)
@@ -952,6 +952,7 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
     assert.match(dismissal, /XCTWaiter.wait\(for: \[ready\], timeout: 3\)[\s\S]*done\?\.tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
   }
   assertKeyboard(swift)
+  assert.throws(() => assertKeyboard(swift.replace('let empty = XCTNSPredicateExpectation', 'field.typeText("probe")\n        let empty = XCTNSPredicateExpectation')), '聚焦不豁免额外输入')
   const navigation = fs.readFileSync(new URL('../../app/src/components/BottomNavigation.vue', import.meta.url), 'utf8')
   assert.match(navigation, /page.title === '收支明细' \? '明细'/, '截图定位使用可见简称，不能误用 aria 名称')
   assert.throws(() => assertKeyboard(swift.replaceAll('tap("明细")', 'tap("收支明细")')))
