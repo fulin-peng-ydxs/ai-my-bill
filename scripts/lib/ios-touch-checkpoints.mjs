@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { assertOwnedContainer } from './ios-cache.mjs'
 import { readSession, hashPaths } from './ios-debug.mjs'
@@ -130,6 +131,8 @@ export function publishTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
     state.attempts['ios-touch'] = { ...active, touchCheckpoint }
     state.history = state.history.map(row => row.run === attemptDirectory ? state.attempts['ios-touch'] : row)
     writeJson(path.join(base(root), 'ios-verification-state.json'), state)
+    if (stage === 'touch-lifecycle' || stage === 'touch-query')
+      createRequire(import.meta.url)('./ios-touch-query-context.cjs')(session, stage === 'touch-lifecycle')
     return metadata
   } catch (error) {
     fs.rmSync(temporary, { recursive: true, force: true })
@@ -351,6 +354,7 @@ export function restoreTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
     const phases = finishPhases(attemptDirectory)
     writeJson(path.join(attemptDirectory, 'timings.json'), [...phases,
       ...meta.phases.map(phase => ({ ...phase, touchReusedFrom: binding.checkpoint }))])
+    if (binding.index >= 5) createRequire(import.meta.url)('./ios-touch-query-context.cjs')(session, binding.index === 5)
     fs.rmSync(rollback, { recursive: true })
     return meta.stage
   } catch (error) {

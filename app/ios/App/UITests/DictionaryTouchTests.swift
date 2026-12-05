@@ -1169,22 +1169,42 @@ final class DictionaryTouchTests: XCTestCase {
         print("LIFECYCLE_TOUCH_AUTOMATIC_CLEANUP")
     }
 
-    private func scrollLedgerEnd() {
+    private func scrollLedgerEnd() -> Int {
+        // 完整流程保留前序五笔有效账目；局部夹具为 23 笔。期待值来自
+        // 已校验的执行清单，不读取页面计数来反推断言，也不删除前序数据。
+        var expected = 23
+        do {
+            let scenario = try OwnedSimulatorTestContext.requestedScenario()
+            guard scenario == "full-query-cycle" else { XCTFail("未知明细夹具上下文"); return 0 }
+            expected = 28
+        } catch {
+            let error = error as NSError
+            guard error.domain == "OwnedSimulatorTestContext", error.code == 1,
+                  error.localizedDescription.contains("（missing-scenario）") else {
+                XCTFail("明细夹具清单无效：\(error)"); return 0
+            }
+            // 旧的非借用完整入口使用 native-* 清单；局部入口始终为 ios-debug-*。
+            let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MYBILL_TEST_CONTEXT_FILE"]!)
+                .deletingLastPathComponent().lastPathComponent
+            if folder.hasPrefix("native-") { expected = 28 }
+            else if !folder.hasPrefix("ios-debug-") { XCTFail("未知明细夹具归属"); return 0 }
+        }
         for _ in 0..<7 {
             let more = app.buttons.matching(NSPredicate(format: "label == %@", "加载更多")).firstMatch
             let end = matching("已显示全部结果").firstMatch
-            if more.exists && more.isHittable || end.exists && end.isHittable { return }
+            if more.exists && more.isHittable || end.exists && end.isHittable { return expected }
             app.webViews.firstMatch.swipeUp()
         }
+        return expected
     }
 
     func test31LedgerPagingSearch() {
         tap("收支明细")
-        scrollLedgerEnd()
+        _ = scrollLedgerEnd()
         appears("已加载 20 笔")
         tap("加载更多")
-        scrollLedgerEnd()
-        appears("已加载 23 笔")
+        let expected = scrollLedgerEnd()
+        appears("已加载 \(expected) 笔")
         tapLedgerRow("查询工资00", kind: "收入")
         appears("编辑收入")
         tap("关闭")
@@ -1220,16 +1240,16 @@ final class DictionaryTouchTests: XCTestCase {
         dismissEntryKeyboard()
         appears("没有匹配的明细")
         tap("清除筛选")
-        scrollLedgerEnd()
+        _ = scrollLedgerEnd()
         appears("已加载 20 笔")
         print("LEDGER_QUERY_TOUCH_FILTER_RESET_VERIFIED")
     }
 
     func test33LedgerEditReturn() {
         tap("收支明细")
-        scrollLedgerEnd()
+        let expected = scrollLedgerEnd()
         tap("加载更多")
-        scrollLedgerEnd()
+        _ = scrollLedgerEnd()
         tapLedgerRow("查询工资00", kind: "收入")
         appears("编辑收入")
         tap("补充信息")
@@ -1240,7 +1260,7 @@ final class DictionaryTouchTests: XCTestCase {
         dismissEntryKeyboard()
         tap("保存修改")
         disappears(matching("编辑收入").firstMatch)
-        appears("已加载 23 笔")
+        appears("已加载 \(expected) 笔")
         tap("我的")
         appears("默认资金渠道")
         tap("收支明细")

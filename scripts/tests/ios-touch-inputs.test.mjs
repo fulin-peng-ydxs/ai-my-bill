@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import { inputHash, controlInputs } from '../lib/ios-verification.mjs'
 import { touchStageNames, touchStageInputs, snapshotTouchInputs, readTouchInputs, touchStageCases } from '../lib/ios-touch-inputs.mjs'
 import { swiftTestMethods } from '../lib/ios-swift-selection.mjs'
@@ -45,7 +46,7 @@ function changedFrom(before, after, index) {
 }
 
 for (const [name, index] of [['test15ExpensePrepareSave', 3], ['test53IosLandscapeCandidates', 1],
-  ['test37ReportTimeGrains', 7], ['test55StartupSnapshotRecovery', 11]])
+  ['test37ReportTimeGrains', 7], ['test31LedgerPagingSearch', 6], ['test33LedgerEditReturn', 6], ['test55StartupSnapshotRecovery', 11]])
   test('阶段依赖仅使该 Swift 用例及后续账本阶段失效：' + name, t => {
     const f = fixture(t), before = touchStageInputs(f.root)
     f.mutateMethod(name)
@@ -183,4 +184,40 @@ test('批量 AST 分支分析互不修改原树，重复模式及顺序变化结
   assert.deepEqual(prepare, repeated)
   assert.deepEqual([check, prepare], reversed)
   assert.notEqual(prepare.ast, check.ast)
+})
+
+test('明细完整夹具输入只影响明细及下游，不扩散已完成生命周期', t => {
+  const f = fixture(t), before = touchStageInputs(f.root)
+  f.write('scripts/lib/ios-touch-query-context.cjs', 'module.exports = () => {}')
+  changedFrom(before, touchStageInputs(f.root), 6)
+})
+
+test('明细上下文只原子更新本轮清单；不同归属、未知模式和写入失败拒绝', t => {
+  const require = createRequire(import.meta.url)
+  const update = require('../lib/ios-touch-query-context.cjs')
+  const f = fixture(t), directory = path.join(f.root, '.local/ios/tmp/ai-agent/ios-debug-Owned')
+  fs.mkdirSync(directory, { recursive: true })
+  const file = path.join(directory, 'test-context.json')
+  const context = { kind: 'ios-debug', schema: 1, runId: 'owned-run', simulatorId: 'owned-simulator',
+    appId: 'com.mybill.offline', name: 'owned', state: 'open' }
+  fs.writeFileSync(file, JSON.stringify(context), { mode: 0o600 })
+  const session = { file, directory, context }
+  update(session, true)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { ...context, scenario: 'full-query-cycle' })
+  update(session, false); update(session, false)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), context)
+  const unknown = { ...context, scenario: 'another' }
+  fs.writeFileSync(file, JSON.stringify(unknown))
+  assert.throws(() => update(session, false), /其他测试场景/)
+  assert.throws(() => update(session, true), /其他测试场景/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), unknown)
+  fs.writeFileSync(file, JSON.stringify({ ...context, runId: 'foreign' }))
+  assert.throws(() => update(session, true), /归属/)
+  fs.writeFileSync(file, JSON.stringify(context))
+  const original = fs.readFileSync(file), rename = fs.renameSync
+  fs.renameSync = () => { throw new Error('controlled context publication failure') }
+  try { assert.throws(() => update(session, true), /controlled context publication failure/) }
+  finally { fs.renameSync = rename }
+  assert.deepEqual(fs.readFileSync(file), original)
+  assert.deepEqual(fs.readdirSync(directory), ['test-context.json'])
 })

@@ -21,6 +21,7 @@ const uiFile = 'app/ios/App/UITests/DictionaryTouchTests.swift'
 const nativeFile = 'app/ios/App/NativeTests/NativeSqliteTests.swift'
 const fixtureFile = 'scripts/fixtures/dictionary-touch.py'
 const shellFile = 'scripts/lib/ios-app-full.sh'
+const queryContextFile = 'scripts/lib/ios-touch-query-context.cjs'
 const ignored = relative => relative.split('/').some(part => ['node_modules', 'CapApp-SPM', 'xcuserdata', '.DS_Store', '.native-test', '.local', '.npmrc'].includes(part) || /^\.env(?:\.|$)/.test(part)) ||
   relative === 'app/dist' || relative === 'app/ios/App/App/public' || relative.startsWith('app/ios/App/App/public/') ||
   /\/(?:capacitor\.config\.json|config\.xml)$/.test(relative)
@@ -261,7 +262,7 @@ export function touchStageInputs(rootOrFiles, describe) {
   const stages = definition.stages
   const analysis = fixtureAnalysis(files, stages.map(stage => stage.source))
   const shared = [...files].filter(([name]) => {
-    if (name === uiFile || name === nativeFile || name === shellFile || name.startsWith('scripts/tests/') ||
+    if (name === uiFile || name === nativeFile || name === shellFile || name === queryContextFile || name.startsWith('scripts/tests/') ||
         name.startsWith('scripts/fixtures/') || name.startsWith('app/test-support/') || /\.spec\.ts$/.test(name)) return false
     if (name.startsWith('app/')) return !name.includes('/CapacityTests/') && !name.includes('/CapacityColdTests/') &&
       !name.includes('/__tests__/') && (['app/src/', 'app/public/', 'app/native-tests/', 'app/ios/App/'].some(prefix => name.startsWith(prefix)) ||
@@ -283,7 +284,8 @@ export function touchStageInputs(rootOrFiles, describe) {
     const fixture = treeHash(new Map(fixtureInputs(files, stage.source, analysis)))
     if (describe) describe({ stage: touchStageNames[index], global, source: hash(stage.source), swift, fixture,
       files: index === 0 ? shared.map(([name, value]) => [name, hash(value.bytes)]) : undefined })
-    previous = digest([1, global, previous, stage.source, swift, fixture])
+    const queryContext = index === 6 ? (files.has(queryContextFile) ? treeHash(new Map([[queryContextFile, files.get(queryContextFile)]])) : 'legacy') : undefined
+    previous = digest([1, global, previous, stage.source, swift, fixture, ...(index === 6 ? [queryContext] : [])])
     output[touchStageNames[index]] = previous
   }
   return output

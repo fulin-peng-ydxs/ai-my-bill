@@ -1645,3 +1645,33 @@ test('恢复入口两例独立选测，无键盘前置，真实换库及来源�
     assert.notEqual(execute('debug-check-data-'+index).status,0,'来源 manifest 漂移必须拒绝')
   }
 })
+
+test('完整明细保留前序五笔输入并使用独立预期，不从页面加载数反推断言', t => {
+  const { file, execute } = touchFixture(temporary(t))
+  assert.equal(execute('debug-query-31,32,33').status, 0)
+  const db = new DatabaseSync(file)
+  try {
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    const count = () => db.prepare("SELECT count(*) n FROM ledger_entry WHERE lifecycle_status='ACTIVE' AND business_date=?").get(today).n
+    assert.equal(count(), 23)
+    const fields = db.prepare('PRAGMA table_info(ledger_entry)').all().map(row => row.name)
+    const insert = db.prepare('INSERT INTO ledger_entry(' + fields.join(',') + ') SELECT ' +
+      fields.map(name => name === 'id' ? '?' : name).join(',') + " FROM ledger_entry WHERE id='t9-income'")
+    for (let index = 0; index < 5; index++) insert.run('prior-stage-' + index)
+    const prior = db.prepare("SELECT * FROM ledger_entry WHERE id LIKE 'prior-stage-%' ORDER BY id").all()
+    assert.equal(count(), 28)
+    assert.equal(execute('debug-check-query-31,32').status, 0)
+    assert.deepEqual(db.prepare("SELECT * FROM ledger_entry WHERE id LIKE 'prior-stage-%' ORDER BY id").all(), prior)
+  } finally { db.close() }
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const helper = source.slice(source.indexOf('private func scrollLedgerEnd()'), source.indexOf('func test31LedgerPagingSearch()'))
+  assert.match(helper, /var expected = 23/)
+  assert.match(helper, /scenario == "full-query-cycle"[\s\S]*expected = 28/)
+  assert.match(helper, /error.domain == "OwnedSimulatorTestContext"[\s\S]*missing-scenario/)
+  for (const name of ['test31LedgerPagingSearch','test33LedgerEditReturn']) {
+    const start = source.indexOf('func ' + name + '()'), end = source.indexOf('\n    func ', start + 1)
+    const body = source.slice(start, end)
+    assert.match(body, /let expected = scrollLedgerEnd\(\)/)
+    assert.ok(body.includes(String.raw`appears("已加载 \(expected) 笔")`))
+  }
+})
