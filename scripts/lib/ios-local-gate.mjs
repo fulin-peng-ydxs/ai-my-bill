@@ -10,6 +10,7 @@ import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-p
 export { standaloneCompilerProofs, compilerStageRepairs }
 import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import { aggregatePartials, partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
+import { selection } from './ios-debug.mjs'
 import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs, formalUiPreparation, formalUiInstallations } from './ios-ui-preparation-proofs.mjs'
 
 /** Only call after validateSuiteEvidence has checked the sealed original and its actual stage logs.
@@ -49,7 +50,9 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     const paths = read(path.resolve(root, input))
     if (!Array.isArray(paths) || paths.some(p => typeof p !== 'string')) throw new Error('本地证据清单必须为结果目录数组。')
     const directories = paths.map(p => resultsDirectory(root, p))
-    const snapshot = reuse && required.length ? partialRuns(root) : { rows: [], errors: [], legacyFailures: [] }
+    const groups = required.filter(suite => suite.kind === 'ui').map(suite =>
+      selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases)
+    const snapshot = reuse && required.length ? partialRuns(root, { groups }) : { rows: [], errors: [], legacyFailures: [] }
     const partials = snapshot.rows
     if (snapshot.errors.length) report.isolatedEvidence = snapshot.errors
     const environment = reuse && required.length && (directories.length || partials.length || snapshot.legacyFailures.length) ? readEnvironment() : undefined

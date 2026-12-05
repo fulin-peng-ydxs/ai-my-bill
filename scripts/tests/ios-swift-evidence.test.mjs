@@ -169,3 +169,67 @@ test('完整专用夹具修复不失效局部模式，原生产者摘要及同�
   fs.writeFileSync(path.join(f.root, fixtureFile), after + "\nexec('unknown')\n")
   assert.deepEqual(semanticSwiftInputs(f.root,[target],measure(f.root,[target]),options), {}, '动态语法不能证明无关')
 })
+
+function memoOptions(f, extra = {}) {
+  return { ...f, memo: {}, ...extra, git: args =>
+    args[0] === 'rev-parse' && args[1] === 'HEAD' ? 'c'.repeat(40)
+      : args[0] === 'ls-files' && args[1] === '--stage' ? 'stable-index'
+        : f.git(args) }
+}
+
+test('按请求比较并累积独立来源，不把单目标扩成全文件或覆盖既有投影', t => {
+  const f = fixture(t), calls = [], memo = memoOptions(f, { measure: (root, targets) => {
+    calls.push([...targets]); return f.measure(root, targets)
+  } })
+  const first = semanticSwiftEvidence(f.root, [ids[0]], f.current, memo)
+  assert.ok(first.cases[ids[0]]?.length)
+  assert.ok(calls.every(targets => targets.length === 1 && targets[0] === ids[0]))
+  const count = calls.length
+  assert.equal(semanticSwiftEvidence(f.root, [ids[0]], f.current, memo), first)
+  assert.equal(calls.length, count, '同输入的来源关系命中缓存，不再次执行分析')
+  const changed = semanticSwiftEvidence(f.root, [ids[1]], f.current, memo)
+  assert.equal(changed.cases[ids[1]], undefined, '真实调用已变 helper 的目标不能借用其他成功')
+  assert.deepEqual(changed.cases[ids[0]], first.cases[ids[0]])
+  assert.ok(changed.projections.every(row => !row.cases[ids[1]]))
+  assert.ok(Object.isFrozen(first.cases[ids[0]]))
+})
+
+test('独立比较只按同一历史修订合并；预算失败不污染已核验关系或遮蔽未比较目标', t => {
+  const f = fixture(t), other = id('testOther'), before = old.replace(' func testPlain()', ' func testOther() { print("other") }\n func testPlain()')
+  const after = currentText.replace(' func testPlain()', ' func testOther() { print("other") }\n func testPlain()')
+  fs.writeFileSync(path.join(f.root, file), after)
+  const git = args => args[0] === 'show' ? before : f.git(args)
+  const options = memoOptions({ ...f, git }), targets = [ids[0], other], current = f.measure(f.root, targets)
+  const first = semanticSwiftEvidence(f.root, [ids[0]], current, options)
+  assert.ok(first.cases[ids[0]]?.length)
+  let clock = 0
+  const exhausted = semanticSwiftEvidence(f.root, [other], current, { ...options, now: () => clock += 10001 })
+  assert.equal(exhausted.cases[other], undefined)
+  assert.deepEqual(exhausted.cases[ids[0]], first.cases[ids[0]])
+  const combined = semanticSwiftEvidence(f.root, targets, current, options)
+  const projection = combined.projections.find(row => targets.every(target => row.cases[target]))
+  assert.ok(projection, '不同调用的同一修订可完整承接套件，不能混合修订')
+  assert.equal(first.cases[other], undefined, '累积不得改写已返回的原来源')
+  const original = combined.cases[ids[0]]
+  fs.writeFileSync(path.join(f.root, 'package.json'), 'runtime-v2')
+  const updated = f.measure(f.root, targets), result = semanticSwiftEvidence(f.root, targets, updated, options)
+  assert.ok(result.cases[ids[0]]?.length)
+  assert.ok(result.cases[ids[0]].every(value => !original.includes(value)), '运行输入改变不能复用旧缓存')
+  assert.deepEqual(semanticSwiftEvidence(f.root, targets, current, options), { cases: {}, projections: [] }, '过时调用输入拒绝')
+})
+
+test('独立来源不能把不同历史修订拼成完整套件投影', t => {
+  const f = fixture(t), other = id('testOther')
+  const before = old.replace(' func testPlain()', ' func testOther() { print("other") }\n func testPlain()')
+  fs.writeFileSync(path.join(f.root, file), currentText.replace(' func testPlain()', ' func testOther() { print("other") }\n func testPlain()'))
+  let revision = 'a'.repeat(40)
+  const git = args => args[0] === 'log' ? revision + '\n' : args[0] === 'show' ? before : f.git(args)
+  const options = memoOptions({ ...f, git }), targets = [ids[0], other], current = f.measure(f.root, targets)
+  const first = semanticSwiftEvidence(f.root, [ids[0]], current, options)
+  assert.ok(first.cases[ids[0]]?.length)
+  revision = 'd'.repeat(40)
+  const second = semanticSwiftEvidence(f.root, [other], current, options)
+  assert.ok(second.cases[other]?.length)
+  assert.equal(second.projections.length, 2)
+  assert.ok(second.projections.every(row => !targets.every(target => row.cases[target])))
+})

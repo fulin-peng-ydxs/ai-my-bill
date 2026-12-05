@@ -186,10 +186,22 @@ function compute(root, ids, current, {
 // This caches source comparisons only. Successes, failures, timestamps and seals
 // are always read again by the existing consumers.
 let comparison
+function mergedComparisons(before, after) {
+  const projections = new Map()
+  for (const value of [...(before?.projections ?? []), ...after.projections]) {
+    const prior = projections.get(value.revision)
+    if (prior && Object.keys(value.cases).some(id => prior.cases[id] &&
+        (prior.cases[id] !== value.cases[id] || prior.swift[id] !== value.swift[id])))
+      throw new Error('Conflicting source comparison')
+    projections.set(value.revision, { revision: value.revision,
+      swift: { ...prior?.swift, ...value.swift }, cases: { ...prior?.cases, ...value.cases } })
+  }
+  return immutable({ cases: { ...before?.cases, ...after.cases }, projections: [...projections.values()] })
+}
 export function semanticSwiftEvidence(root, ids, current, options) {
-  const requested = ids.filter(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/'))
+  const requested = [...new Set(ids.filter(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/')))]
   if (!requested.length) return { cases: {}, projections: [] }
-  if (options) return compute(root, requested, current, options)
+  if (options && !options.memo) return compute(root, requested, current, options)
   try {
     if (fs.readFileSync(parserFile, 'utf8') !== loadedParser ||
         fs.readFileSync(pythonParser, 'utf8') !== loadedPythonParser) return { cases: {}, projections: [] }
@@ -198,22 +210,30 @@ export function semanticSwiftEvidence(root, ids, current, options) {
       return { cases: {}, projections: [] }
     const text = fs.readFileSync(source, 'utf8')
     const fixtureText = fs.existsSync(path.join(root, fixture)) ? fs.readFileSync(path.join(root, fixture), 'utf8') : undefined
-    const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10000,
-      maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
+    const git = options?.git ?? (args => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10000,
+      maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }))
     if (fs.realpathSync(git(['rev-parse', '--show-toplevel']).trim()) !== fs.realpathSync(root))
       return { cases: {}, projections: [] }
     const head = git(['rev-parse', 'HEAD']).trim(), index = git(['ls-files', '--stage', '-z'])
     if (!/^[a-f0-9]{40}$/.test(head)) return { cases: {}, projections: [] }
-    if (comparison?.root === root && comparison.text === text && comparison.fixtureText === fixtureText && comparison.head === head && comparison.index === index &&
-        requested.every(id => comparison.current[id] === current[id])) return comparison.evidence
-    const methods = swiftTestMethods(text)
-    if (!methods) return { cases: {}, projections: [] }
-    const targets = methods.map(name => 'DictionaryUITests/DictionaryTouchTests/' + name)
-    const allCurrent = caseMeasurements(root, targets)
-    if (requested.some(id => current[id] !== allCurrent[id]))
-      return { cases: {}, projections: [] }
-    const evidence = compute(root, targets, allCurrent)
-    comparison = { root, text, fixtureText, head, index, current: allCurrent, evidence }
+    let prior = options?.memo ? options.memo.comparison : comparison
+    if (prior?.root !== root || prior.text !== text || prior.fixtureText !== fixtureText ||
+        prior.head !== head || prior.index !== index || requested.some(id =>
+          Object.hasOwn(prior.current, id) && prior.current[id] !== current[id])) prior = undefined
+    const targets = requested.filter(id => !prior || !Object.hasOwn(prior.current, id))
+    if (!targets.length) return prior.evidence
+    if (!swiftTestMethods(text)) return { cases: {}, projections: [] }
+    const measure = options?.measure ?? caseMeasurements
+    const measured = measure(root, targets)
+    if (targets.some(id => current[id] !== measured[id])) return { cases: {}, projections: [] }
+    const computed = compute(root, targets, measured, options)
+    // An exhausted/unknown comparison is not a negative cache entry for unrelated requests.
+    if (!computed.projections.length) return prior?.evidence ?? computed
+    const evidence = mergedComparisons(prior?.evidence, computed)
+    const next = { root, text, fixtureText, head, index,
+      current: { ...prior?.current, ...measured }, evidence }
+    if (options?.memo) options.memo.comparison = next
+    else comparison = next
     return evidence
   } catch { return { cases: {}, projections: [] } }
 }

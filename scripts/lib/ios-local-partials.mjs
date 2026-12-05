@@ -98,7 +98,7 @@ function prelaunchTimeout(root, row, result, required) {
   } catch { return false }
 }
 
-export function partialRuns(root) {
+export function partialRuns(root, { groups = [], run: requestedRun } = {}) {
   const base = evidenceRoot(root), rows = new Map(), errors = [], state = readState(root)
   const registered = state.localAttempts ?? {}
   const route = relative => {
@@ -139,6 +139,11 @@ export function partialRuns(root) {
   }
   for (const row of rows.values()) if (!fs.existsSync(path.join(row.run, 'local-measurement.json')))
     row.error = '已登记局部测量缺失。'
+  // Compare the consumer's actual targets before scanning unrelated history.
+  // This only seeds source relations; all original attempts and failures remain below.
+  if (requestedRun && rows.has(requestedRun))
+    groups = [...groups, Object.keys(rows.get(requestedRun).measurement.cases)]
+  for (const targets of groups) if (targets.length) equivalentCaseInputs(root, targets)
   const caseInputs = equivalentCaseInputs(root,[...new Set([...rows.values()].flatMap(row=>Object.keys(row.measurement.cases)))])
   const legacy = Object.values(state.localFailures).filter(f => {
     const row = rows.get(f.run), m = row?.measurement
@@ -188,7 +193,7 @@ function checkedPartial(root, run, m, result, row) {
 
 /** Formal CI receipts consume the same original seal, owner, baseline and terminal checks as aggregation. */
 export function validateLocalPartial(root, run) {
-  const snapshot = partialRuns(root), row = snapshot.rows.find(row => row.run === run)
+  const snapshot = partialRuns(root, { run }), row = snapshot.rows.find(row => row.run === run)
   if (!row) return validateCapacityPartial(root,run)
   if (row.error) throw new Error('UI 原始登记缺失或损坏，不能只用归档报告通过。')
   const m = row.measurement, current = snapshot.caseInputs
