@@ -1690,13 +1690,16 @@ test('键盘前置优先真实搜索控件，OCR 仅作后备且保留完整键�
 })
 
 
-test('明细编辑关闭后等待弹层退出与键盘就绪，核验真实输入后再收键盘', () => {
+test('分页搜索与编辑返回分例覆盖，搜索就绪与真实值断言不省略', () => {
   const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
-  const start = source.indexOf('func test31LedgerPagingSearch()')
-  const body = source.slice(start, source.indexOf('func test32LedgerFilterReset()', start))
-  const verify = value => assert.match(value, /tap\("关闭"\)[\s\S]*disappears\(matching\("编辑收入"\)\.firstMatch\)[\s\S]*search\.tap\(\)[\s\S]*XCTAssertTrue\(app\.keyboards\.firstMatch\.waitForExistence\(timeout: 3\)[\s\S]*search\.typeText\("查询工资20"\)[\s\S]*expectValue\(search, "查询工资20"\)[\s\S]*dismissSearchKeyboard\(\)[\s\S]*appears\("已加载 1 笔"\)/)
+  const body = source.slice(source.indexOf('func test31LedgerPagingSearch()'), source.indexOf('func test32LedgerFilterReset()'))
+  const verify = value => assert.match(value, /search\.tap\(\)[\s\S]*XCTAssertTrue\(app\.keyboards\.firstMatch\.waitForExistence\(timeout: 3\)[\s\S]*search\.typeText\("查询工资20"\)[\s\S]*expectValue\(search, "查询工资20"\)[\s\S]*dismissSearchKeyboard\(\)[\s\S]*appears\("已加载 1 笔"\)/)
   verify(body)
-  assert.throws(() => verify(body.replace('disappears(matching("编辑收入").firstMatch)', '')))
   assert.throws(() => verify(body.replace('expectValue(search, "查询工资20")', '')))
-  assert.doesNotMatch(body, /sleep\(|executionTimeAllowance\s*=/)
+  assert.throws(() => verify(body.replace('XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3)', 'XCTAssertTrue(true')))
+  assert.doesNotMatch(body, /tapLedgerRow|编辑收入|sleep\(|executionTimeAllowance\s*=/)
+  const edit = source.slice(source.indexOf('func test33LedgerEditReturn()'), source.indexOf('func test34LedgerUnicodeInput()'))
+  assert.match(edit, /tapLedgerRow\("查询工资00", kind: "收入"\)[\s\S]*appears\("编辑收入"\)[\s\S]*tap\("保存修改"\)[\s\S]*disappears\(matching\("编辑收入"\)\.firstMatch\)/)
+  assert.ok(edit.includes(String.raw`appears("已加载 \(expected) 笔")`))
+  assert.match(edit, /expectValue\(app\.textViews\.firstMatch, "T9 edited"\)/)
 })

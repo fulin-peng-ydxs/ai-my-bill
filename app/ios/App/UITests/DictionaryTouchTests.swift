@@ -1210,10 +1210,6 @@ final class DictionaryTouchTests: XCTestCase {
         tap("加载更多")
         let expected = scrollLedgerEnd()
         appears("已加载 \(expected) 笔")
-        tapLedgerRow("查询工资00", kind: "收入")
-        appears("编辑收入")
-        tap("关闭")
-        disappears(matching("编辑收入").firstMatch)
         let search = app.searchFields.firstMatch
         search.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3), "编辑返回后搜索键盘未就绪")
