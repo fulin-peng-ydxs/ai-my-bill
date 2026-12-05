@@ -1675,3 +1675,15 @@ test('完整明细保留前序五笔输入并使用独立预期，不从页面�
     assert.ok(body.includes(String.raw`appears("已加载 \(expected) 笔")`))
   }
 })
+
+
+test('键盘前置优先真实搜索控件，OCR 仅作后备且保留完整键盘断言', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const start = source.indexOf('func test00DebugKeyboardReady()')
+  const body = source.slice(start, source.indexOf('\n    private func', start))
+  assert.match(body, /let field = app\.searchFields\.firstMatch[\s\S]*if field\.exists && field\.isHittable\s*\{\s*field\.tap\(\)\s*\} else \{\s*tapVisibleText\("搜索账目", containing: true\)/)
+  assert.match(body, /XCTAssertTrue\(keyboard\.waitForExistence\(timeout: 3\)/)
+  assert.match(body, /XCTAssertGreaterThan\(keyboard\.keys\.count, 0/)
+  assert.match(body, /XCTAssertEqual\(XCTWaiter\.wait\(for: \[empty\], timeout: 3\)/)
+  assert.doesNotMatch(body, /sleep\(|executionTimeAllowance\s*=/)
+})
