@@ -1688,3 +1688,15 @@ test('键盘前置优先真实搜索控件，OCR 仅作后备且保留完整键�
   assert.match(body, /XCTAssertEqual\(XCTWaiter\.wait\(for: \[empty\], timeout: 3\)/)
   assert.doesNotMatch(body, /sleep\(|executionTimeAllowance\s*=/)
 })
+
+
+test('明细编辑关闭后等待弹层退出与键盘就绪，核验真实输入后再收键盘', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const start = source.indexOf('func test31LedgerPagingSearch()')
+  const body = source.slice(start, source.indexOf('func test32LedgerFilterReset()', start))
+  const verify = value => assert.match(value, /tap\("关闭"\)[\s\S]*disappears\(matching\("编辑收入"\)\.firstMatch\)[\s\S]*search\.tap\(\)[\s\S]*XCTAssertTrue\(app\.keyboards\.firstMatch\.waitForExistence\(timeout: 3\)[\s\S]*search\.typeText\("查询工资20"\)[\s\S]*expectValue\(search, "查询工资20"\)[\s\S]*dismissSearchKeyboard\(\)[\s\S]*appears\("已加载 1 笔"\)/)
+  verify(body)
+  assert.throws(() => verify(body.replace('disappears(matching("编辑收入").firstMatch)', '')))
+  assert.throws(() => verify(body.replace('expectValue(search, "查询工资20")', '')))
+  assert.doesNotMatch(body, /sleep\(|executionTimeAllowance\s*=/)
+})
