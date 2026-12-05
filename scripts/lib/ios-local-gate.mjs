@@ -135,7 +135,8 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
       }
       const failure = uiPreparationRepairs(compilerStageRepairs(
         partialFailureStatus(root, suite, environment ?? { unverified: true },
-          environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
+          environment ? { ...snapshot, ...(suite.kind === 'ui' && owners.size ? { preparationOwners: owners } : {}) }
+            : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
         suite.kind === 'ui' ? preparationProofs.proofs : [], currentInputs,
         suite.kind === 'ui' ? preparationProofs.barriers : {},
         suite.kind === 'ui' ? preparationProofs.failures : {})

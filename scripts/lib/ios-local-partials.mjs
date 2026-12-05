@@ -266,6 +266,9 @@ function currentPreparationProofs(root, environment, snapshot) {
 export function partialFailureStatus(root, suite, environment, snapshot) {
   const ui = suite.kind === 'ui', native = suite.kind === 'full' && suite.mode === 'ios-smoke'
   if (!ui && !native) return { failureTimes: {}, repairs: [], errors: [] }
+  const owners = ui ? snapshot.preparationOwners : undefined
+  if (owners !== undefined && (!(owners instanceof Set) || !owners.size))
+    throw new Error('设备阶段隔离缺少已验证的业务归属。')
   const expected = ui ? selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases : []
   const relevant = id => ui ? expected.includes(id) : id.startsWith('NativeTests/')
   const failures = [], successes = [], errors = []
@@ -287,6 +290,12 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
           : /^(?:native-|check\/|scenario\/|recovery\/)/.test(key))) ? required : negativeIds.map(id => 'case/' + id)
       for (let target of targets) {
         if (target.startsWith('case/') && !negativeIds.includes(target.slice(5))) continue
+        // Device state belongs to its original session. Selecting a complete,
+        // validated replacement business cohort does not repair or erase the old
+        // device. Source compilation and case failures remain shared barriers.
+        if (owners && typeof m.runId === 'string' && typeof m.simulatorId === 'string' &&
+            /^native-(?:boot$|(?:install|initialize|startup|readback)\/DictionaryTouch\/Release(?:\/(?:app|runner))?$)/.test(target) &&
+            !owners.has(JSON.stringify([m.runId, m.simulatorId]))) continue
         const targetIds = target.startsWith('case/') ? [target.slice(5)] : negativeIds
         if (m.scenario && target === 'case/NativeTests/NativeSqliteTests/testOfflineDictionaryScenario') target = 'scenario/' + m.scenario
         failures.push({ target, time: Number.isSafeInteger(time) && time > 0 && time <= Date.now() ? time : m.startedAt,

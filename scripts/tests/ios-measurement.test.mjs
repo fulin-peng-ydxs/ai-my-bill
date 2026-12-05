@@ -237,6 +237,45 @@ test('历史真实安装只供同输入同编译业务消费，附带失效用�
   assert.throws(() => consume(), /权威/)
 })
 
+test('设备阶段按已验证业务归属隔离，编译、用例、本设备及未知归属失败仍保留', t => {
+  const p = fixture(t, true), time = Date.now() - 2000
+  makeHashable(p)
+  const context = { ...p.session.context, runId: randomUUID(), simulatorId: randomUUID() }
+  context.name = '我的账单调试-' + context.runId
+  const base = '.local/ios/tmp/ai-agent/ios-debug-retired'
+  p.write(base + '/test-context.json', context)
+  const retired = { ...p, base, session: { directory: path.join(p.root, base), context } }
+  const stages = ['startup', 'initialize', 'readback'].map(name => 'native-' + name + '/DictionaryTouch/Release')
+  stages.push('native-install/DictionaryTouch/Release/app')
+  const compiler = 'native-build/DictionaryTouch/Release'
+  const failed = proof(retired, 'negative', 'scenario', 'merge-cycle', time)
+  const error = { ...failed.result, status: 'failed', failure: { required: [...stages, compiler, 'case/' + ids[0]] } }
+  registerPartial(p.root, failed.run, failed.measurement)
+  p.write(failed.relative + '/result.json', error); recordLocal(p.root, failed.run, error)
+  proof(p, 'currentBusiness', 'scenario', 'merge-cycle', time + 20)
+  const owners = new Set([JSON.stringify([p.session.context.runId, p.session.context.simulatorId])])
+  const inspect = extra => partialFailureStatus(p.root, suite, environment, { ...partialRuns(p.root), ...extra })
+  const before = fs.readFileSync(path.join(failed.run, 'result.json'))
+  assert.ok(stages.every(key => inspect().failureTimes[key]))
+  const isolated = inspect({ preparationOwners: owners })
+  assert.ok(stages.every(key => isolated.failureTimes[key] === undefined))
+  assert.ok(isolated.failureTimes[compiler])
+  assert.ok(isolated.failureTimes['case/' + ids[0]])
+  assert.equal(isolated.repairs.some(row => row.run === failed.run), false)
+  assert.deepEqual(fs.readFileSync(path.join(failed.run, 'result.json')), before)
+  assert.ok(readState(p.root).localAttempts[failed.relative])
+  const own = proof(p, 'ownNegative', 'case', ids[0], time + 30)
+  const ownError = { ...own.result, status: 'failed', failure: { required: [stages[0]] } }
+  registerPartial(p.root, own.run, own.measurement)
+  p.write(own.relative + '/result.json', ownError); recordLocal(p.root, own.run, ownError)
+  assert.equal(inspect({ preparationOwners: owners }).failureTimes[stages[0]], time + 31)
+  const snapshot = partialRuns(p.root)
+  snapshot.legacyFailures.push({ run: '/unknown-original', completedAt: time + 40, required: [stages[1]] })
+  assert.equal(partialFailureStatus(p.root, suite, environment, { ...snapshot, preparationOwners: owners })
+    .failureTimes[stages[1]], time + 40)
+  assert.throws(() => inspect({ preparationOwners: new Set() }), /归属/)
+})
+
 test('专项粒度：Swift 叶子、共享调用、全局常量和未知语法保守失效', () => {
   const leaf = swift.replace('print("cancel")', 'print("changed")')
   assert.notEqual(swiftCaseInput(swift, 'test08MergeCancel'), swiftCaseInput(leaf, 'test08MergeCancel'))
