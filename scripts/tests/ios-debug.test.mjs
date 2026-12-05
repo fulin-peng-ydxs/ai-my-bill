@@ -1462,6 +1462,8 @@ test('T16 页面就绪与值同步保留原预算，诊断不以超时后的新�
     const keyboard=source.slice(source.indexOf('func test00DebugKeyboardReady()'),source.indexOf('private func completeKeyboardIntroductionIfPresent()'))
     assert.match(keyboard,/appears\("记一笔", timeout: 20\)[\s\S]*tap\("明细"\)/)
     assert.match(keyboard,/if visualText\("记一笔"\) == nil \{ activateWebContent\(\) \}[\s\S]*appears\("记一笔", timeout: 20\)/)
+    assert.match(keyboard,/if field.exists && field.isHittable[\s\S]*KEYBOARD_SEARCH_FRAME[\s\S]*field.coordinate\(withNormalizedOffset: CGVector\(dx: 0.5, dy: 0.5\)\)\.tap\(\)/)
+    assert.match(keyboard,/XCTAssertTrue\(keyboard.waitForExistence\(timeout: 3\)/)
     const helper=source.slice(source.indexOf('private func expectValue('),source.indexOf('private func openIndex('))
     assert.match(helper,/systemUptime \+ 3/)
     assert.match(helper,/guard start < deadline else \{ return false \}[\s\S]*let actual = field.value as\? String[\s\S]*return end <= deadline && actual == value/)

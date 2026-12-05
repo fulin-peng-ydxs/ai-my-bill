@@ -176,7 +176,9 @@ final class DictionaryTouchTests: XCTestCase {
         // 原生搜索控件已暴露时直接聚焦；OCR 文本中心可能落在输入装饰区域。
         // 仅 AX 尚未提供可触摸控件时保留画面后备，不增加等待或跳过键盘断言。
         if field.exists && field.isHittable {
-            field.tap()
+            // 默认点按曾未建立输入会话；显式点击输入正文中心并记录实际边界。
+            print("KEYBOARD_SEARCH_FRAME \(field.frame)")
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         } else {
             tapVisibleText("搜索账目", containing: true)
         }
