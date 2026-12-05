@@ -1352,6 +1352,9 @@ final class DictionaryTouchTests: XCTestCase {
         let full = String(repeating: "😀", count: 200)
         search.typeText(full)
         expectValue(search, full)
+        // 长文本回读后重新建立真实输入焦点，不依赖 WebKit 的旧 AX 焦点快照。
+        search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         search.typeText("新")
         expectValue(search, full)
         tap("清空搜索")
@@ -1381,6 +1384,8 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertTrue((search.value as? String ?? "").isEmpty || search.value as? String == "搜索账目")
         pasteIntoSearch(search, text: full)
         expectValue(search, full)
+        search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         search.typeText("多")
         expectValue(search, full)
         tap("清空搜索")
