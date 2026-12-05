@@ -1840,6 +1840,13 @@ test('报表夹具资金渠道通过原搜索框选择，不依赖首屏或前�
   }
   verifyPreparation(preparation)
   assert.throws(() => verifyPreparation(preparation.replace('test00DebugKeyboardReady()', '')))
+  const dimensionPreparation = source.slice(source.indexOf('func test00PrepareDimensionReport()'), source.indexOf('private func revealReportRow('))
+  const verifyDimensionPreparation = value => {
+    assert.match(value, /test00DebugKeyboardReady\(\)[\s\S]*try reportFixtureScope\(\)/)
+    assert.doesNotMatch(value, /sleep\(|executionTimeAllowance\s*=/)
+  }
+  verifyDimensionPreparation(dimensionPreparation)
+  assert.throws(() => verifyDimensionPreparation(dimensionPreparation.replace('test00DebugKeyboardReady()', '')))
   const body = source.slice(source.indexOf('private func reportFixtureScope()'),source.indexOf('private func expectReportAmount('))
   const verify = value => {
     assert.match(value, /tap\("搜索选项"\)[\s\S]*entryField\("report-funding-search", "搜索资金渠道"\)[\s\S]*keyboards.firstMatch.waitForExistence\(timeout: 3\)[\s\S]*pasteIntoSearch\(search, text: "报表现金"\)[\s\S]*expectValue\(search, "报表现金"\)[\s\S]*tap\("报表现金"\)/)

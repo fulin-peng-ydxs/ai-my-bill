@@ -1580,6 +1580,7 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test00PrepareDimensionReport() throws {
+        test00DebugKeyboardReady()
         // Scope preparation already navigates to the report. Check readiness after
         // applying the exact range instead of repeating navigation before it.
         try reportFixtureScope()
