@@ -1453,6 +1453,12 @@ final class DictionaryTouchTests: XCTestCase {
         if clear.exists && clear.isHittable { clear.tap() }
         tap("筛选")
         tap("不限")
+        // 完整账本会保留前序渠道；通过原搜索控件选择唯一候选，不依赖首屏顺序。
+        tap("搜索选项")
+        let search = entryField("report-funding-search", "搜索资金渠道")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        search.typeText("报表现金")
+        expectValue(search, "报表现金")
         tap("报表现金")
         selectReportControl("report-range", label: "日期范围", option: "指定日期")
         try setReportDate("report-start-date", label: "开始日期", date: fixture.startDate)
