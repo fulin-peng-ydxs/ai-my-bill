@@ -1484,6 +1484,8 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test00PrepareReportApp() {
+        // 搜索筛选需要本轮 WebView 的完整原生键盘；在导航前复用既有就绪检查。
+        test00DebugKeyboardReady()
         // 先等真实导航链接，避免页面尚未呈现时触摸及无谓加载 OCR；冷 AX 才用既有截图后备。
         // 只有真实维度控件出现且可用才算启动就绪，不依赖可能被既有提示挡住的页首标题。
         let report = app.links.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "收支报表", "收支报表 ")).firstMatch

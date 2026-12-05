@@ -1830,6 +1830,13 @@ test('保存回读显式覆盖跨日检查点日期，日期前置不扩散到�
 
 test('报表夹具资金渠道通过原搜索框选择，不依赖首屏或前序渠道数量', () => {
   const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const preparation = source.slice(source.indexOf('func test00PrepareReportApp()'), source.indexOf('func test36ReportTimePreparation()'))
+  const verifyPreparation = value => {
+    assert.match(value, /test00DebugKeyboardReady\(\)[\s\S]*let report = app.links/)
+    assert.doesNotMatch(value, /sleep\(|executionTimeAllowance\s*=/)
+  }
+  verifyPreparation(preparation)
+  assert.throws(() => verifyPreparation(preparation.replace('test00DebugKeyboardReady()', '')))
   const body = source.slice(source.indexOf('private func reportFixtureScope()'),source.indexOf('private func expectReportAmount('))
   const verify = value => {
     assert.match(value, /tap\("搜索选项"\)[\s\S]*entryField\("report-funding-search", "搜索资金渠道"\)[\s\S]*keyboards.firstMatch.waitForExistence\(timeout: 3\)[\s\S]*pasteIntoSearch\(search, text: "报表现金"\)[\s\S]*expectValue\(search, "报表现金"\)[\s\S]*tap\("报表现金"\)/)
