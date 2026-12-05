@@ -473,3 +473,37 @@ test('跨输入多轮续验保留连续来源链，前缀再次变化时回退�
   mutateUi(f, 'test01CreateProduct')
   assert.equal(readTouchResume(f.root, destination, f.session, verificationHash(f.root, 'fixture'), 'fixture').index, 0)
 })
+
+test('关闭会话后原件仍可只读复核；实际续验及恢复拒绝，归属不能改变', async t => {
+  const f = fixture(t)
+  f.capture('prepared')
+  const binding = await f.finish()
+  const meta = JSON.parse(fs.readFileSync(path.join(f.root, binding.checkpoint, 'checkpoint.json')))
+  const valid = { ...f.original, touchResume: binding,
+    timings: meta.phases.map(phase => ({ ...phase, touchReusedFrom: binding.checkpoint })) }
+  const oldResult = fs.readFileSync(path.join(f.source, 'result.json'))
+  const oldHistory = readState(f.root).history[0]
+  const contextFile = path.join(f.session, 'test-context.json')
+  const closed = { ...JSON.parse(fs.readFileSync(contextFile)), state: 'closed', closedAt: Date.now() }
+  fs.writeFileSync(contextFile, JSON.stringify(closed))
+  fs.rmSync(f.container, { recursive: true })
+  fs.rmSync(f.app, { recursive: true })
+  assert.doesNotThrow(() => validateTouchReuse(f.root, valid), '已关闭设备不应使完整封存结果失效')
+  assert.throws(() => readTouchResume(f.root, f.source, f.session, f.original.fingerprint, f.original.environment), /已关闭/)
+  assert.throws(() => readTouchResume(f.root, f.source, f.session, f.original.fingerprint, f.original.environment,
+    0, binding.sourceInputs, { allowClosed: 'false' }), /已关闭/)
+  const destination = path.join(f.root, f.base, 'ios-full-Closed'), native = path.join(f.root, f.base, 'native-Closed')
+  fs.mkdirSync(destination); fs.mkdirSync(native)
+  f.state.attempts['ios-touch'] = { ...f.original, status: 'running', run: destination, touchResume: binding }; f.save()
+  assert.throws(() => restoreTouchCheckpoint(f.root, destination, native, f.container, f.app), /已关闭/)
+  assert.equal(fs.existsSync(f.container), false, '不能为已关闭会话续建或写入数据')
+  for (const change of [{ runId: randomUUID() }, { simulatorId: randomUUID() }, { state: 'unknown' }]) {
+    const changed = { ...closed, ...change }
+    changed.name = '我的账单调试-' + changed.runId
+    fs.writeFileSync(contextFile, JSON.stringify(changed))
+    assert.throws(() => validateTouchReuse(f.root, valid), /归属|不符|清单/)
+  }
+  fs.writeFileSync(contextFile, JSON.stringify(closed))
+  assert.deepEqual(fs.readFileSync(path.join(f.source, 'result.json')), oldResult)
+  assert.deepEqual(readState(f.root).history[0], oldHistory)
+})

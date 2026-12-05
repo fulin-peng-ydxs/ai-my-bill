@@ -141,8 +141,10 @@ export function publishTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
 }
 
 /** Re-read authority and original bytes. Failed/cancelled/incomplete stages cannot become success. */
-export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth = 0, sourceInputs) {
-  const context = { currentInput: inputHash(root), current: touchStageInputs(root), sources: new Map(), records: new Map(), published: new Map() }
+export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth = 0, sourceInputs,
+  { allowClosed = false } = {}) {
+  const context = { currentInput: inputHash(root), current: touchStageInputs(root), sources: new Map(),
+    records: new Map(), published: new Map(), allowClosed: allowClosed === true }
   const binding = readResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth, context, sourceInputs)
   const next = touchStages[binding.index + 1]
   if (next) {
@@ -171,7 +173,7 @@ function readResume(root, sourceInput, sessionDirectory, fingerprint, environmen
   const source = fullPath(root, path.relative(root, path.resolve(root, sourceInput)))
   const result = read(path.join(source, 'result.json')), state = readState(root)
   const authority = state.history.find(row => row.run === source)
-  const session = readSession(base(root), sessionDirectory)
+  const session = readSession(base(root), sessionDirectory, context.allowClosed)
   if (result.mode !== 'ios-touch' || result.status !== 'failed' || result.cancelled ||
       digest(authority) !== digest(result) || result.fingerprint !== hash(result.inputHash + '\0' + environment) ||
       fingerprint !== hash(context.currentInput + '\0' + environment) ||
@@ -314,7 +316,7 @@ export function validateTouchReuse(root, result, depth = 0) {
   const binding = result.touchResume, source = fullPath(root, binding.source)
   const original = read(path.join(source, 'result.json'))
   const checked = readTouchResume(root, source, path.join(root, binding.session),
-    hash(inputHash(root) + '\0' + result.environment), result.environment, 0, binding.sourceInputs)
+    hash(inputHash(root) + '\0' + result.environment), result.environment, 0, binding.sourceInputs, { allowClosed: true })
   if (!sameBinding(checked, binding) || digest(original) !== binding.resultHash) throw new Error('续验来源绑定改变。')
   validateTouchReuse(root, original, depth + 1)
   const directory = checkpointPath(root, binding.checkpoint), meta = read(path.join(directory, 'checkpoint.json'))
