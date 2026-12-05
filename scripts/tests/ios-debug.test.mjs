@@ -1649,7 +1649,7 @@ test('恢复入口两例独立选测，无键盘前置，真实换库及来源�
   }
 })
 
-test('完整明细保留前序五笔输入并使用独立预期，不从页面加载数反推断言', t => {
+test('完整明细限定夹具资金渠道，前序日期变化不影响分页预期或改写旧数据', t => {
   const { file, execute } = touchFixture(temporary(t))
   assert.equal(execute('debug-query-31,32,33').status, 0)
   const db = new DatabaseSync(file)
@@ -1657,24 +1657,29 @@ test('完整明细保留前序五笔输入并使用独立预期，不从页面�
     const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date())
     const count = () => db.prepare("SELECT count(*) n FROM ledger_entry WHERE lifecycle_status='ACTIVE' AND business_date=?").get(today).n
     assert.equal(count(), 23)
+    db.exec("INSERT INTO dictionary_item(id,kind,name,normalized_name,status) VALUES('prior-funding','FUNDING_CHANNEL','前序现金','前序现金','ACTIVE')")
     const fields = db.prepare('PRAGMA table_info(ledger_entry)').all().map(row => row.name)
     const insert = db.prepare('INSERT INTO ledger_entry(' + fields.join(',') + ') SELECT ' +
-      fields.map(name => name === 'id' ? '?' : name).join(',') + " FROM ledger_entry WHERE id='t9-income'")
-    for (let index = 0; index < 5; index++) insert.run('prior-stage-' + index)
-    const prior = db.prepare("SELECT * FROM ledger_entry WHERE id LIKE 'prior-stage-%' ORDER BY id").all()
+      fields.map(name => ['id','funding_channel_id'].includes(name) ? '?' : name).join(',') + " FROM ledger_entry WHERE id='t9-income'")
+    for (let index = 0; index < 5; index++) insert.run('prior-stage-' + index,'prior-funding')
     assert.equal(count(), 28)
+    db.exec("UPDATE ledger_entry SET business_date='2000-01-01' WHERE id IN ('prior-stage-0','prior-stage-1')")
+    assert.equal(count(), 26)
+    assert.equal(db.prepare("SELECT count(*) n FROM ledger_entry WHERE lifecycle_status='ACTIVE' AND business_date=? AND funding_channel_id=(SELECT id FROM dictionary_item WHERE kind='FUNDING_CHANNEL' AND name='明细现金')").get(today).n,23)
+    const prior = db.prepare("SELECT * FROM ledger_entry WHERE id LIKE 'prior-stage-%' ORDER BY id").all()
     assert.equal(execute('debug-check-query-31,32').status, 0)
     assert.deepEqual(db.prepare("SELECT * FROM ledger_entry WHERE id LIKE 'prior-stage-%' ORDER BY id").all(), prior)
   } finally { db.close() }
   const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
   const helper = source.slice(source.indexOf('private func scrollLedgerEnd()'), source.indexOf('func test31LedgerPagingSearch()'))
-  assert.match(helper, /var expected = 23/)
-  assert.match(helper, /scenario == "full-query-cycle"[\s\S]*expected = 28/)
+  assert.match(helper, /let expected = 23/)
+  assert.match(helper, /scenario == "full-query-cycle"/)
+  assert.doesNotMatch(helper, /expected = 28/)
   assert.match(helper, /error.domain == "OwnedSimulatorTestContext"[\s\S]*missing-scenario/)
   for (const name of ['test31LedgerPagingSearch','test33LedgerEditReturn']) {
     const start = source.indexOf('func ' + name + '()'), end = source.indexOf('\n    func ', start + 1)
     const body = source.slice(start, end)
-    assert.match(body, /let expected = scrollLedgerEnd\(\)/)
+    assert.match(body, /tap\("明细现金"\)[\s\S]*修改资金渠道，当前明细现金[\s\S]*let expected = scrollLedgerEnd\(\)/)
     assert.ok(body.includes(String.raw`appears("已加载 \(expected) 笔")`))
   }
 })

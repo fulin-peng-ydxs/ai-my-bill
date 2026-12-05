@@ -1191,13 +1191,12 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     private func scrollLedgerEnd() -> Int {
-        // 完整流程保留前序五笔有效账目；局部夹具为 23 笔。期待值来自
-        // 已校验的执行清单，不读取页面计数来反推断言，也不删除前序数据。
-        var expected = 23
+        // 分页限定本场景资金渠道，前序账目及其日期保持不变。
+        // 期待值来自已知夹具，不读取页面计数反推，也不删除前序数据。
+        let expected = 23
         do {
             let scenario = try OwnedSimulatorTestContext.requestedScenario()
             guard scenario == "full-query-cycle" else { XCTFail("未知明细夹具上下文"); return 0 }
-            expected = 28
         } catch {
             let error = error as NSError
             guard error.domain == "OwnedSimulatorTestContext", error.code == 1,
@@ -1207,8 +1206,7 @@ final class DictionaryTouchTests: XCTestCase {
             // 旧的非借用完整入口使用 native-* 清单；局部入口始终为 ios-debug-*。
             let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MYBILL_TEST_CONTEXT_FILE"]!)
                 .deletingLastPathComponent().lastPathComponent
-            if folder.hasPrefix("native-") { expected = 28 }
-            else if !folder.hasPrefix("ios-debug-") { XCTFail("未知明细夹具归属"); return 0 }
+            if !folder.hasPrefix("native-") && !folder.hasPrefix("ios-debug-") { XCTFail("未知明细夹具归属"); return 0 }
         }
         for _ in 0..<7 {
             let more = app.buttons.matching(NSPredicate(format: "label == %@", "加载更多")).firstMatch
@@ -1221,6 +1219,11 @@ final class DictionaryTouchTests: XCTestCase {
 
     func test31LedgerPagingSearch() {
         tap("收支明细")
+        tap("筛选")
+        tap("不限")
+        tap("明细现金")
+        tap("应用筛选")
+        XCTAssertTrue(app.buttons["修改资金渠道，当前明细现金"].waitForExistence(timeout: 3))
         _ = scrollLedgerEnd()
         appears("已加载 20 笔")
         tap("加载更多")
@@ -1250,9 +1253,12 @@ final class DictionaryTouchTests: XCTestCase {
         tap("本月")
         tapVisibleText("全部")
         tap("收入")
-        tap("不限")
-        tap("明细现金")
+        if matching("不限").firstMatch.exists {
+            tap("不限")
+            tap("明细现金")
+        }
         tap("应用筛选")
+        XCTAssertTrue(app.buttons["修改资金渠道，当前明细现金"].waitForExistence(timeout: 3))
         appears("已加载 1 笔")
         tap("清空搜索")
         search.tap()
@@ -1302,6 +1308,11 @@ final class DictionaryTouchTests: XCTestCase {
             }
         }
         tap("收支明细")
+        tap("筛选")
+        tap("不限")
+        tap("明细现金")
+        tap("应用筛选")
+        XCTAssertTrue(app.buttons["修改资金渠道，当前明细现金"].waitForExistence(timeout: 3))
         let expected = scrollLedgerEnd()
         tap("加载更多")
         _ = scrollLedgerEnd()

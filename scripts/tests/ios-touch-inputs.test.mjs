@@ -34,7 +34,7 @@ function fixture(t) {
   write('scripts/lib/runtime-helper.mjs', 'export const value = 1')
   const mutateMethod = name => {
     const file = path.join(root, ui), before = fs.readFileSync(file, 'utf8')
-    const signature = new RegExp('func ' + name + '\\(\\)\\s*(?:throws\\s*)?\\{').exec(before)?.[0]
+    const signature = new RegExp('func ' + name + '\\(\\)\\s*(?:throws\\s*)?(?:->[^{}]+)?\\{').exec(before)?.[0]
     assert.ok(signature)
     write(ui, before.replace(signature, signature + '\n        XCTAssertTrue(1 == 1)'))
   }
@@ -46,7 +46,7 @@ function changedFrom(before, after, index) {
 }
 
 for (const [name, index] of [['test15ExpensePrepareSave', 3], ['test53IosLandscapeCandidates', 1],
-  ['test37ReportTimeGrains', 7], ['test31LedgerPagingSearch', 6], ['test33LedgerEditReturn', 6], ['test55StartupSnapshotRecovery', 11]])
+  ['test37ReportTimeGrains', 7], ['test31LedgerPagingSearch', 6], ['test33LedgerEditReturn', 6], ['scrollLedgerEnd', 6], ['test55StartupSnapshotRecovery', 11]])
   test('阶段依赖仅使该 Swift 用例及后续账本阶段失效：' + name, t => {
     const f = fixture(t), before = touchStageInputs(f.root)
     f.mutateMethod(name)
