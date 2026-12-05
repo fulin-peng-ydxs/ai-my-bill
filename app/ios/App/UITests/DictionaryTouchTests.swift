@@ -1453,19 +1453,26 @@ final class DictionaryTouchTests: XCTestCase {
         if clear.exists && clear.isHittable { clear.tap() }
         tap("筛选")
         tap("不限")
-        // 完整账本会保留前序渠道；通过原搜索控件选择唯一候选，不依赖首屏顺序。
-        tap("搜索选项")
-        let search = entryField("report-funding-search", "搜索资金渠道")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
-        // 中文筛选沿用系统编辑菜单粘贴；仍核对输入值和真实候选，不模拟搜索结果。
-        pasteIntoSearch(search, text: "报表现金")
-        expectValue(search, "报表现金")
-        tap("报表现金")
+        // 局部夹具的精确候选可直接点选；完整账本中候选未呈现时仍走真实搜索。
+        let candidate = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "报表现金", "报表现金 ")).firstMatch
+        let visibleCandidate = candidate.waitForExistence(timeout: 3) && candidate.isHittable
+            && candidate.frame.midY > app.frame.minY + 100 && candidate.frame.midY < app.frame.maxY - 140
+        if visibleCandidate {
+            candidate.tap()
+        } else {
+            tap("搜索选项")
+            let search = entryField("report-funding-search", "搜索资金渠道")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+            pasteIntoSearch(search, text: "报表现金")
+            expectValue(search, "报表现金")
+            tap("报表现金")
+        }
         selectReportControl("report-range", label: "日期范围", option: "指定日期")
         try setReportDate("report-start-date", label: "开始日期", date: fixture.startDate)
         try setReportDate("report-end-date", label: "结束日期", date: fixture.endDate)
         tap("应用筛选")
         XCTAssertTrue(range.waitForExistence(timeout: 3), "必须应用夹具的精确绝对日期范围")
+        XCTAssertTrue(funding.waitForExistence(timeout: 3), "必须应用夹具的精确资金渠道")
     }
 
     private func expectReportAmount(_ label: String) {
