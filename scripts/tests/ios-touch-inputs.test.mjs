@@ -58,7 +58,7 @@ test('共享 Swift、执行器与生产数据依赖保守失效，开发检查�
   for (const [name, value] of [
     ['scripts/tests/ios-another.test.mjs', 'changed'], ['app/src/unchanged.spec.ts', 'changed'],
     ['app/vitest.config.ts', 'changed'], ['app/ios/capacitor-cordova-ios-plugins/generated.podspec', 'changed'],
-    ['scripts/lib/ios-touch-inputs.mjs', 'consumer-only'], ['scripts/lib/ios-touch-checkpoints.mjs', 'consumer-only']
+    ['scripts/lib/ios-touch-inputs.mjs', 'consumer-only'], ['scripts/lib/ios-touch-checkpoints.mjs', 'consumer-only'], ['scripts/lib/ios-swift-evidence.mjs', 'consumer-only']
   ]) f.write(name, value)
   assert.deepEqual(touchStageInputs(f.root), before)
   f.write('scripts/lib/runtime-helper.mjs', 'export const value = 2')

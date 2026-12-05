@@ -71,7 +71,7 @@ function referenceSource(text) {
   const source = output.join('')
   // Dynamic selectors and macros may resolve methods from text at runtime.
   // Regex literals are deliberately unsupported rather than mistaken for code/comments.
-  if (/\b(?:Selector|NSSelectorFromString|performSelector)\b|\bmethod\s*\(\s*for\s*:|\bperform\s*\((?!\s*\[)/.test(source) ||
+  if (/\b(?:Selector|NSSelectorFromString|NSClassFromString|performSelector|dlsym|unsafeBitCast|(?:objc|sel|class|method)_\w+)\b|\bmethod\s*\(\s*for\s*:|\bperform\s*\((?!\s*\[)/.test(source) ||
       /#(?:\/+|[A-Za-z_]\w*)/.test(source.replace(/#(?:selector|keyPath|available|unavailable|if|elseif|else|endif|filePath|fileID|line|column|function)\b/g, ' ')))
     throw new Error('Swift dynamic or unsupported syntax')
   for (const slash of source.matchAll(/\//g)) {

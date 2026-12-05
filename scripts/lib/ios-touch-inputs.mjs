@@ -153,7 +153,7 @@ export function readTouchInputs(root, hint, expectedInput) {
 
 // Metadata consumers and independent capacity/release tools cannot change a
 // completed page action. Unknown runtime helpers remain shared dependencies.
-const consumer = name => /^scripts\/lib\/ios-(?:touch-(?:checkpoints|inputs)|swift-selection|ci(?:[-.]|$)|local-|formal-|equivalent-|success-path-|manual-|measurement-|evidence-inputs|execution-|ui-(?:dependencies|preparation|readback)|release|artifact|security|signing|install-gate|dependency-|coverage|simulator-performance|capacity|scale|boot-(?:scope|proof)|.*test-fixture)/.test(name)
+const consumer = name => /^scripts\/lib\/ios-(?:touch-(?:checkpoints|inputs)|swift-(?:selection|evidence)|ci(?:[-.]|$)|local-|formal-|equivalent-|success-path-|manual-|measurement-|evidence-inputs|execution-|ui-(?:dependencies|preparation|readback)|release|artifact|security|signing|install-gate|dependency-|coverage|simulator-performance|capacity|scale|boot-(?:scope|proof)|.*test-fixture)/.test(name)
 
 function definitions(files) {
   const shell = files.get(shellFile)?.bytes.toString('utf8'), ui = files.get(uiFile)?.bytes.toString('utf8')
