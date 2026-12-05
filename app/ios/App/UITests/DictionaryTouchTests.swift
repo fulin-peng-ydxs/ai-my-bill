@@ -1251,12 +1251,31 @@ final class DictionaryTouchTests: XCTestCase {
         print("LEDGER_QUERY_TOUCH_FILTER_RESET_VERIFIED")
     }
 
+    private func tapQueryIncomeRow(_ title: String) {
+        let rows = app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "收入 " + title + "，"))
+        let list = app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "收支明细列表")).firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard rows.count == 1, list.exists else { return false }
+            let frame = rows.firstMatch.frame
+            let bounds = list.frame.intersection(self.app.frame)
+            guard !frame.isNull, !frame.isInfinite, frame.width > 0, frame.height > 0,
+                  !bounds.isNull, !bounds.isInfinite else { return false }
+            return bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
+            XCTFail("明细收入行尚未唯一呈现在可见列表内：\(title)")
+            return
+        }
+        // WebKit 的 Other 行没有 AX activation point；坐标仍绑定精确行和可见列表。
+        rows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
     func test33LedgerEditReturn() {
         tap("收支明细")
         let expected = scrollLedgerEnd()
         tap("加载更多")
         _ = scrollLedgerEnd()
-        tapLedgerRow("查询工资00", kind: "收入")
+        tapQueryIncomeRow("查询工资00")
         appears("编辑收入")
         tap("补充信息")
         let note = app.textViews.firstMatch
@@ -1270,7 +1289,7 @@ final class DictionaryTouchTests: XCTestCase {
         tap("我的")
         appears("默认资金渠道")
         tap("收支明细")
-        tapLedgerRow("查询工资00", kind: "收入")
+        tapQueryIncomeRow("查询工资00")
         appears("编辑收入")
         tap("补充信息")
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 3))
