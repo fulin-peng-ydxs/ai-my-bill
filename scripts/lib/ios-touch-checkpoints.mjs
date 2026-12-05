@@ -6,10 +6,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { assertOwnedContainer } from './ios-cache.mjs'
 import { readSession, hashPaths } from './ios-debug.mjs'
 import { readState, requireActiveFull, finishPhases, writeJson, inputHash } from './ios-verification.mjs'
+import { touchStageNames as touchStages, snapshotTouchInputs, readTouchInputs, touchStageInputs, touchStageCases } from './ios-touch-inputs.mjs'
 
-export const touchStages = ['prepared', 'touch', 'touch-paging', 'touch-entry', 'touch-personal',
-  'touch-lifecycle', 'touch-query', 'touch-report', 'touch-dimensions', 'touch-data',
-  'touch-recovery-snapshot', 'touch-recovery-startup']
+export { touchStages }
 const dataPaths = ['Library/OfflineLedger', 'Library/Preferences', 'Documents']
 const hash = value => createHash('sha256').update(value).digest('hex')
 const digest = value => hash(JSON.stringify(value))
@@ -61,6 +60,7 @@ function treeFiles(directory) {
 /** A checkpoint certifies completed tests AND readback, never an unfinished case prefix. */
 export function publishTouchCheckpoint(root, attemptDirectory, nativeDirectory, stage, sessionDirectory, container, app) {
   const attempt = requireActiveFull(root, 'ios-touch', attemptDirectory)
+  if (inputHash(root) !== attempt.inputHash) throw new Error('执行期间源码变化，拒绝发布阶段检查点。')
   const session = readSession(base(root), sessionDirectory)
   assertOwnedContainer(session.context, container)
   const index = touchStages.indexOf(stage)
@@ -114,12 +114,14 @@ export function publishTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
       if (!file.startsWith(base(root) + '/')) throw new Error('阶段日志越界。')
       return [path.relative(root, file), hash(plain(file))]
     }))
-    const metadata = { schema: 1, stage, index, previous, attempt: path.relative(root, attemptDirectory),
+    const sourceInputs = snapshotTouchInputs(root, nativeDirectory, attempt.inputHash)
+    const metadata = { schema: 2, stage, index, previous, attempt: path.relative(root, attemptDirectory), sourceInputs,
       input: attempt.inputHash, fingerprint: attempt.fingerprint, environment: attempt.environment,
       session: path.relative(root, sessionDirectory), runId: session.context.runId, simulatorId: session.context.simulatorId,
       appHash: hashPaths(app, ['.']), container, dataset: dataset(container), completedAt: Date.now(), phases, logs, fixtures,
       tree: treeFiles(path.join(temporary, 'data')) }
     fs.writeFileSync(path.join(temporary, 'checkpoint.json'), JSON.stringify(metadata), { flag: 'wx', mode: 0o600 })
+    if (inputHash(root) !== attempt.inputHash) throw new Error('发布期间源码变化，保留未完成阶段。')
     fs.renameSync(temporary, target)
     // Anchor the complete publication in the active authority before it can be reused.
     const state = readState(root), active = requireActiveFull(root, 'ios-touch', attemptDirectory)
@@ -136,14 +138,40 @@ export function publishTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
 }
 
 /** Re-read authority and original bytes. Failed/cancelled/incomplete stages cannot become success. */
-export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth = 0) {
+export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth = 0, sourceInputs) {
+  const context = { currentInput: inputHash(root), current: touchStageInputs(root), sources: new Map(), records: new Map() }
+  const binding = readResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth, context, sourceInputs)
+  const next = touchStages[binding.index + 1]
+  if (next) {
+    const unchanged = [...context.records.values()].filter(result => {
+      if ((result.touchCheckpoint?.index ?? result.touchResume?.index) !== binding.index) return false
+      const inputs = result.inputHash === context.currentInput ? context.current :
+        [...context.sources.values()].find(source => source.descriptor.input === result.inputHash || source.input === result.inputHash)?.stages
+      return inputs?.[next] === context.current[next]
+    })
+    if (Math.max(unchanged.length, ...unchanged.map(result => (result.retry ?? 0) + 1), 0) >= 2)
+      throw new Error('同一失败阶段已完成初验及一次复验；无关输入变化不能重置次数。')
+  }
+  return binding
+}
+
+// Added provenance may be derived for an old binding, but none of its original
+// identity, checkpoint, result, timestamp or session fields may be replaced.
+const sameBinding = (actual, expected) => {
+  if (expected?.sourceInputs) return digest(actual) === digest(expected)
+  const { sourceInputs, ...identity } = actual
+  return digest(identity) === digest(expected)
+}
+
+function readResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth, context, sourceInputs) {
   if (depth > touchStages.length) throw new Error('续验来源链过长。')
   const source = fullPath(root, path.relative(root, path.resolve(root, sourceInput)))
   const result = read(path.join(source, 'result.json')), state = readState(root)
   const authority = state.history.find(row => row.run === source)
   const session = readSession(base(root), sessionDirectory)
   if (result.mode !== 'ios-touch' || result.status !== 'failed' || result.cancelled ||
-      digest(authority) !== digest(result) || result.fingerprint !== fingerprint || result.inputHash !== inputHash(root) ||
+      digest(authority) !== digest(result) || result.fingerprint !== hash(result.inputHash + '\0' + environment) ||
+      fingerprint !== hash(context.currentInput + '\0' + environment) ||
       result.environment !== environment || !Number.isSafeInteger(result.finishedAt))
     throw new Error('续验只承接当前输入与环境中已结束的权威失败，不修改旧失败锁。')
   if (!/^\.local\/ios\/tmp\/ai-agent\/ios-invocation-[A-Za-z0-9]+\/result.json$/.test(result.invocation ?? ''))
@@ -153,6 +181,7 @@ export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint
       invocation.ownerPid !== result.ownerPid || invocation.cleanupCompleted !== true || invocation.cleanupErrors?.length ||
       !Number.isSafeInteger(invocation.finishedAt) || invocation.finishedAt < result.finishedAt)
     throw new Error('来源未完成取消/进程清理，不能续验。')
+  context.records.set(source, result)
   const nativeFile = result.timings?.findLast(p => !p.touchReusedFrom && p.log?.includes('/native-'))?.log
   if (!nativeFile) throw new Error('来源缺少受管原生目录。')
   const native = path.dirname(nativeFile)
@@ -162,8 +191,10 @@ export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint
         pointer.path !== path.posix.dirname(pointer.path) + '/checkpoint.json') throw new Error('阶段来源链无效。')
     checkpointPath(root, path.posix.dirname(pointer.path))
     const bytes = plain(path.join(root, pointer.path)), meta = JSON.parse(bytes)
+    const ownerPath = fullPath(root, meta.attempt), owner = read(path.join(ownerPath, 'result.json'))
     if (hash(bytes) !== pointer.hash || meta.index !== pointer.index || meta.stage !== pointer.stage ||
-        meta.input !== result.inputHash || meta.fingerprint !== fingerprint || meta.environment !== environment ||
+        digest(state.history.find(row => row.run === ownerPath)) !== digest(owner) ||
+        meta.input !== owner.inputHash || meta.fingerprint !== owner.fingerprint || meta.environment !== environment ||
         (meta.previous?.index ?? -1) !== pointer.index - 1 || anchors.has(pointer.path))
       throw new Error('阶段来源链与权威发布摘要不符。')
     anchors.set(pointer.path, pointer.hash)
@@ -171,8 +202,10 @@ export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint
   }
   let selected = result.touchResume
   if (selected) {
-    const inherited = readTouchResume(root, selected.source, sessionDirectory, fingerprint, environment, depth + 1)
-    if (digest(inherited) !== digest(selected)) throw new Error('继承的续验来源失效。')
+    const inherited = readResume(root, selected.source, sessionDirectory, fingerprint, environment, depth + 1, context, selected.sourceInputs)
+    if (inherited.index < selected.index) return inherited
+    if (!sameBinding(inherited, selected)) throw new Error('继承的续验来源失效。')
+    selected = inherited
   }
   for (const stage of touchStages.slice((selected?.index ?? -1) + 1)) {
     if (touchStages.indexOf(stage) > (result.touchCheckpoint?.index ?? -1)) break
@@ -185,23 +218,39 @@ export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint
         (result.touchCheckpoint.path !== path.relative(root, path.join(directory, 'checkpoint.json')) ||
           result.touchCheckpoint.hash !== hash(plain(path.join(directory, 'checkpoint.json')))))
       throw new Error('阶段发布未被完整权威终态承接。')
-    if (meta.schema !== 1 || meta.stage !== stage || meta.index !== touchStages.indexOf(stage) ||
+    if (![1, 2].includes(meta.schema) || meta.stage !== stage || meta.index !== touchStages.indexOf(stage) ||
         meta.attempt !== path.relative(root, source) || meta.input !== result.inputHash ||
-        meta.fingerprint !== fingerprint || meta.environment !== environment ||
+        meta.fingerprint !== result.fingerprint || meta.environment !== environment ||
         meta.session !== path.relative(root, sessionDirectory) || meta.runId !== session.context.runId ||
         meta.simulatorId !== session.context.simulatorId || meta.completedAt >= result.finishedAt ||
         meta.phases.some(p => p.status !== 'passed' || !result.timings.some(actual => digest(actual) === digest(p))) ||
         digest(treeFiles(path.join(directory, 'data'))) !== digest(meta.tree))
       throw new Error('续验阶段的归属、原始阶段或快照不符。')
+    let provenance = meta.sourceInputs ?? sourceInputs
+    if (meta.schema === 2 || result.inputHash !== context.currentInput) {
+      const key = result.inputHash + ':' + digest(provenance ?? null)
+      if (!context.sources.has(key)) {
+        const original = readTouchInputs(root, provenance, result.inputHash)
+        context.sources.set(key, { ...original, input: result.inputHash, stages: touchStageInputs(original.files) })
+      }
+      const original = context.sources.get(key)
+      provenance = original.descriptor
+      if (original.stages[stage] !== context.current[stage]) break
+    }
     // A later failure inside this prefix forces that stage to run again. In particular,
     // an old checkpoint cannot erase a newer failed/cancelled local case.
     const cases = new Set(meta.phases.filter(p => p.stage === 'test' && !p.expectedFailure).flatMap(p =>
-      [...plain(p.log).toString().matchAll(/Test Case '-\[DictionaryUITests\.DictionaryTouchTests (\w+)\]' passed/g)]
-        .map(match => 'case/DictionaryUITests/DictionaryTouchTests/' + match[1])))
+      [...plain(p.log).toString().matchAll(/Test Case '-\[(DictionaryUITests\.DictionaryTouchTests|NativeTests\.NativeSqliteTests) (\w+)\]' passed/g)]
+        .map(match => 'case/' + match[1].replace('.', '/') + '/' + match[2])))
     const failures = [...Object.values(state.localFailures ?? {}), ...state.history.filter(row => row.status === 'failed')
-      .map(row => ({ ...row, completedAt: row.finishedAt, required: row.failure?.required }))]
+      .map(row => ({ ...row, completedAt: row.finishedAt, required: row.failure?.required })),
+    ...Object.entries(state.localAttempts ?? {}).filter(([, row]) => row.status !== 'passed').map(([run, row]) => ({
+      run: path.join(root, run), environment: row.measurement?.environment,
+      completedAt: row.completedAt ?? row.measurement?.startedAt,
+      required: row.required?.length ? row.required : Object.keys(row.measurement?.cases ?? {}).map(id => 'case/' + id)
+    }))]
     const newer = failures.some(failure => {
-      if (failure.inputHash !== result.inputHash || failure.completedAt <= meta.completedAt) return false
+      if (failure.environment && failure.environment !== environment || failure.completedAt <= meta.completedAt) return false
       if ((failure.required ?? []).some(target => cases.has(target))) return true
       if (!(failure.required ?? []).includes('native-readback/DictionaryTouch/Release')) return false
       if (failure.mode === 'ios-touch') {
@@ -209,7 +258,10 @@ export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint
         return !failed || meta.phases.some(p => path.basename(p.log ?? '') === path.basename(failed.log ?? ''))
       }
       const relative = path.relative(root, failure.run ?? '')
-      const routed = state.localAttempts?.[relative]?.measurement?.cases
+      const measured = state.localAttempts?.[relative]?.measurement
+      if (measured?.runId && measured?.simulatorId &&
+          (measured.runId !== meta.runId || measured.simulatorId !== meta.simulatorId)) return false
+      const routed = measured?.cases
       // Durable targets route a missing result; unknown readback stays blocked.
       return !routed || Object.keys(routed).some(id => cases.has('case/' + id))
     })
@@ -221,9 +273,20 @@ export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint
     for (const [name, expected] of Object.entries(meta.fixtures))
       if (!['touch-fixture.json', 'touch-data-fixture.json', 'touch-guard-receipts.log'].includes(name) ||
           hash(plain(path.join(directory, 'fixtures', name))) !== expected) throw new Error('续验夹具材料损坏。')
+    if (meta.schema === 2 || result.inputHash !== context.currentInput) {
+      const original = context.sources.get(result.inputHash + ':' + digest(meta.sourceInputs ?? sourceInputs ?? null))
+      const expectedCases = touchStageCases(original.files, stage)
+      if (expectedCases) {
+        const actual = meta.phases.filter(p => p.stage === 'test' && !p.expectedFailure &&
+          (stage === 'prepared' || path.basename(p.log ?? '') === stage + '.log')).flatMap(p =>
+          [...plain(p.log).toString().matchAll(/Test Case '-\[(DictionaryUITests\.DictionaryTouchTests|NativeTests\.NativeSqliteTests) (\w+)\]' passed/g)]
+            .map(match => match[1].replace('.', '/') + '/' + match[2]))
+        if (digest([...actual].sort()) !== digest([...expectedCases].sort())) throw new Error('阶段实际用例与原选择范围不符。')
+      }
+    }
     selected = { source: path.relative(root, source), resultHash: digest(result),
       checkpoint: path.relative(root, directory), checkpointHash: hash(plain(path.join(directory, 'checkpoint.json'))),
-      stage, index: meta.index, session: meta.session }
+      stage, index: meta.index, session: meta.session, ...(provenance ? { sourceInputs: provenance } : {}) }
   }
   if (!selected) throw new Error('旧运行没有完成测试及回读的阶段快照，不能追认或拼接为通过。')
   return selected
@@ -237,8 +300,9 @@ export function validateTouchReuse(root, result, depth = 0) {
   if (depth > touchStages.length) throw new Error('续验来源链过长。')
   const binding = result.touchResume, source = fullPath(root, binding.source)
   const original = read(path.join(source, 'result.json'))
-  const checked = readTouchResume(root, source, path.join(root, binding.session), result.fingerprint, result.environment)
-  if (digest(binding) !== digest(checked) || digest(original) !== binding.resultHash) throw new Error('续验来源绑定改变。')
+  const checked = readTouchResume(root, source, path.join(root, binding.session),
+    hash(inputHash(root) + '\0' + result.environment), result.environment, 0, binding.sourceInputs)
+  if (!sameBinding(checked, binding) || digest(original) !== binding.resultHash) throw new Error('续验来源绑定改变。')
   validateTouchReuse(root, original, depth + 1)
   const directory = checkpointPath(root, binding.checkpoint), meta = read(path.join(directory, 'checkpoint.json'))
   const expected = meta.phases.map(phase => ({ ...phase, touchReusedFrom: binding.checkpoint }))
@@ -252,8 +316,8 @@ export function restoreTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
   owned(root, path.relative(root, nativeDirectory), /^\.local\/ios\/tmp\/ai-agent\/native-[A-Za-z0-9]+$/)
   const attempt = requireActiveFull(root, 'ios-touch', attemptDirectory), binding = attempt.touchResume
   if (!binding) throw new Error('缺少活动续验许可。')
-  const checked = readTouchResume(root, binding.source, path.join(root, binding.session), attempt.fingerprint, attempt.environment)
-  if (digest(checked) !== digest(binding)) throw new Error('恢复前续验材料变化。')
+  const checked = readTouchResume(root, binding.source, path.join(root, binding.session), attempt.fingerprint, attempt.environment, 0, binding.sourceInputs)
+  if (!sameBinding(checked, binding)) throw new Error('恢复前续验材料变化。')
   const directory = checkpointPath(root, binding.checkpoint), meta = read(path.join(directory, 'checkpoint.json'))
   const session = readSession(base(root), path.join(root, binding.session))
   assertOwnedContainer(session.context, container)

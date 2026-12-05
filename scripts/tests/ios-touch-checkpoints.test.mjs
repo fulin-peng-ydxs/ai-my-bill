@@ -5,8 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { controlInputs, inputHash, readState, writeJson, finishFull, beginFull } from '../lib/ios-verification.mjs'
+import { controlInputs, inputHash, verificationHash, readState, writeJson, finishFull, beginFull } from '../lib/ios-verification.mjs'
 import { publishTouchCheckpoint, readTouchResume, restoreTouchCheckpoint, validateTouchReuse } from '../lib/ios-touch-checkpoints.mjs'
+import { touchStageCases, readTouchInputs } from '../lib/ios-touch-inputs.mjs'
+import { fileURLToPath } from 'node:url'
 import { suiteMeasurement } from '../lib/ios-execution-inputs.mjs'
 
 function fixture(t) {
@@ -50,17 +52,17 @@ function fixture(t) {
   write(base + '/native-Source/touch-guard-receipts.log', 'hosted -> owned-context-missing -> xcodebuild=65 -> businessRowsUnchanged\nui -> owned-context-missing -> xcodebuild=65 -> businessRowsUnchanged\n')
   write(base + '/native-Source/touch-fixture.json', { controlled: true })
   const original = { mode: 'ios-touch', status: 'running', run: source, ownerPid: process.pid,
-    startedAt: now, inputHash: inputHash(root), fingerprint: 'f'.repeat(64), environment: 'fixture',
+    startedAt: now, inputHash: inputHash(root), fingerprint: verificationHash(root, 'fixture'), environment: 'fixture',
     invocation: base + '/ios-invocation-Source/result.json' }
   const state = { schema: 2, attempts: { 'ios-touch': original }, history: [original], localFailures: {}, cacheRepairs: {} }
   const save = () => write(base + '/ios-verification-state.json', state)
   save(); write(base + '/ios-command.lock/owner.json', { pid: process.pid })
   write(base + '/ios-full-Source/timings.json', phases)
   const capture = stage => publishTouchCheckpoint(root, source, native, stage, session, container, app)
-  const finish = async () => {
+  const finish = async (failedTarget = 'case/DictionaryUITests/DictionaryTouchTests/test09MergeConfirm') => {
     await new Promise(resolve => setTimeout(resolve, 2))
     original.touchCheckpoint = readState(root).attempts['ios-touch'].touchCheckpoint
-    Object.assign(original, { status: 'failed', finishedAt: Date.now(), timings: phases, failure: { required: ['case/DictionaryUITests/DictionaryTouchTests/test09MergeConfirm'] } })
+    Object.assign(original, { status: 'failed', finishedAt: Date.now(), timings: phases, failure: { required: [failedTarget] } })
     write(base + '/ios-full-Source/result.json', original); save()
     write(original.invocation, { scope: 'invocation', mode: 'ios-touch', status: 'failed', ownerPid: process.pid,
       cleanupCompleted: true, finishedAt: Date.now(), startedAt: now })
@@ -283,4 +285,119 @@ test('完整成功后出现新的真实故障，不混用上轮阶段次数，�
   assert.equal(latest.retry, 0)
   assert.equal(state.history[0].status, 'failed')
   assert.equal(state.history[1].retry, 1)
+})
+
+// Real execution selection is used here so an invalid test selector cannot make
+// a cross-input checkpoint appear compatible merely through a synthetic digest.
+function stagedFixture(t) {
+  const f = fixture(t), repository = fileURLToPath(new URL('../..', import.meta.url))
+  const files = ['scripts/lib/ios-app-full.sh', 'app/test-support/reportTouchFixture.json', 'app/ios/App/UITests/DictionaryTouchTests.swift',
+    'app/ios/App/NativeTests/NativeSqliteTests.swift']
+  files.push(...fs.readdirSync(path.join(repository, 'scripts/fixtures')).filter(name => name.endsWith('.py')).map(name => 'scripts/fixtures/' + name))
+  for (const name of files) f.write(name, fs.readFileSync(path.join(repository, name), 'utf8'))
+  Object.assign(f.original, { inputHash: inputHash(f.root), fingerprint: verificationHash(f.root, 'fixture') })
+  f.save()
+  f.phases.push(f.phase('bridge', 'test', 'native-startup/Native/Release', "Test Case '-[NativeTests.NativeSqliteTests testBundledEntryAndNativeSqliteBridge]' passed\n** TEST EXECUTE SUCCEEDED **"))
+  f.write(f.base + '/ios-full-Source/timings.json', f.phases)
+  const baseline = f.capture('prepared')
+  return { ...f, baseline, finish: () => f.finish('case/DictionaryUITests/DictionaryTouchTests/test15ExpensePrepareSave') }
+}
+
+function captureUiStage(f, stage) {
+  const source = readTouchInputs(f.root, f.baseline.sourceInputs, f.original.inputHash).files
+  const lines = touchStageCases(source, stage).map(id => "Test Case '-[DictionaryUITests.DictionaryTouchTests " + id.split('/').at(-1) + "]' passed")
+  f.phases.push(f.phase(stage, 'test', 'native-startup/DictionaryTouch/Release', lines.join('\n') + '\n** TEST EXECUTE SUCCEEDED **'))
+  f.phases.push(f.phase(stage + '-readback', 'check', 'native-readback/DictionaryTouch/Release', 'DICTIONARY_TOUCH_SQLITE_VERIFIED'))
+  f.write(f.base + '/ios-full-Source/timings.json', f.phases)
+  f.capture(stage)
+}
+const mutateUi = (f, name) => {
+  const file = 'app/ios/App/UITests/DictionaryTouchTests.swift'
+  f.write(file, fs.readFileSync(path.join(f.root, file), 'utf8').replace('func ' + name + '() {', 'func ' + name + '() {\n        XCTAssertTrue(1 == 1)'))
+}
+
+test('跨输入续验保留未受影响阶段，所有消费入口重验来源且原件不变', async t => {
+  const f = stagedFixture(t)
+  captureUiStage(f, 'touch'); captureUiStage(f, 'touch-paging'); await f.finish()
+  const original = fs.readFileSync(path.join(f.source, 'result.json'))
+  mutateUi(f, 'test15ExpensePrepareSave')
+  const fingerprint = verificationHash(f.root, 'fixture')
+  const binding = readTouchResume(f.root, f.source, f.session, fingerprint, 'fixture')
+  assert.equal(binding.index, 2)
+  const destination = path.join(f.root, f.base, 'ios-full-Next'), native = path.join(f.root, f.base, 'native-Next')
+  fs.mkdirSync(destination); fs.mkdirSync(native)
+  const next = { ...f.original, run: destination, status: 'running', inputHash: inputHash(f.root), fingerprint, touchResume: binding }
+  f.state.attempts['ios-touch'] = next; f.state.history.push(next); f.save()
+  assert.equal(restoreTouchCheckpoint(f.root, destination, native, f.container, f.app), 'touch-paging')
+  const timings = JSON.parse(fs.readFileSync(path.join(destination, 'timings.json')))
+  validateTouchReuse(f.root, { ...next, timings })
+  assert.deepEqual(fs.readFileSync(path.join(f.source, 'result.json')), original)
+  mutateUi(f, 'test01CreateProduct')
+  assert.throws(() => validateTouchReuse(f.root, { ...next, timings }), /来源绑定/)
+})
+
+test('跨摘要新失败、取消及缺失结果按登记用例回退，不摘取旧绿色', async t => {
+  const f = stagedFixture(t)
+  captureUiStage(f, 'touch'); captureUiStage(f, 'touch-paging'); await f.finish()
+  f.write('scripts/lib/ios-touch-checkpoints.mjs', 'changed consumer')
+  const fingerprint = verificationHash(f.root, 'fixture'), id = 'DictionaryUITests/DictionaryTouchTests/test01CreateProduct'
+  for (const status of ['failed', 'cancelled', 'running']) {
+    const relative = f.base + '/local-' + status
+    f.state.localAttempts = { [relative]: { status, measurement: { startedAt: Date.now(), cases: { [id]: 'real-dependency' } } } }
+    f.save()
+    assert.equal(readTouchResume(f.root, f.source, f.session, fingerprint, 'fixture').index, 0, status)
+  }
+  f.state.localAttempts = {}
+  f.state.localFailures.other = { inputHash: 'different', completedAt: Date.now(), required: ['case/DictionaryUITests/DictionaryTouchTests/test15ExpensePrepareSave'] }
+  f.save()
+  assert.equal(readTouchResume(f.root, f.source, f.session, fingerprint, 'fixture').index, 2, '后续阶段失败不抹掉已完成前缀')
+  f.state.localFailures.target = { inputHash: 'different', completedAt: Date.now(), required: ['case/' + id] }; f.save()
+  assert.equal(readTouchResume(f.root, f.source, f.session, fingerprint, 'fixture').index, 0)
+})
+
+test('无关输入不能重置同一失败阶段预算；实际修复该阶段才可继续', async t => {
+  const f = stagedFixture(t)
+  await f.finish()
+  Object.assign(f.original, { retry: 1 })
+  f.write(f.base + '/ios-full-Source/result.json', f.original); f.save()
+  f.write('scripts/lib/ios-touch-checkpoints.mjs', 'consumer-only')
+  assert.throws(() => readTouchResume(f.root, f.source, f.session, verificationHash(f.root, 'fixture'), 'fixture'), /不能重置次数/)
+  mutateUi(f, 'test01CreateProduct')
+  assert.equal(readTouchResume(f.root, f.source, f.session, verificationHash(f.root, 'fixture'), 'fixture').index, 0)
+})
+
+test('跨输入多轮续验保留连续来源链，前缀再次变化时回退而不越过缺口', async t => {
+  const f = stagedFixture(t)
+  captureUiStage(f, 'touch'); captureUiStage(f, 'touch-paging'); await f.finish()
+  mutateUi(f, 'test15ExpensePrepareSave')
+  const fingerprint = verificationHash(f.root, 'fixture')
+  const binding = readTouchResume(f.root, f.source, f.session, fingerprint, 'fixture')
+  const destination = path.join(f.root, f.base, 'ios-full-Next'), native = path.join(f.root, f.base, 'native-Next')
+  fs.mkdirSync(destination); fs.mkdirSync(native)
+  const now = Date.now(), next = { ...f.original, run: destination, status: 'running', startedAt: now,
+    inputHash: inputHash(f.root), fingerprint, touchResume: binding, touchCheckpoint: undefined,
+    invocation: f.base + '/ios-invocation-Next/result.json' }
+  f.state.attempts['ios-touch'] = next; f.state.history.push(next); f.save()
+  restoreTouchCheckpoint(f.root, destination, native, f.container, f.app)
+  const phases = JSON.parse(fs.readFileSync(path.join(destination, 'timings.json')))
+  const descriptor = readTouchInputs(f.root, binding.sourceInputs, f.original.inputHash)
+  const cases = touchStageCases(descriptor.files, 'touch-entry')
+  for (const [name, stage, content] of [
+    ['touch-entry', 'test', cases.map(id => "Test Case '-[DictionaryUITests.DictionaryTouchTests " + id.split('/').at(-1) + "]' passed").join('\n') + '\n** TEST EXECUTE SUCCEEDED **'],
+    ['touch-entry-readback', 'check', 'DICTIONARY_TOUCH_SQLITE_VERIFIED']
+  ]) {
+    const log = path.join(native, name + '.log'), time = Date.now()
+    fs.writeFileSync(log, content)
+    phases.push({ id: randomUUID(), stage, coverage: ['native-readback/DictionaryTouch/Release'], log,
+      startedAt: time, finishedAt: time, elapsedMs: 0, status: 'passed' })
+  }
+  f.write(path.relative(f.root, path.join(destination, 'timings.json')), phases)
+  publishTouchCheckpoint(f.root, destination, native, 'touch-entry', f.session, f.container, f.app)
+  await new Promise(resolve => setTimeout(resolve, 2))
+  finishFull(f.root, next, new Error('next stage failed'), ['DictionaryUITests/DictionaryTouchTests/test17PersonalState'])
+  f.write(next.invocation, { mode: 'ios-touch', status: 'failed', ownerPid: process.pid, cleanupCompleted: true, finishedAt: Date.now() })
+  f.write('scripts/lib/ios-touch-checkpoints.mjs', 'consumer-only')
+  assert.equal(readTouchResume(f.root, destination, f.session, verificationHash(f.root, 'fixture'), 'fixture').index, 3)
+  mutateUi(f, 'test01CreateProduct')
+  assert.equal(readTouchResume(f.root, destination, f.session, verificationHash(f.root, 'fixture'), 'fixture').index, 0)
 })
