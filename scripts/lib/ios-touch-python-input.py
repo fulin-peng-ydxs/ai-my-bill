@@ -101,9 +101,11 @@ def project(source, mode, tree=None):
     def statements(nodes, environment):
         output = []
         for original in nodes:
-            node = copy.deepcopy(original)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if isinstance(original, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
+            # Branch projections replace fields only on their own nodes. Deep-copying
+            # entire nested branches for every mode made bounded analysis quadratic.
+            node = copy.copy(original)
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     environment[alias.asname or alias.name.split('.')[0]] = RE_MODULE if alias.name == 're' else UNKNOWN
@@ -141,6 +143,7 @@ def project(source, mode, tree=None):
                 # Exceptions can interrupt assignments; do not propagate their
                 # values into later statements or exception handlers.
                 node.body = statements(node.body, environment.copy())
+                node.handlers = [copy.copy(handler) for handler in original.handlers]
                 for handler in node.handlers: handler.body = statements(handler.body, environment.copy())
                 node.orelse = statements(node.orelse, environment.copy())
                 node.finalbody = statements(node.finalbody, environment.copy())

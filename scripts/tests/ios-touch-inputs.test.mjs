@@ -172,3 +172,15 @@ test('Python 模式分析拒绝名称重绑、动态作用域和未知加载，�
     "exec('raise RuntimeError()')"
   ]) assert.equal(analyze(initial + body).fallback, true, body)
 })
+
+test('批量 AST 分支分析互不修改原树，重复模式及顺序变化结果一致', () => {
+  const source = "import sys\nmode, container, simulator_id, receipt_file = sys.argv[1:]\ntry:\n    if mode == 'prepare': value = 'prepare-value'\n    else: value = 'check-value'\nexcept Exception:\n    if mode == 'prepare': value = 'prepare-error'\n    else: value = 'check-error'\n"
+  const analyze = modes => JSON.parse(execFileSync('python3', ['-B', path.join(repository, 'scripts/lib/ios-touch-python-input.py')], {
+    input: JSON.stringify({ source, modes, companions: {} }), encoding: 'utf8', timeout: 5000
+  })).projections
+  const [prepare, check, repeated] = analyze(['prepare', 'check', 'prepare'])
+  const reversed = analyze(['check', 'prepare'])
+  assert.deepEqual(prepare, repeated)
+  assert.deepEqual([check, prepare], reversed)
+  assert.notEqual(prepare.ast, check.ast)
+})
