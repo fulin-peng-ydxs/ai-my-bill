@@ -172,10 +172,16 @@ final class DictionaryTouchTests: XCTestCase {
         // 优先复用可触摸的原生导航控件，仅 AX 尚未暴露控件时由既有点按器回退截图。
         // 避免单独 OCR 漏识别导航文字，仍执行原生点按并保留原空闲等待。
         tap("明细")
+        let notice = app.staticTexts["到期清理已延期：尚无时钟观测基线。"]
+        let closeNotice = app.buttons["关闭提示"]
+        if notice.exists && closeNotice.exists && closeNotice.isHittable {
+            closeNotice.tap()
+            print("KEYBOARD_READY_DISMISSED_CLOCK_NOTICE")
+        }
         let field = app.searchFields.firstMatch
         // 原生搜索控件已暴露时直接聚焦；OCR 文本中心可能落在输入装饰区域。
         // 仅 AX 尚未提供可触摸控件时保留画面后备，不增加等待或跳过键盘断言。
-        if field.exists && field.isHittable {
+        if field.waitForExistence(timeout: 3) && field.isHittable {
             // 默认点按曾未建立输入会话；显式点击输入正文中心并记录实际边界。
             print("KEYBOARD_SEARCH_FRAME \(field.frame)")
             field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -1454,11 +1460,15 @@ final class DictionaryTouchTests: XCTestCase {
         tap("筛选")
         tap("不限")
         // 局部夹具的精确候选可直接点选；完整账本中候选未呈现时仍走真实搜索。
-        let candidate = app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "报表现金", "报表现金 ")).firstMatch
-        let visibleCandidate = candidate.waitForExistence(timeout: 3) && candidate.isHittable
-            && candidate.frame.midY > app.frame.minY + 100 && candidate.frame.midY < app.frame.maxY - 140
-        if visibleCandidate {
+        // role=option 在 WebKit AX 中可为 Other，不能只查询 Button。
+        let candidate = matching("报表现金").allElementsBoundByIndex.last { element in
+            let frame = element.frame
+            return !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0
+                && app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) && element.isHittable
+        }
+        if let candidate {
             candidate.tap()
+            print("REPORT_TOUCH_FUNDING_VISIBLE_SELECTED")
         } else {
             tap("搜索选项")
             let search = entryField("report-funding-search", "搜索资金渠道")
@@ -1466,6 +1476,7 @@ final class DictionaryTouchTests: XCTestCase {
             pasteIntoSearch(search, text: "报表现金")
             expectValue(search, "报表现金")
             tap("报表现金")
+            print("REPORT_TOUCH_FUNDING_SEARCH_SELECTED")
         }
         selectReportControl("report-range", label: "日期范围", option: "指定日期")
         try setReportDate("report-start-date", label: "开始日期", date: fixture.startDate)
