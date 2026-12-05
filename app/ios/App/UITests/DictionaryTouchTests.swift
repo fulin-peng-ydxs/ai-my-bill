@@ -172,9 +172,11 @@ final class DictionaryTouchTests: XCTestCase {
         // 优先复用可触摸的原生导航控件，仅 AX 尚未暴露控件时由既有点按器回退截图。
         // 避免单独 OCR 漏识别导航文字，仍执行原生点按并保留原空闲等待。
         tap("明细")
-        // Vision 会把左侧搜索图标识别为同一行的 “Q”，仅此控件允许包含匹配。
-        tapVisibleText("搜索账目", containing: true)
+        // 使用已通过横竖屏路径的真实搜索控件；占位文字只用于展示，
+        // 不以 OCR 文字中心点代替原生输入控件的聚焦位置。
         let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.exists || field.waitForExistence(timeout: 3), "搜索输入控件尚未就绪")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3), "搜索输入的原生键盘尚未就绪")
         completeKeyboardIntroductionIfPresent()

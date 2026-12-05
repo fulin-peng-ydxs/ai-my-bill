@@ -45,7 +45,7 @@ function changedFrom(before, after, index) {
 }
 
 for (const [name, index] of [['test15ExpensePrepareSave', 3], ['test53IosLandscapeCandidates', 1],
-  ['test37ReportTimeGrains', 7], ['test55StartupSnapshotRecovery', 11]])
+  ['test37ReportTimeGrains', 7], ['test55StartupSnapshotRecovery', 11], ['test00DebugKeyboardReady', 3]])
   test('阶段依赖仅使该 Swift 用例及后续账本阶段失效：' + name, t => {
     const f = fixture(t), before = touchStageInputs(f.root)
     f.mutateMethod(name)
