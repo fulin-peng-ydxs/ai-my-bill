@@ -192,6 +192,15 @@ test('明细完整夹具输入只影响明细及下游，不扩散已完成生�
   changedFrom(before, touchStageInputs(f.root), 6)
 })
 
+test('完整多维准备的写连接只使该阶段及下游失效', t => {
+  const f = fixture(t), before = touchStageInputs(f.root)
+  const file = path.join(f.root, python), source = fs.readFileSync(file, 'utf8')
+  const marker = "            with writer: snapshot = add_dimension_items(writer)"
+  assert.ok(source.includes(marker))
+  f.write(python, source.replace(marker, marker + '\n            assert writer.in_transaction is False'))
+  changedFrom(before, touchStageInputs(f.root), 8)
+})
+
 test('明细上下文只原子更新本轮清单；不同归属、未知模式和写入失败拒绝', t => {
   const require = createRequire(import.meta.url)
   const update = require('../lib/ios-touch-query-context.cjs')

@@ -1540,6 +1540,27 @@ test('T11 多维单组/单用例共用原生入口，夹具隔离且回读拒绝
   } finally {db.close()}
 })
 
+test('完整多维夹具使用现有库写连接，直接入口与只读回验均真实执行', t => {
+  const { file, receipt, execute } = touchFixture(temporary(t))
+  const report = execute('prepare-report')
+  assert.equal(report.status, 0, report.stderr)
+  const db = new DatabaseSync(file)
+  try {
+    db.prepare("UPDATE ledger_entry SET amount_cents=1600,row_version=2 WHERE id='t10-expense'").run()
+  } finally { db.close() }
+  const prepared = execute('prepare-dimensions')
+  assert.equal(prepared.status, 0, prepared.stderr)
+  assert.match(prepared.stdout, /REPORT_DIMENSION_FIXTURE_PREPARED/)
+  assert.equal(JSON.parse(fs.readFileSync(receipt, 'utf8')).dimensionSnapshot.length, 11)
+  const checked = execute('check-dimensions')
+  assert.equal(checked.status, 0, checked.stderr)
+  assert.match(checked.stdout, /REPORT_TOUCH_SQLITE_VERIFIED/)
+  const mutated = new DatabaseSync(file)
+  try { mutated.prepare("UPDATE ledger_entry SET note='unexpected' WHERE id='t10-income'").run() }
+  finally { mutated.close() }
+  assert.notEqual(execute('check-dimensions').status, 0, '回读仍拒绝数据被改写')
+})
+
 test('T12 局部文件场景只补必要前置，完整触摸必须实际登记且回读不可省略', t => {
   const all = selection('--scenario','data-cycle',[])
   assert.equal(all.fixture,'data-53,60,54,55,56,57,58,59')

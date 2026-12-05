@@ -142,7 +142,7 @@ export function publishTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
 
 /** Re-read authority and original bytes. Failed/cancelled/incomplete stages cannot become success. */
 export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth = 0, sourceInputs) {
-  const context = { currentInput: inputHash(root), current: touchStageInputs(root), sources: new Map(), records: new Map() }
+  const context = { currentInput: inputHash(root), current: touchStageInputs(root), sources: new Map(), records: new Map(), published: new Map() }
   const binding = readResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth, context, sourceInputs)
   const next = touchStages[binding.index + 1]
   if (next) {
@@ -201,6 +201,10 @@ function readResume(root, sourceInput, sessionDirectory, fingerprint, environmen
         (meta.previous?.index ?? -1) !== pointer.index - 1 || anchors.has(pointer.path))
       throw new Error('阶段来源链与权威发布摘要不符。')
     anchors.set(pointer.path, pointer.hash)
+    if (pointer.path === result.touchCheckpoint.path && Number.isSafeInteger(meta.completedAt) &&
+        meta.completedAt < result.finishedAt && meta.phases.length && meta.phases.every(phase =>
+          phase.status === 'passed' && result.timings.some(actual => digest(actual) === digest(phase))))
+      context.published.set(source, { index: meta.index, completedAt: meta.completedAt })
     pointer = meta.previous
   }
   let selected = result.touchResume
@@ -258,6 +262,12 @@ function readResume(root, sourceInput, sessionDirectory, fingerprint, environmen
       if (!(failure.required ?? []).includes('native-readback/DictionaryTouch/Release')) return false
       if (failure.mode === 'ios-touch') {
         const failed = failure.timings?.findLast(p => p.status === 'failed')
+        // A failure between stages cannot undo its own already-published prefix.
+        // Only a source in this fully validated ancestry has such a boundary;
+        // unrelated/unknown readback failures continue to block conservatively.
+        const published = context.published.get(failure.run)
+        if (!failed && published && meta.index <= published.index && meta.completedAt <= published.completedAt)
+          return false
         return !failed || meta.phases.some(p => path.basename(p.log ?? '') === path.basename(failed.log ?? ''))
       }
       const relative = path.relative(root, failure.run ?? '')

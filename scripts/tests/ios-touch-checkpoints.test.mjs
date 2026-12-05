@@ -137,6 +137,27 @@ for (const fault of ['input', 'environment', 'session', 'cancel', 'cleanup', 'lo
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.source, 'result.json'))).status, 'failed')
   })
 
+test('阶段间准备失败保留自身已发布前缀，未知来源或真实回读失败仍阻断', async t => {
+  const f = fixture(t)
+  f.capture('prepared')
+  const binding = await f.finish('native-readback/DictionaryTouch/Release')
+  assert.equal(binding.index, 0)
+  const original = fs.readFileSync(path.join(f.source, 'result.json'))
+  const unknown = { ...f.original, run: '/unknown-full', completedAt: Date.now(),
+    finishedAt: Date.now(), failure: { required: ['native-readback/DictionaryTouch/Release'] } }
+  f.state.history.push(unknown); f.save()
+  assert.throws(() => readTouchResume(f.root, f.source, f.session, f.original.fingerprint, f.original.environment), /没有完成/)
+  f.state.history.pop()
+  const failed = { ...f.phases[0], status: 'failed', log: f.phases[0].log }
+  f.original.timings = [...f.phases, failed]
+  f.write(f.base + '/ios-full-Source/result.json', f.original); f.save()
+  assert.throws(() => readTouchResume(f.root, f.source, f.session, f.original.fingerprint, f.original.environment), /没有完成/)
+  assert.notDeepEqual(fs.readFileSync(path.join(f.source, 'result.json')), original, '只有测试故意登记真实失败；消费不修改原件')
+  const failedOriginal = fs.readFileSync(path.join(f.source, 'result.json'))
+  assert.throws(() => readTouchResume(f.root, f.source, f.session, f.original.fingerprint, f.original.environment))
+  assert.deepEqual(fs.readFileSync(path.join(f.source, 'result.json')), failedOriginal)
+})
+
 test('恢复拒绝其他数据集和包；拒绝链接且不动外部文件', async t => {
   const f = fixture(t)
   f.capture('prepared'); const binding = await f.finish()

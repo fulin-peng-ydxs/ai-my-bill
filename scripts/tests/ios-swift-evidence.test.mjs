@@ -144,3 +144,28 @@ test('临时目录不能借用父仓库历史；归属不符时不扫描或复�
   assert.deepEqual(semanticSwiftInputs(f.root,ids,f.current,{...f,git}),{})
   assert.deepEqual(calls,[['rev-parse','--show-toplevel']])
 })
+
+test('完整专用夹具修复不失效局部模式，原生产者摘要及同源投影仍完整重算', t => {
+  const f = fixture(t), target = id('test01CreateProduct'), fixtureFile = 'scripts/fixtures/dictionary-touch.py'
+  const code = 'import XCTest\nclass DictionaryTouchTests: XCTestCase { func test01CreateProduct() { print("real") } }\n'
+  const before = "import sys\nmode, container, simulator_id, receipt_file = sys.argv[1:]\nif mode == 'prepare-dimensions':\n    print('old full writer')\nelif mode == 'debug-1':\n    print('local')\n"
+  const after = before.replace('old full writer', 'new full writer')
+  fs.writeFileSync(path.join(f.root, file), code)
+  fs.mkdirSync(path.join(f.root, 'scripts/fixtures'), { recursive: true })
+  fs.writeFileSync(path.join(f.root, fixtureFile), after)
+  const measure = (directory, targets) => Object.fromEntries(targets.map(id => [id, hash([
+    fs.readFileSync(path.join(directory, file), 'utf8'), fs.readFileSync(path.join(directory, fixtureFile), 'utf8')
+  ])]))
+  const git = args => args[0] === 'show' ? args[1].endsWith(':'+fixtureFile) ? before : code
+    : args[0] === 'ls-tree' ? '100644 blob '+ 'b'.repeat(40)+'\t'+args.at(-1)
+      : args[0] === 'ls-files' ? [file, fixtureFile, 'package.json'].join('\0')+'\0' : f.git(args)
+  const options = { git, measure }, current = measure(f.root, [target])
+  const result = semanticSwiftEvidence(f.root, [target], current, options)
+  assert.deepEqual(result.cases[target], [hash([code, before])])
+  assert.equal(result.projections[0].cases[target], result.cases[target][0])
+  assert.equal(fs.readFileSync(path.join(f.root, fixtureFile), 'utf8'), after)
+  fs.writeFileSync(path.join(f.root, fixtureFile), after.replace("print('local')", "print('changed local')"))
+  assert.deepEqual(semanticSwiftInputs(f.root,[target],measure(f.root,[target]),options), {}, '实际局部准备变化必须失效')
+  fs.writeFileSync(path.join(f.root, fixtureFile), after + "\nexec('unknown')\n")
+  assert.deepEqual(semanticSwiftInputs(f.root,[target],measure(f.root,[target]),options), {}, '动态语法不能证明无关')
+})

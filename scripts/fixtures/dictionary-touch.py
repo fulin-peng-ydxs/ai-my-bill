@@ -354,7 +354,12 @@ try:
     elif mode == 'check-report':
         check_reports(connection, [36,37,38,39,40])
     elif mode == 'prepare-dimensions':
-        with connection: snapshot = add_dimension_items(connection)
+        # This full-run preparation writes only the existing owned synthetic DB.
+        # Keep the shared connection/readback modes read-only.
+        with closing(sqlite3.connect(f'file:{database}?mode=rw', uri=True)) as writer:
+            writer.row_factory = sqlite3.Row
+            writer.execute('PRAGMA foreign_keys=ON')
+            with writer: snapshot = add_dimension_items(writer)
         receipt_path.write_text(json.dumps({'dimensionSnapshot':snapshot},ensure_ascii=False))
         print('REPORT_DIMENSION_FIXTURE_PREPARED')
     elif mode == 'check-dimensions':

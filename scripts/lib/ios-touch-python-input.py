@@ -60,30 +60,28 @@ def evaluate(node, values):
     return UNKNOWN
 
 
-def project(source, mode, tree=None):
-    tree = ast.parse(source) if tree is None else tree
+def prepare_projection(tree):
     # These constructs can resolve dependencies from runtime text. Bind the entire
     # fixture instead of claiming a narrower graph; the caller also binds companions.
     if any(isinstance(node, ast.Name) and node.id in {'eval', 'exec', '__import__', 'globals', 'locals', 'getattr', 'setattr'}
            or isinstance(node, ast.Import) and any(alias.name in {'importlib', 'builtins'} for alias in node.names)
            or isinstance(node, ast.ImportFrom) and any(alias.name == '*' for alias in node.names)
            for node in ast.walk(tree)):
-        return {'fallback': True, 'source': source}
+        return None
     if any(isinstance(node, (ast.Global, ast.Nonlocal, ast.ClassDef, ast.NamedExpr, ast.Delete, ast.Match)) for node in ast.walk(tree)):
-        return {'fallback': True, 'source': source}
+        return None
     functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
     for function in functions:
         defaults = [*function.args.defaults, *filter(None, function.args.kw_defaults)]
         try:
             for value in defaults: ast.literal_eval(value)
         except (ValueError, TypeError):
-            return {'fallback': True, 'source': source}
+            return None
         if function.decorator_list or function.returns or any(arg.annotation for arg in ast.walk(function.args) if isinstance(arg, ast.arg)):
-            return {'fallback': True, 'source': source}
+            return None
     definitions = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
     if len(definitions) != sum(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in tree.body):
-        return {'fallback': True, 'source': source}
-    values = {name: UNKNOWN for name in definitions}
+        return None
 
     # A module may be aliased before its attributes are replaced. Such writes
     # disable constant regex reasoning rather than assuming the stdlib binding.
@@ -93,10 +91,20 @@ def project(source, mode, tree=None):
         if added <= module_aliases: break
         module_aliases |= added
     else:
-        return {'fallback': True, 'source': source}
+        return None
     for node in ast.walk(tree):
         if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, ast.Store) and any(isinstance(name, ast.Name) and name.id in module_aliases for name in ast.walk(node)):
-            return {'fallback': True, 'source': source}
+            return None
+
+    return definitions
+
+
+def project(source, mode, tree=None, prepared=UNKNOWN):
+    tree = ast.parse(source) if tree is None else tree
+    definitions = prepare_projection(tree) if prepared is UNKNOWN else prepared
+    if definitions is None:
+        return {'fallback': True, 'source': source}
+    values = {name: UNKNOWN for name in definitions}
 
     def statements(nodes, environment):
         output = []
@@ -203,7 +211,8 @@ def main():
         except SyntaxError:
             graph[name] = {'dynamic': True, 'imports': []}
     parsed = ast.parse(data['source'])
-    print(json.dumps({'projections': [project(data['source'], mode, parsed) for mode in data['modes']],
+    prepared = prepare_projection(parsed)
+    print(json.dumps({'projections': [project(data['source'], mode, parsed, prepared) for mode in data['modes']],
                       'graph': graph, 'stdlib': sorted(sys.stdlib_module_names)}, separators=(',', ':')))
 
 

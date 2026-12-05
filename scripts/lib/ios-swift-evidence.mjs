@@ -6,12 +6,54 @@ import { performance } from 'node:perf_hooks'
 import { generated } from './ios-cache.mjs'
 import { caseMeasurements, swiftCaseInput } from './ios-execution-inputs.mjs'
 import { swiftSelectionInput, swiftTestMethods } from './ios-swift-selection.mjs'
+import { selection } from './ios-debug.mjs'
 
 const swift = 'app/ios/App/UITests/DictionaryTouchTests.swift'
+const fixture = 'scripts/fixtures/dictionary-touch.py'
 const parserFile = new URL('./ios-swift-selection.mjs', import.meta.url)
 const loadedParser = fs.readFileSync(parserFile, 'utf8')
+const pythonParser = new URL('./ios-touch-python-input.py', import.meta.url)
+const loadedPythonParser = fs.readFileSync(pythonParser, 'utf8')
 const sourcePath = name => /^(?:app\/|scripts\/|config\/|package\.json$|\.nvmrc$)/.test(name)
 const digest = value => /^[a-f0-9]{64}$/.test(value ?? '')
+const inputKey = (swiftHash, fixtureText) => JSON.stringify([swiftHash, fixtureText])
+
+// Compare only the modes that the current local UI executor can actually invoke.
+// A complete reconstruction of the original producer hash is still required.
+function fixtureEquivalence(before, after, targets, withinBudget) {
+  if (before === after) return new Set(targets)
+  if (!before || !after || fs.readFileSync(pythonParser, 'utf8') !== loadedPythonParser) return new Set()
+  const modes = new Map()
+  for (const id of targets) {
+    let selected
+    try {
+      selected = id.endsWith('/test00DebugKeyboardReady')
+        ? selection('--scenario', 'keyboard-ready', []) : selection('--case', id, [])
+    } catch { continue }
+    modes.set(id, ['wait-initialized', ...(selected.fixture
+      ? ['debug-' + selected.fixture, 'debug-check-' + selected.fixture] : [])])
+  }
+  const names = [...new Set([...modes.values()].flat())], compare = source => {
+    const results = new Map()
+    for (let index = 0; index < names.length; index += 32) {
+      withinBudget()
+      const batch = names.slice(index, index + 32)
+      const parsed = JSON.parse(execFileSync('python3', ['-B', pythonParser.pathname], {
+        input: JSON.stringify({ source, modes: batch, companions: {} }), encoding: 'utf8',
+        timeout: Math.max(1, Math.min(5000, Math.ceil(withinBudget()))),
+        maxBuffer: 4 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe']
+      }))
+      if (parsed.projections?.length !== batch.length) return undefined
+      batch.forEach((mode, offset) => results.set(mode, parsed.projections[offset]))
+    }
+    return results
+  }
+  const old = compare(before), current = compare(after)
+  if (!old || !current) return new Set()
+  return new Set([...modes].filter(([, names]) => names.every(name =>
+    old.get(name)?.ast && current.get(name)?.ast && JSON.stringify(old.get(name)) === JSON.stringify(current.get(name))))
+    .map(([id]) => id))
+}
 const immutable = evidence => {
   for (const values of Object.values(evidence.cases)) Object.freeze(values)
   Object.freeze(evidence.cases)
@@ -34,7 +76,9 @@ function compute(root, ids, current, {
   const targets = ids.filter(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/'))
   if (!targets.length) return { cases: {}, projections: [] }
   const result = {}, projections = [], started = now(), withinBudget = () => {
-    if (now() - started > 10000) throw new Error('Swift source comparison exceeded its budget')
+    const remaining = 10000 - (now() - started)
+    if (remaining <= 0) throw new Error('Source comparison exceeded its budget')
+    return remaining
   }
   const readGit = args => {
     withinBudget()
@@ -46,31 +90,42 @@ function compute(root, ids, current, {
   let directory
   try {
     const text = fs.readFileSync(path.join(root, swift), 'utf8')
+    const currentFixture = fs.existsSync(path.join(root, fixture)) ? fs.readFileSync(path.join(root, fixture), 'utf8') : undefined
     if (Buffer.byteLength(text) > 1024 * 1024) return empty()
     if (fs.realpathSync(readGit(['rev-parse', '--show-toplevel']).trim()) !== fs.realpathSync(root)) return empty()
-    const revisions = readGit(['log', '--format=%H', '--max-count=32', '--', swift]).trim().split('\n')
+    const revisions = readGit(['log', '--format=%H', '--max-count=32', '--', swift, ...(currentFixture ? [fixture] : [])]).trim().split('\n')
     if (revisions.some(id => !/^[a-f0-9]{40}$/.test(id))) return empty()
     const semantics = new Map(targets.map(id => [id, swiftSelectionInput(text, id.split('/').at(-1))]))
-    const seen = new Map(targets.map(id => [id, new Map([[swiftCaseInput(text, id.split('/').at(-1)), current[id]]])]))
+    const seen = new Map(targets.map(id => [id, new Map([[inputKey(swiftCaseInput(text, id.split('/').at(-1)), currentFixture), current[id]]])]))
     const candidates = [], candidateKeys = new Set()
+    const fixtures = new Map()
     for (const revision of revisions) {
       withinBudget()
       const entry = readGit(['ls-tree', revision, '--', swift]).trim()
       if (!/^100644 blob [a-f0-9]{40}\t/.test(entry)) continue
       const previous = readGit(['show', revision + ':' + swift])
-      if (previous === text || Buffer.byteLength(previous) > 1024 * 1024) continue
+      let previousFixture = currentFixture
+      if (currentFixture) {
+        const entry = readGit(['ls-tree', revision, '--', fixture]).trim()
+        if (!/^100644 blob [a-f0-9]{40}\t/.test(entry)) continue
+        previousFixture = readGit(['show', revision + ':' + fixture])
+      }
+      if (previous === text && previousFixture === currentFixture || Buffer.byteLength(previous) > 1024 * 1024 ||
+          previousFixture && Buffer.byteLength(previousFixture) > 1024 * 1024) continue
+      if (!fixtures.has(previousFixture)) fixtures.set(previousFixture, fixtureEquivalence(previousFixture, currentFixture, targets, withinBudget))
+      const unchanged = fixtures.get(previousFixture)
       const eligible = targets.flatMap(id => {
         const name = id.split('/').at(-1)
-        return swiftSelectionInput(previous, name) === semantics.get(id) ? [[id, swiftCaseInput(previous, name)]] : []
+        return unchanged.has(id) && swiftSelectionInput(previous, name) === semantics.get(id) ? [[id, swiftCaseInput(previous, name)]] : []
       })
-      const affected = eligible.filter(([id, hash]) => !seen.get(id).has(hash)).map(([id, hash]) => {
-        seen.get(id).set(hash, undefined)
+      const affected = eligible.filter(([id, hash]) => !seen.get(id).has(inputKey(hash, previousFixture))).map(([id, hash]) => {
+        seen.get(id).set(inputKey(hash, previousFixture), undefined)
         return id
       })
-      const key = JSON.stringify(eligible)
+      const key = JSON.stringify([eligible, previousFixture])
       if (eligible.length && !candidateKeys.has(key) && (affected.length || candidates.length)) {
         candidateKeys.add(key)
-        candidates.push({ previous, ids: affected, eligible, revision })
+        candidates.push({ previous, previousFixture, ids: affected, eligible, revision })
       }
       if (candidates.length === 8) break
     }
@@ -99,19 +154,20 @@ function compute(root, ids, current, {
     for (const candidate of candidates) {
       withinBudget()
       fs.writeFileSync(path.join(directory, swift), candidate.previous)
+      if (currentFixture) fs.writeFileSync(path.join(directory, fixture), candidate.previousFixture)
       const aliases = candidate.ids.length ? measure(directory, candidate.ids) : {}
       for (const [id, swiftHash] of candidate.eligible) {
         if (candidate.ids.includes(id)) {
           if (!digest(aliases[id])) return empty()
-          seen.get(id).set(swiftHash, aliases[id])
+          seen.get(id).set(inputKey(swiftHash, candidate.previousFixture), aliases[id])
         }
-        const value = seen.get(id).get(swiftHash)
+        const value = seen.get(id).get(inputKey(swiftHash, candidate.previousFixture))
         if (!digest(value)) return empty()
         if (value !== current[id]) (result[id] ??= []).push(value)
       }
       projections.push({ revision: candidate.revision,
         swift: Object.fromEntries(candidate.eligible),
-        cases: Object.fromEntries(candidate.eligible.map(([id, hash]) => [id, seen.get(id).get(hash)])) })
+        cases: Object.fromEntries(candidate.eligible.map(([id, hash]) => [id, seen.get(id).get(inputKey(hash, candidate.previousFixture))])) })
     }
     withinBudget()
     // No mixed snapshot: consume aliases only if current inputs still reproduce.
@@ -132,18 +188,20 @@ export function semanticSwiftEvidence(root, ids, current, options) {
   if (!requested.length) return { cases: {}, projections: [] }
   if (options) return compute(root, requested, current, options)
   try {
-    if (fs.readFileSync(parserFile, 'utf8') !== loadedParser) return { cases: {}, projections: [] }
+    if (fs.readFileSync(parserFile, 'utf8') !== loadedParser ||
+        fs.readFileSync(pythonParser, 'utf8') !== loadedPythonParser) return { cases: {}, projections: [] }
     const source = path.join(root, swift), stat = fs.lstatSync(source)
     if (!stat.isFile() || fs.realpathSync(source) !== source || stat.size > 1024 * 1024)
       return { cases: {}, projections: [] }
     const text = fs.readFileSync(source, 'utf8')
+    const fixtureText = fs.existsSync(path.join(root, fixture)) ? fs.readFileSync(path.join(root, fixture), 'utf8') : undefined
     const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10000,
       maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
     if (fs.realpathSync(git(['rev-parse', '--show-toplevel']).trim()) !== fs.realpathSync(root))
       return { cases: {}, projections: [] }
     const head = git(['rev-parse', 'HEAD']).trim(), index = git(['ls-files', '--stage', '-z'])
     if (!/^[a-f0-9]{40}$/.test(head)) return { cases: {}, projections: [] }
-    if (comparison?.root === root && comparison.text === text && comparison.head === head && comparison.index === index &&
+    if (comparison?.root === root && comparison.text === text && comparison.fixtureText === fixtureText && comparison.head === head && comparison.index === index &&
         requested.every(id => comparison.current[id] === current[id])) return comparison.evidence
     const methods = swiftTestMethods(text)
     if (!methods) return { cases: {}, projections: [] }
@@ -152,7 +210,7 @@ export function semanticSwiftEvidence(root, ids, current, options) {
     if (requested.some(id => current[id] !== allCurrent[id]))
       return { cases: {}, projections: [] }
     const evidence = compute(root, targets, allCurrent)
-    comparison = { root, text, head, index, current: allCurrent, evidence }
+    comparison = { root, text, fixtureText, head, index, current: allCurrent, evidence }
     return evidence
   } catch { return { cases: {}, projections: [] } }
 }
