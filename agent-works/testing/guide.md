@@ -382,7 +382,7 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 
 按[恢复机制](../architecture/architecture-decisions.md#机制备份快照与数据集切换)选 [ledgerDatabase.spec.ts](../../app/src/data/ledgerDatabase.spec.ts)、[dataManagement.spec.ts](../../app/src/data/management/dataManagement.spec.ts) 和 [DataManagementActions.spec.ts](../../app/src/components/DataManagementActions.spec.ts)；原生文件用例 testLedgerRecoveryFiles，页面分别选 test54InternalSnapshotRecovery / test55StartupSnapshotRecovery，不携带键盘或外部文件前置。
 
-正常/启动失败入口共用校验、预览、取消与确认恢复；失败后旧确认失效，重新校验可重试。恢复应产生新数据集，完整业务/偏好/双草稿保持，源快照及清单不改写；启动故障原字节须保全。故障只注入本轮已停止且归属核验的 App；未知终态不消费意图，原失败锁保留。
+正常/启动失败入口共用校验、预览、取消与确认恢复；失败后旧确认失效，重新校验可重试。预览计数按对应操作前夹具精确核对，完整流程保留前序样本，不能套用局部固定计数或从页面反推预期。恢复应产生新数据集，完整业务/偏好/双草稿保持，源快照及清单不改写；启动故障原字节须保全。故障只注入本轮已停止且归属核验的 App；未知终态不消费意图，原失败锁保留。
 
 ### 总览与时间报表
 

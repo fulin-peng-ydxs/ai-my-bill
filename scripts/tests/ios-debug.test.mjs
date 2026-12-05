@@ -1670,6 +1670,49 @@ test('恢复入口两例独立选测，无键盘前置，真实换库及来源�
   }
 })
 
+test('完整恢复预览计数来自操作前夹具，保留历史账目并拒绝外部清单', t => {
+  const root = temporary(t), {file, receipt, execute} = touchFixture(root)
+  const db = new DatabaseSync(file)
+  try { db.prepare('INSERT INTO ledger_meta VALUES(1,8,?,1,1,?,?)').run(randomUUID(),'2026-11-21T01:00:00Z','2026-11-21T01:00:00Z') }
+  finally { db.close() }
+  const prepared = execute('debug-data-64')
+  assert.equal(prepared.status, 0, prepared.stderr)
+  const source = JSON.parse(fs.readFileSync(receipt)), directory = path.join(root,'ios-debug-FullRecovery')
+  fs.mkdirSync(directory, {mode:0o700})
+  const context = path.join(directory,'test-context.json')
+  const simulatorId = file.split('/CoreSimulator/Devices/')[1].split('/')[0]
+  const runId = randomUUID()
+  const value = {kind:'ios-debug',schema:1,state:'open',name:'我的账单调试-'+runId,runId,simulatorId,appId:'com.mybill.offline'}
+  fs.writeFileSync(context,JSON.stringify(value),{mode:0o600})
+  // The receipt is the pre-action input. A full ledger includes previous phases;
+  // counts must not be inferred from the preview or silently reduced to 3/1/2.
+  const history = {...source.dataSource.ledger_entry[0],id:randomUUID()}
+  const extended = new DatabaseSync(file)
+  try { extended.prepare('INSERT INTO ledger_entry('+Object.keys(history).join(',')+') VALUES('+Object.keys(history).map(()=>'?').join(',')+')').run(...Object.values(history)) }
+  finally { extended.close() }
+  const captured = spawnSync('python3',['-B','-c',
+    "import sys,sqlite3,json;sys.path.insert(0,'scripts/fixtures');from ios_data_management import snapshot;db=sqlite3.connect(sys.argv[1]);db.row_factory=sqlite3.Row;print(json.dumps(snapshot(db)));db.close()",file],{encoding:'utf8'})
+  assert.equal(captured.status,0,captured.stderr)
+  source.dataSource = JSON.parse(captured.stdout)
+  fs.writeFileSync(receipt,JSON.stringify(source))
+  const full = execute('prepare-recovery-64', undefined, {MYBILL_FULL_SESSION:directory})
+  assert.equal(full.status,0,full.stderr)
+  assert.match(JSON.parse(fs.readFileSync(context)).scenario,/^full-recovery-64:4:1:2:[a-f0-9-]{36}$/)
+  const record = JSON.parse(fs.readFileSync(receipt))
+  assert.equal(record.dataSource.ledger_entry.length,4)
+  const wrong = {...value,simulatorId:randomUUID()}
+  fs.writeFileSync(context,JSON.stringify(wrong))
+  const before = fs.readFileSync(context)
+  assert.notEqual(execute('prepare-recovery-65',undefined,{MYBILL_FULL_SESSION:directory}).status,0)
+  assert.deepEqual(fs.readFileSync(context),before)
+  const swift = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift',import.meta.url),'utf8')
+  const body = swift.slice(swift.indexOf('private func recoverInternalSnapshot('),swift.indexOf('func test54InternalSnapshotRecovery()'))
+  assert.match(body,/full-recovery-65[\s\S]*full-recovery-64/)
+  assert.match(body,/app.staticTexts\[expected\]\.waitForExistence\(timeout:10\)/)
+  assert.match(body,/missing-scenario/)
+  assert.doesNotMatch(body,/label\.contains|label\.split|timeout: ?(?:[2-9]\d)/)
+})
+
 test('完整明细限定夹具资金渠道，前序日期变化不影响分页预期或改写旧数据', t => {
   const { file, execute } = touchFixture(temporary(t))
   assert.equal(execute('debug-query-31,32,33').status, 0)

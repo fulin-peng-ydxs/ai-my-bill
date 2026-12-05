@@ -323,6 +323,37 @@ export function validateTouchReuse(root, result, depth = 0) {
   if (digest(actual) !== digest(expected)) throw new Error('续验改变或遗漏原始阶段与时间。')
 }
 
+function clearRecoveryContext(session, checkpoint, metadata) {
+  const stat = fs.lstatSync(session.file)
+  if (!stat.isFile() || stat.uid !== process.getuid() || stat.mode & 0o077 || stat.size > 4096)
+    throw new Error('恢复夹具上下文身份或权限不符。')
+  const value = read(session.file), scenario = value.scenario
+  if (typeof scenario !== 'string' || !scenario.startsWith('full-recovery-')) return false
+  const match = /^full-recovery-6[45]:(\d+):(\d+):(\d+):[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.exec(scenario)
+  if (!match || ['runId', 'simulatorId', 'appId', 'kind', 'schema', 'name', 'state']
+    .some(key => value[key] !== session.context[key]))
+    throw new Error('恢复夹具上下文与受管续验来源不符。')
+  const counts = match.slice(1).map(Number)
+  if (counts.some((count, index) => !Number.isSafeInteger(count) || count < (index === 0 ? 1 : 0) ||
+      count > (index === 2 ? 2 : 1000000))) throw new Error('恢复夹具计数无效。')
+  if (metadata.index >= 9) {
+    const fixture = read(path.join(checkpoint, 'fixtures/touch-data-fixture.json'))
+    const expected = [fixture.dataSource.ledger_entry.length, fixture.dataSource.expense_adjustment.length,
+      Object.keys(fixture.drafts).length]
+    if (counts.some((count, index) => count !== expected[index]))
+      throw new Error('恢复夹具预置计数与阶段来源不符。')
+  }
+  // Before data preparation, this is obsolete execution input, not a reusable
+  // recovery proof. Discard it; the later preparation must publish fresh counts.
+  delete value.scenario
+  const temporary = path.join(session.directory, '.recovery-context-' + randomUUID())
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(value), { flag: 'wx', mode: 0o600 })
+    fs.renameSync(temporary, session.file)
+  } finally { fs.rmSync(temporary, { force: true }) }
+  return true
+}
+
 /** Only the owned synthetic sandbox is replaced, while the App is stopped by the caller.
  * Rollback copies remain in this attempt if restoration itself fails. */
 export function restoreTouchCheckpoint(root, attemptDirectory, nativeDirectory, container, app) {
@@ -364,7 +395,8 @@ export function restoreTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
     const phases = finishPhases(attemptDirectory)
     writeJson(path.join(attemptDirectory, 'timings.json'), [...phases,
       ...meta.phases.map(phase => ({ ...phase, touchReusedFrom: binding.checkpoint }))])
-    if (binding.index >= 5) createRequire(import.meta.url)('./ios-touch-query-context.cjs')(session, binding.index === 5)
+    if (!clearRecoveryContext(session, directory, meta) && binding.index >= 5)
+      createRequire(import.meta.url)('./ios-touch-query-context.cjs')(session, binding.index === 5)
     fs.rmSync(rollback, { recursive: true })
     return meta.stage
   } catch (error) {

@@ -1720,6 +1720,24 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     private func recoverInternalSnapshot(startup: Bool) {
+        let expected: String
+        do {
+            let fields = try OwnedSimulatorTestContext.requestedScenario().split(separator: ":").map(String.init)
+            guard fields.count == 5, fields[0] == (startup ? "full-recovery-65" : "full-recovery-64"),
+                  let entries = Int(fields[1]), (1...1_000_000).contains(entries),
+                  let adjustments = Int(fields[2]), (0...1_000_000).contains(adjustments),
+                  let drafts = Int(fields[3]), (0...2).contains(drafts), UUID(uuidString: fields[4]) != nil else {
+                XCTFail("完整恢复夹具的预置计数或归属无效"); return
+            }
+            expected = "账目 \(entries) 笔，调整 \(adjustments) 笔，草稿 \(drafts) 份。"
+        } catch {
+            let error = error as NSError
+            guard error.domain == "OwnedSimulatorTestContext", error.code == 1,
+                  error.localizedDescription.contains("（missing-scenario）") else {
+                XCTFail("恢复夹具清单无效：\(error)"); return
+            }
+            expected = "账目 3 笔，调整 1 笔，草稿 2 份。"
+        }
         if startup {
             appears("账本暂不可用")
             tap("恢复账本")
@@ -1731,7 +1749,7 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertTrue(source.waitForExistence(timeout:10),"必须显示夹具的历史快照")
         XCTAssertTrue(source.isEnabled)
         source.tap()
-        XCTAssertTrue(app.staticTexts["账目 3 笔，调整 1 笔，草稿 2 份。"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout:10))
         let preview = XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         preview.name = startup ? "startup-recovery-preview" : "snapshot-recovery-preview"
         preview.lifetime = .keepAlways

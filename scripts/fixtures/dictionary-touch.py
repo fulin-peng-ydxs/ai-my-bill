@@ -205,6 +205,46 @@ def add_dimension_items(connection):
 def report_touch_fixture():
     return json.loads((Path(__file__).resolve().parents[2] / 'app/test-support/reportTouchFixture.json').read_text())
 
+
+def publish_full_recovery_preview(receipt, simulator_id, case):
+    """Publish pre-action fixture counts, never derive expectations from the page."""
+    import os
+    import stat
+    session = os.environ.get('MYBILL_FULL_SESSION')
+    directory = Path(session or os.environ['MYBILL_NATIVE_ARTIFACT'])
+    assert directory.is_absolute() and directory.resolve() == directory
+    assert re.fullmatch(r'ios-debug-[A-Za-z0-9]+' if session else r'native-[A-Za-z0-9]+', directory.name)
+    context = directory / 'test-context.json'
+    info = context.lstat()
+    assert context.resolve() == context and stat.S_ISREG(info.st_mode)
+    assert info.st_uid == os.getuid() and info.st_mode & 0o077 == 0 and info.st_size <= 4096
+    value = json.loads(context.read_text())
+    assert value['simulatorId'] == simulator_id and value['appId'] == 'com.mybill.offline'
+    uuid.UUID(value['runId'])
+    if session:
+        assert value['kind'] == 'ios-debug' and value['schema'] == 1 and value['state'] == 'open'
+        assert value['name'] == '我的账单调试-' + value['runId']
+    scenario = value.get('scenario')
+    assert scenario is None or re.fullmatch(r'full-recovery-6[45]:\d+:\d+:\d+:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}', scenario)
+    source = json.loads(receipt.read_text())
+    from ios_data_management import snapshot
+    assert snapshot(connection) == source['dataSource'], '恢复预置必须对应已核验的完整夹具'
+    counts = [len(source['dataSource']['ledger_entry']), len(source['dataSource']['expense_adjustment']), len(source['drafts'])]
+    assert connection.execute('SELECT count(*) FROM ledger_draft').fetchone()[0] == counts[2]
+    assert 0 < counts[0] <= 1000000 and 0 <= counts[1] <= 1000000 and 0 <= counts[2] <= 2
+    snapshot = str(uuid.UUID(source['recoverySnapshot']['id']))
+    value['scenario'] = ':'.join([f'full-recovery-{case}', *map(str, counts), snapshot])
+    temporary = directory / ('.recovery-context-' + str(uuid.uuid4()))
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'w') as output:
+            json.dump(value, output, ensure_ascii=False)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.replace(context)
+    finally:
+        if temporary.exists(): temporary.unlink()
+
 def check_reports(connection, cases):
     rows = connection.execute("SELECT id,amount_cents,row_version,note FROM ledger_entry WHERE id LIKE 't10-%' ORDER BY id").fetchall()
     assert len(rows) == 2
@@ -337,6 +377,7 @@ try:
     elif mode in ['prepare-recovery-64','prepare-recovery-65']:
         from ios_data_management import prepare_recovery_snapshot
         prepare_recovery_snapshot(connection,receipt_path,folder,mode.endswith('65'))
+        publish_full_recovery_preview(receipt_path, simulator_id, 65 if mode.endswith('65') else 64)
     elif mode == 'prepare-data':
         from ios_data_management import prepare
         prepare(connection, receipt_path, add_personal_items)

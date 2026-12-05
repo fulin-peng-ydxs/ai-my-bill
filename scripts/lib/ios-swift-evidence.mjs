@@ -20,7 +20,7 @@ const inputKey = (swiftHash, fixtureText) => JSON.stringify([swiftHash, fixtureT
 
 // Compare only the modes that the current local UI executor can actually invoke.
 // A complete reconstruction of the original producer hash is still required.
-function fixtureEquivalence(before, after, targets, withinBudget) {
+function fixtureEquivalence(before, after, targets, withinBudget, cache) {
   if (before === after) return new Set(targets)
   if (!before || !after || fs.readFileSync(pythonParser, 'utf8') !== loadedPythonParser) return new Set()
   const modes = new Map()
@@ -34,6 +34,7 @@ function fixtureEquivalence(before, after, targets, withinBudget) {
       ? ['debug-' + selected.fixture, 'debug-check-' + selected.fixture] : [])])
   }
   const names = [...new Set([...modes.values()].flat())], compare = source => {
+    if (cache.has(source)) return cache.get(source)
     const results = new Map()
     for (let index = 0; index < names.length; index += 32) {
       withinBudget()
@@ -46,6 +47,7 @@ function fixtureEquivalence(before, after, targets, withinBudget) {
       if (parsed.projections?.length !== batch.length) return undefined
       batch.forEach((mode, offset) => results.set(mode, parsed.projections[offset]))
     }
+    cache.set(source, results)
     return results
   }
   const old = compare(before), current = compare(after)
@@ -98,7 +100,7 @@ function compute(root, ids, current, {
     const semantics = new Map(targets.map(id => [id, swiftSelectionInput(text, id.split('/').at(-1))]))
     const seen = new Map(targets.map(id => [id, new Map([[inputKey(swiftCaseInput(text, id.split('/').at(-1)), currentFixture), current[id]]])]))
     const candidates = [], candidateKeys = new Set()
-    const fixtures = new Map()
+    const fixtures = new Map(), fixtureSources = new Map()
     for (const revision of revisions) {
       withinBudget()
       const entry = readGit(['ls-tree', revision, '--', swift]).trim()
@@ -112,7 +114,8 @@ function compute(root, ids, current, {
       }
       if (previous === text && previousFixture === currentFixture || Buffer.byteLength(previous) > 1024 * 1024 ||
           previousFixture && Buffer.byteLength(previousFixture) > 1024 * 1024) continue
-      if (!fixtures.has(previousFixture)) fixtures.set(previousFixture, fixtureEquivalence(previousFixture, currentFixture, targets, withinBudget))
+      if (!fixtures.has(previousFixture)) fixtures.set(previousFixture,
+        fixtureEquivalence(previousFixture, currentFixture, targets, withinBudget, fixtureSources))
       const unchanged = fixtures.get(previousFixture)
       const eligible = targets.flatMap(id => {
         const name = id.split('/').at(-1)

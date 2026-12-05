@@ -6,7 +6,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { controlInputs, inputHash, verificationHash, readState, writeJson, finishFull, beginFull } from '../lib/ios-verification.mjs'
-import { publishTouchCheckpoint, readTouchResume, restoreTouchCheckpoint, validateTouchReuse } from '../lib/ios-touch-checkpoints.mjs'
+import { publishTouchCheckpoint, readTouchResume, restoreTouchCheckpoint, validateTouchReuse, touchStages } from '../lib/ios-touch-checkpoints.mjs'
 import { touchStageCases, readTouchInputs } from '../lib/ios-touch-inputs.mjs'
 import { fileURLToPath } from 'node:url'
 import { suiteMeasurement } from '../lib/ios-execution-inputs.mjs'
@@ -156,6 +156,57 @@ test('阶段间准备失败保留自身已发布前缀，未知来源或真实�
   const failedOriginal = fs.readFileSync(path.join(f.source, 'result.json'))
   assert.throws(() => readTouchResume(f.root, f.source, f.session, f.original.fingerprint, f.original.environment))
   assert.deepEqual(fs.readFileSync(path.join(f.source, 'result.json')), failedOriginal)
+})
+
+test('恢复续验只清理匹配已发布夹具的临时计数，不覆盖未知上下文或旧报告', async t => {
+  const f = fixture(t)
+  f.write(f.base+'/native-Source/touch-data-fixture.json',{
+    dataSource:{ledger_entry:[{id:'one'},{id:'two'},{id:'three'},{id:'history'}],expense_adjustment:[{id:'refund'}]},
+    drafts:{EXPENSE:{},INCOME:{}}
+  })
+  f.capture('prepared')
+  for(const stage of touchStages.slice(1,10)) {
+    f.phases.push(f.phase(stage,'test','native-startup/DictionaryTouch/Release',"Test Case '-[DictionaryUITests.DictionaryTouchTests test01CreateProduct]' passed\n** TEST EXECUTE SUCCEEDED **"))
+    f.phases.push(f.phase(stage+'-readback','check','native-readback/DictionaryTouch/Release','SQLITE_VERIFIED'))
+    f.write(f.base+'/ios-full-Source/timings.json',f.phases)
+    f.capture(stage)
+  }
+  const binding=await f.finish('case/DictionaryUITests/DictionaryTouchTests/test54InternalSnapshotRecovery')
+  const old=fs.readFileSync(path.join(f.source,'result.json'))
+  const destination=path.join(f.root,f.base,'ios-full-Recovery'),native=path.join(f.root,f.base,'native-Recovery')
+  fs.mkdirSync(destination);fs.mkdirSync(native)
+  const next={...f.original,status:'running',run:destination,touchResume:binding}
+  f.state.attempts['ios-touch']=next;f.state.history.push(next);f.save()
+  const context=path.join(f.session,'test-context.json'),value=JSON.parse(fs.readFileSync(context))
+  value.scenario='full-recovery-64:99:1:2:'+randomUUID()
+  fs.writeFileSync(context,JSON.stringify(value))
+  assert.throws(()=>restoreTouchCheckpoint(f.root,destination,native,f.container,f.app),/恢复失败/)
+  assert.equal(JSON.parse(fs.readFileSync(context)).scenario,value.scenario)
+  // Retry uses fresh attempt/native output; failed restoration artifacts remain.
+  const destination2=path.join(f.root,f.base,'ios-full-RecoveryRetry'),native2=path.join(f.root,f.base,'native-RecoveryRetry')
+  fs.mkdirSync(destination2);fs.mkdirSync(native2)
+  const retry={...next,run:destination2}
+  f.state.attempts['ios-touch']=retry;f.state.history.push(retry);f.save()
+  value.scenario='full-recovery-64:4:1:2:'+randomUUID()
+  fs.writeFileSync(context,JSON.stringify(value))
+  assert.equal(restoreTouchCheckpoint(f.root,destination2,native2,f.container,f.app),'touch-data')
+  assert.equal(JSON.parse(fs.readFileSync(context)).scenario,undefined)
+  validateTouchReuse(f.root,{...retry,timings:JSON.parse(fs.readFileSync(path.join(destination2,'timings.json')))})
+  assert.deepEqual(fs.readFileSync(path.join(f.source,'result.json')),old)
+})
+
+test('回退到恢复前阶段丢弃过时的受管恢复输入，不把旧计数当作新阶段证明', async t => {
+  const f=fixture(t);f.capture('prepared');const binding=await f.finish()
+  const destination=path.join(f.root,f.base,'ios-full-Earlier'),native=path.join(f.root,f.base,'native-Earlier')
+  fs.mkdirSync(destination);fs.mkdirSync(native)
+  const next={...f.original,status:'running',run:destination,touchResume:binding}
+  f.state.attempts['ios-touch']=next;f.state.history.push(next);f.save()
+  const context=path.join(f.session,'test-context.json'),value=JSON.parse(fs.readFileSync(context))
+  value.scenario='full-recovery-65:46:2:2:'+randomUUID()
+  fs.writeFileSync(context,JSON.stringify(value))
+  assert.equal(restoreTouchCheckpoint(f.root,destination,native,f.container,f.app),'prepared')
+  assert.equal(JSON.parse(fs.readFileSync(context)).scenario,undefined)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.source,'result.json'))).status,'failed')
 })
 
 test('恢复拒绝其他数据集和包；拒绝链接且不动外部文件', async t => {

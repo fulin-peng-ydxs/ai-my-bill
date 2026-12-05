@@ -34,7 +34,7 @@ function fixture(t) {
   write('scripts/lib/runtime-helper.mjs', 'export const value = 1')
   const mutateMethod = name => {
     const file = path.join(root, ui), before = fs.readFileSync(file, 'utf8')
-    const signature = new RegExp('func ' + name + '\\(\\)\\s*(?:throws\\s*)?(?:->[^{}]+)?\\{').exec(before)?.[0]
+    const signature = new RegExp('func ' + name + '\\([^{}]*?\\)\\s*(?:throws\\s*)?(?:->[^{}]+)?\\{').exec(before)?.[0]
     assert.ok(signature)
     write(ui, before.replace(signature, signature + '\n        XCTAssertTrue(1 == 1)'))
   }
@@ -46,7 +46,8 @@ function changedFrom(before, after, index) {
 }
 
 for (const [name, index] of [['test15ExpensePrepareSave', 3], ['test53IosLandscapeCandidates', 1],
-  ['test37ReportTimeGrains', 7], ['test31LedgerPagingSearch', 6], ['test33LedgerEditReturn', 6], ['scrollLedgerEnd', 6], ['reportFixtureScope', 7], ['test55StartupSnapshotRecovery', 11]])
+  ['test37ReportTimeGrains', 7], ['test31LedgerPagingSearch', 6], ['test33LedgerEditReturn', 6], ['scrollLedgerEnd', 6], ['reportFixtureScope', 7],
+  ['recoverInternalSnapshot', 10], ['test55StartupSnapshotRecovery', 11]])
   test('阶段依赖仅使该 Swift 用例及后续账本阶段失效：' + name, t => {
     const f = fixture(t), before = touchStageInputs(f.root)
     f.mutateMethod(name)
@@ -199,6 +200,15 @@ test('完整多维准备的写连接只使该阶段及下游失效', t => {
   assert.ok(source.includes(marker))
   f.write(python, source.replace(marker, marker + '\n            assert writer.in_transaction is False'))
   changedFrom(before, touchStageInputs(f.root), 8)
+})
+
+test('完整恢复预置计数仅影响恢复阶段及下游', t => {
+  const f = fixture(t), before = touchStageInputs(f.root)
+  const source = fs.readFileSync(path.join(f.root, python), 'utf8')
+  const marker = "    snapshot = str(uuid.UUID(source['recoverySnapshot']['id']))"
+  assert.ok(source.includes(marker))
+  f.write(python, source.replace(marker, marker + '\n    assert len(snapshot) == 36'))
+  changedFrom(before, touchStageInputs(f.root), 10)
 })
 
 test('明细上下文只原子更新本轮清单；不同归属、未知模式和写入失败拒绝', t => {
