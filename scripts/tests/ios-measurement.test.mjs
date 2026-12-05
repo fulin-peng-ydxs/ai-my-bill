@@ -245,11 +245,12 @@ test('设备阶段按已验证业务归属隔离，编译、用例、本设备�
   const base = '.local/ios/tmp/ai-agent/ios-debug-retired'
   p.write(base + '/test-context.json', context)
   const retired = { ...p, base, session: { directory: path.join(p.root, base), context } }
-  const stages = ['startup', 'initialize', 'readback'].map(name => 'native-' + name + '/DictionaryTouch/Release')
+  const stages = ['startup', 'initialize'].map(name => 'native-' + name + '/DictionaryTouch/Release')
   stages.push('native-install/DictionaryTouch/Release/app')
   const compiler = 'native-build/DictionaryTouch/Release'
+  const readback = 'native-readback/DictionaryTouch/Release'
   const failed = proof(retired, 'negative', 'scenario', 'merge-cycle', time)
-  const error = { ...failed.result, status: 'failed', failure: { required: [...stages, compiler, 'case/' + ids[0]] } }
+  const error = { ...failed.result, status: 'failed', failure: { required: [...stages, readback, compiler, 'case/' + ids[0]] } }
   registerPartial(p.root, failed.run, failed.measurement)
   p.write(failed.relative + '/result.json', error); recordLocal(p.root, failed.run, error)
   proof(p, 'currentBusiness', 'scenario', 'merge-cycle', time + 20)
@@ -260,6 +261,7 @@ test('设备阶段按已验证业务归属隔离，编译、用例、本设备�
   const isolated = inspect({ preparationOwners: owners })
   assert.ok(stages.every(key => isolated.failureTimes[key] === undefined))
   assert.ok(isolated.failureTimes[compiler])
+  assert.ok(isolated.failureTimes[readback], '另一设备的数据回读失败仍约束业务，不作为物理准备故障丢弃')
   assert.ok(isolated.failureTimes['case/' + ids[0]])
   assert.equal(isolated.repairs.some(row => row.run === failed.run), false)
   assert.deepEqual(fs.readFileSync(path.join(failed.run, 'result.json')), before)

@@ -292,9 +292,9 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
         if (target.startsWith('case/') && !negativeIds.includes(target.slice(5))) continue
         // Device state belongs to its original session. Selecting a complete,
         // validated replacement business cohort does not repair or erase the old
-        // device. Source compilation and case failures remain shared barriers.
+        // device. Source compilation, case and data readback failures remain shared.
         if (owners && typeof m.runId === 'string' && typeof m.simulatorId === 'string' &&
-            /^native-(?:boot$|(?:install|initialize|startup|readback)\/DictionaryTouch\/Release(?:\/(?:app|runner))?$)/.test(target) &&
+            /^native-(?:boot$|(?:install|initialize|startup)\/DictionaryTouch\/Release(?:\/(?:app|runner))?$)/.test(target) &&
             !owners.has(JSON.stringify([m.runId, m.simulatorId]))) continue
         const targetIds = target.startsWith('case/') ? [target.slice(5)] : negativeIds
         if (m.scenario && target === 'case/NativeTests/NativeSqliteTests/testOfflineDictionaryScenario') target = 'scenario/' + m.scenario
