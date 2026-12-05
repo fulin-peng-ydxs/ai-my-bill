@@ -1759,7 +1759,7 @@ test('键盘前置优先真实搜索控件，OCR 仅作后备且保留完整键�
   const verify = value => assert.match(value, /let field = app\.searchFields\.firstMatch[\s\S]*if field\.waitForExistence\(timeout: 3\) && field\.isHittable\s*\{[\s\S]*field\.coordinate\(withNormalizedOffset: CGVector\(dx: 0.5, dy: 0.5\)\)\.tap\(\)\s*\} else \{\s*tapVisibleText\("搜索账目", containing: true\)/)
   verify(body)
   assert.throws(() => verify(body.replace('dx: 0.5, dy: 0.5', 'dx: 0, dy: 0')))
-  assert.throws(() => verify(body.replace('.isHittable', '.exists')))
+  assert.throws(() => verify(body.replace('&& field.isHittable', '&& field.exists')))
   assert.match(body, /XCTAssertTrue\(keyboard\.waitForExistence\(timeout: 3\)/)
   assert.match(body, /XCTAssertGreaterThan\(keyboard\.keys\.count, 0/)
   assert.match(body, /XCTAssertEqual\(XCTWaiter\.wait\(for: \[empty\], timeout: 3\)/)
