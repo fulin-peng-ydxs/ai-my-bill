@@ -1832,7 +1832,7 @@ test('报表夹具资金渠道通过原搜索框选择，不依赖首屏或前�
   const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
   const body = source.slice(source.indexOf('private func reportFixtureScope()'),source.indexOf('private func expectReportAmount('))
   const verify = value => {
-    assert.match(value, /tap\("搜索选项"\)[\s\S]*entryField\("report-funding-search", "搜索资金渠道"\)[\s\S]*keyboards.firstMatch.waitForExistence\(timeout: 3\)[\s\S]*search.typeText\("报表现金"\)[\s\S]*expectValue\(search, "报表现金"\)[\s\S]*tap\("报表现金"\)/)
+    assert.match(value, /tap\("搜索选项"\)[\s\S]*entryField\("report-funding-search", "搜索资金渠道"\)[\s\S]*keyboards.firstMatch.waitForExistence\(timeout: 3\)[\s\S]*pasteIntoSearch\(search, text: "报表现金"\)[\s\S]*expectValue\(search, "报表现金"\)[\s\S]*tap\("报表现金"\)/)
     assert.match(value, /range.exists && funding.exists/)
     assert.match(value, /date: fixture.startDate/)
     assert.match(value, /date: fixture.endDate/)
@@ -1840,7 +1840,7 @@ test('报表夹具资金渠道通过原搜索框选择，不依赖首屏或前�
   }
   verify(body)
   assert.throws(() => verify(body.replace('expectValue(search, "报表现金")','')))
-  assert.throws(() => verify(body.replace('search.typeText("报表现金")','')))
+  assert.throws(() => verify(body.replace('pasteIntoSearch(search, text: "报表现金")','search.typeText("报表现金")')))
   const picker = fs.readFileSync(new URL('../../app/src/components/DictionaryFilterPicker.vue',import.meta.url),'utf8')
   const combobox = fs.readFileSync(new URL('../../app/src/components/ComboboxField.vue',import.meta.url),'utf8')
   assert.match(picker,/search-label="搜索选项"/)

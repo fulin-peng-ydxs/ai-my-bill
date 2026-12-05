@@ -1457,7 +1457,8 @@ final class DictionaryTouchTests: XCTestCase {
         tap("搜索选项")
         let search = entryField("report-funding-search", "搜索资金渠道")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
-        search.typeText("报表现金")
+        // 中文筛选沿用系统编辑菜单粘贴；仍核对输入值和真实候选，不模拟搜索结果。
+        pasteIntoSearch(search, text: "报表现金")
         expectValue(search, "报表现金")
         tap("报表现金")
         selectReportControl("report-range", label: "日期范围", option: "指定日期")
