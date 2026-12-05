@@ -24,6 +24,8 @@ import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs
 import { standaloneCompilerProofs, compilerStageRepairs } from '../lib/ios-local-gate.mjs'
 import { checkDefinition } from '../lib/ios-checks.mjs'
 import { caseMeasurements } from '../lib/ios-execution-inputs.mjs'
+import { validateHistoricalUiInstallation } from '../lib/ios-local-partials.mjs'
+import { formalUiInstallations } from '../lib/ios-ui-preparation-proofs.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
 const swiftFile = 'app/ios/App/UITests/DictionaryTouchTests.swift'
@@ -190,6 +192,50 @@ function proof(p, name, kind, target, time, changes = {}) {
   p.write(relative + '/result.json', result)
   return { run, measurement: m, result, relative }
 }
+
+test('历史真实安装只供同输入同编译业务消费，附带失效用例不追认为当前成功', t => {
+  const p = fixture(t, true), time = Date.now() - 2000
+  makeHashable(p)
+  const f = proof(p, 'installoriginal', 'case',
+    'DictionaryUITests/DictionaryTouchTests/test13UnitLastPage', time)
+  const target = 'native-install/DictionaryTouch/Release/runner'
+  f.result.sourceHash = 'c'.repeat(64)
+  f.result.runnerInstallationReused = false
+  f.result.coverage.push(target)
+  f.result.timings.push({ stage: 'install', status: 'passed', coverage: [target],
+    startedAt: time, finishedAt: time + 1 })
+  f.result.measurementSeal = partialSeal(f.run, f.measurement, f.result)
+  p.write(f.relative + '/result.json', f.result)
+  registerPartial(p.root, f.run, f.measurement)
+  recordLocal(p.root, f.run, f.result)
+  const current = Object.fromEntries(Object.entries(f.measurement.cases).map(([id, value]) => [id, [value]]))
+  const keyboard = Object.keys(current).find(id => id.endsWith('/test00DebugKeyboardReady'))
+  assert.ok(keyboard)
+  current[keyboard] = ['d'.repeat(64)]
+  const original = { ...f.result, runnerInstallationReused: true, completedAt: time + 10 }
+  const consume = (business = original, inputs = current) =>
+    validateHistoricalUiInstallation(p.root, f.run, business, inputs)
+  const before = fs.readFileSync(path.join(f.run, 'result.json'))
+  assert.equal(consume().result.measurementSeal, f.result.measurementSeal)
+  const rows = partialRuns(p.root).rows
+  const installation = formalUiInstallations(p.root, 'a'.repeat(64), environment, rows, current,
+    original, time + 5)
+  assert.deepEqual(installation.stages, { [target]: time })
+  assert.ok(Object.keys(installation.stages).every(key => key.startsWith('native-install/')))
+  assert.deepEqual(fs.readFileSync(path.join(f.run, 'result.json')), before)
+  assert.deepEqual(formalUiInstallations(p.root, 'a'.repeat(64), environment, rows, current,
+    original, time).stages, {}, '晚于业务开始的安装不能追认')
+  for (const change of [
+    { inputHash: 'b'.repeat(64) }, { sourceHash: 'b'.repeat(64) }, { runId: randomUUID() },
+    { simulatorId: randomUUID() }, { environment: '{}' }, { status: 'failed' }, { cancelled: true }
+  ]) assert.throws(() => consume({ ...original, ...change }))
+  assert.throws(() => consume(original, {}), /来源/)
+  p.write(f.relative + '/test.log', 'tampered')
+  assert.throws(() => consume(), /摘要/)
+  p.write(f.relative + '/result.json', { ...f.result, status: 'failed' })
+  recordLocal(p.root, f.run, { ...f.result, status: 'failed' })
+  assert.throws(() => consume(), /权威/)
+})
 
 test('专项粒度：Swift 叶子、共享调用、全局常量和未知语法保守失效', () => {
   const leaf = swift.replace('print("cancel")', 'print("changed")')

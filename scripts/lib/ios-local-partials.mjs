@@ -198,6 +198,35 @@ export function validateLocalPartial(root, run) {
   return checkedPartial(root, run, m, read(path.join(run, 'result.json')), row)
 }
 
+/** Historical installation is usable only by a separately validated business
+ * result from the exact same execution input, compiled image and owned device.
+ * This does not certify any historical business case against current sources.
+ */
+export function validateHistoricalUiInstallation(root, run, original, currentCases) {
+  const attempt = readState(root).localAttempts?.[path.relative(root, run)]
+  if (!attempt || attempt.status !== 'passed' || attempt.cancelled)
+    throw new Error('历史安装缺少权威成功登记。')
+  const m = read(path.join(run, 'local-measurement.json'))
+  assertMeasurement(m)
+  const { baseline: ignored, ...body } = m
+  const { baseline: priorBaseline, ...prior } = attempt.measurement
+  const result = read(path.join(run, 'result.json'))
+  if (m.schema !== 2 || hash(body) !== hash(prior) || m.host !== measurementHost() ||
+      (m.scheme ?? 'DictionaryTouch') !== 'DictionaryTouch' ||
+      original?.status !== 'passed' || original.cancelled || original.failure ||
+      original.configuration !== 'Release' || !/^[a-f0-9]{64}$/.test(original.inputHash ?? '') ||
+      !/^[a-f0-9]{64}$/.test(original.sourceHash ?? '') ||
+      result.inputHash !== original.inputHash || result.sourceHash !== original.sourceHash ||
+      result.environment !== original.environment || m.environment !== original.environment ||
+      m.runId !== original.runId || m.simulatorId !== original.simulatorId ||
+      !Object.keys(m.cases).some(id => currentCases?.[id]?.includes(m.cases[id])))
+    throw new Error('历史安装与有效业务来源的输入、编译或归属不符。')
+  return { result: checkedPartial(root, run, m, result, {
+    registered: true, recordedStatus: attempt.status, recordedCancelled: attempt.cancelled,
+    recordedAt: attempt.completedAt
+  }) }
+}
+
 const compilerPhase = target => /^(?:check\/(?:app-build|probe-build|resources\/source)|native-build\/DictionaryTouch\/Release)$/.test(target)
 const startupPhase = target => target === 'native-startup/DictionaryTouch/Release'
 const initializePhase = target => target === 'native-initialize/DictionaryTouch/Release'

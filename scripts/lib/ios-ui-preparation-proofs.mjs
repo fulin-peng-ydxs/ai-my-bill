@@ -3,6 +3,7 @@ import path from 'node:path'
 import { digest } from './ios-ci-plan.mjs'
 import { requireEvidence } from './ios-verification.mjs'
 import { measurementHost } from './ios-evidence-inputs.mjs'
+import { validateHistoricalUiInstallation } from './ios-local-partials.mjs'
 
 const initialization = 'native-initialize/DictionaryTouch/Release'
 const startup = 'native-startup/DictionaryTouch/Release'
@@ -144,7 +145,7 @@ export function formalUiPreparation(originalStages, proofs, owner) {
  * other device is repaired, and later install failures still compare against it.
  */
 export function formalUiInstallations(root, input, environment, rows, caseInputs, original, startedAt,
-  validate = requireEvidence) {
+  validate = requireEvidence, validateHistorical = validateHistoricalUiInstallation) {
   const stages = {}, repairs = []
   if (original?.status !== 'passed' || original.cancelled || original.failure || original.configuration !== 'Release' ||
       !/^[a-f0-9]{64}$/.test(input ?? '') || !environment ||
@@ -159,13 +160,14 @@ export function formalUiInstallations(root, input, environment, rows, caseInputs
     if (row.error || row.recordedStatus !== 'passed' || m.host !== measurementHost() ||
         m.environment !== JSON.stringify(environment) || m.runId !== original.runId ||
         m.simulatorId !== original.simulatorId || !Object.keys(m.cases).length ||
-        !Object.keys(m.cases).every(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/') &&
-          caseInputs?.[id]?.includes(m.cases[id]))) continue
+        !Object.keys(m.cases).every(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/'))) continue
     try {
       const header = JSON.parse(fs.readFileSync(path.join(row.run, 'result.json'), 'utf8'))
       if (header.status !== 'passed' || header.sourceHash !== original.sourceHash ||
           header.completedAt > startedAt) continue
-      const { result } = validate(root, row.run, input, JSON.stringify(environment))
+      const allCurrent = Object.keys(m.cases).every(id => caseInputs?.[id]?.includes(m.cases[id]))
+      const { result } = allCurrent ? validate(root, row.run, input, JSON.stringify(environment))
+        : validateHistorical(root, row.run, original, caseInputs)
       if (result.status !== 'passed' || result.cancelled || result.failure || result.configuration !== 'Release' ||
           result.runId !== original.runId || result.simulatorId !== original.simulatorId ||
           result.sourceHash !== original.sourceHash || !Number.isSafeInteger(result.completedAt) ||
