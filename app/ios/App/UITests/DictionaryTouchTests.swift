@@ -838,8 +838,15 @@ final class DictionaryTouchTests: XCTestCase {
         appears("记一笔")
     }
 
-    func test15ExpenseWriteReopen() {
+    func test15ExpenseWriteReopen() throws {
         tap("明细")
+        // 检查点保留原输入日期；回读不以执行当天筛掉已正确保存的账目。
+        tap("筛选")
+        selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
+        try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
+        try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
+        tap("应用筛选")
+        XCTAssertTrue(app.buttons["修改日期，当前2001-01-01 至 2099-12-31"].waitForExistence(timeout: 3))
         tapLedgerRow("测试苹果", kind: "支出")
         appears("编辑支出")
         expectValue(entryField("expense-paid-amount", "实付金额"), "15")
@@ -898,8 +905,15 @@ final class DictionaryTouchTests: XCTestCase {
         print("ENTRY_TOUCH_KEYBOARD_HANDOFF_READY")
     }
 
-    func test16IncomeContinueEdit() {
+    func test16IncomeContinueEdit() throws {
         tap("明细")
+        // 检查点保留原输入日期；回读不以执行当天筛掉已正确保存的账目。
+        tap("筛选")
+        selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
+        try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
+        try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
+        tap("应用筛选")
+        XCTAssertTrue(app.buttons["修改日期，当前2001-01-01 至 2099-12-31"].waitForExistence(timeout: 3))
         tapLedgerRow("测试工资", kind: "收入")
         appears("编辑收入")
         tap("补充信息")
