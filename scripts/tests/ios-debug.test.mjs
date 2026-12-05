@@ -933,8 +933,7 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
   assert.throws(() => assertSearch(swift.replace('searchDictionary(kind: "单位", text: "日常份")', 'openKind("单位")')))
   const assertKeyboard = source => {
     const body = source.slice(source.indexOf('func test00DebugKeyboardReady()'), source.indexOf('func test51IosKeyboardNavigation()'))
-    assert.match(body, /tap\("明细"\)[\s\S]*let field = app.searchFields.firstMatch[\s\S]*field.exists \|\| field.waitForExistence\(timeout: 3\)[\s\S]*field.coordinate\(withNormalizedOffset: CGVector\(dx: 0.5, dy: 0.5\)\).tap\(\)[\s\S]*XCTAssertTrue\(keyboard.waitForExistence\(timeout: 3\)/)
-    assert.doesNotMatch(body, /tapVisibleText\("搜索账目"/)
+    assert.match(body, /tap\("明细"\)[\s\S]*tapVisibleText\("搜索账目", containing: true\)[\s\S]*XCTAssertTrue\(keyboard.waitForExistence\(timeout: 3\)/)
     assert.match(body, /XCTAssertGreaterThan\(keyboard.keys.count, 0,[\s\S]*XCTWaiter.wait\(for: \[empty\][\s\S]*dismissSearchKeyboard\(\)[\s\S]*tapVisibleText\("记一笔"\)/)
     assert.match(body, /XCTAssertTrue\(field.waitForExistence\(timeout: 3\)/)
     assert.match(body, /keyboard.waitForExistence\(timeout: 3\)[\s\S]*completeKeyboardIntroductionIfPresent\(\)[\s\S]*XCTAssertGreaterThan\(keyboard.keys.count/)
@@ -957,7 +956,7 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
   assert.match(navigation, /page.title === '收支明细' \? '明细'/, '截图定位使用可见简称，不能误用 aria 名称')
   assert.throws(() => assertKeyboard(swift.replaceAll('tap("明细")', 'tap("收支明细")')))
   assert.throws(() => assertKeyboard(swift.replace('if visualText("记一笔") == nil { activateWebContent() }','activateWebContent()')))
-  assert.throws(() => assertKeyboard(swift.replace('field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()', 'tapVisibleText("搜索账目", containing: true)')))
+  assert.throws(() => assertKeyboard(swift.replace('tapVisibleText("搜索账目", containing: true)', 'tapVisibleText("搜索账目")')))
   assert.throws(() => assertKeyboard(swift.replace('self.visualText(label, containing: containing)', 'self.visualText(label)')))
   assert.throws(() => assertKeyboard(swift.replace('XCTAssertTrue(keyboard.waitForExistence(timeout: 3)', 'XCTAssertTrue(true')))
   assert.throws(() => assertKeyboard(swift.replace('XCTAssertGreaterThan(keyboard.keys.count, 0,', 'XCTAssertGreaterThan(keyboard.keys.count, -1,')))
