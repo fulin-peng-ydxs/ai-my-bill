@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { spawn, spawnSync } from 'node:child_process'
 import { swiftCaseInput } from '../lib/ios-execution-inputs.mjs'
+import { swiftSelectionInput } from '../lib/ios-swift-selection.mjs'
 import { controlInputs } from '../lib/ios-verification.mjs'
 import {
   APP_ID,
@@ -472,8 +473,8 @@ test('iOS 搜索触摸等待完整键盘并处理首次引导，不作废其他�
   assert.equal((body.match(/app.typeText\(String\(repeating: XCUIKeyboardKey.delete.rawValue,count:4\)\)/g) ?? []).length,1,'退格只发送一个四字符批次，不重试输入')
   const previous=swift.replace(body,'func test51IosKeyboardNavigation() { }\n\n    ')
   for(const name of uiCases.filter(name=>name!=='test51IosKeyboardNavigation'))
-    assert.equal(swiftCaseInput(swift,name),swiftCaseInput(previous,name),name)
-  assert.notEqual(swiftCaseInput(swift,'test51IosKeyboardNavigation'),swiftCaseInput(previous,'test51IosKeyboardNavigation'))
+    assert.equal(swiftSelectionInput(swift,name),swiftSelectionInput(previous,name),name)
+  assert.notEqual(swiftSelectionInput(swift,'test51IosKeyboardNavigation'),swiftSelectionInput(previous,'test51IosKeyboardNavigation'))
 })
 
 test('iOS 候选日期在真实键盘就绪后输入并精确回读',()=>{
@@ -511,7 +512,7 @@ test('iOS 横屏候选完整组合保留键盘前置、边界及精确回读',()
   assert.match(body,/XCTAssertTrue\(save.exists && save.isHittable\)/)
   const previous=swift.replace(body,body.replace('let to = max(1,from - 44)','let to = max(1,from - 40)'))
   for(const name of uiCases.filter(name=>name!=='test53IosLandscapeCandidates'))
-    assert.equal(swiftCaseInput(swift,name),swiftCaseInput(previous,name),name)
+    assert.equal(swiftSelectionInput(swift,name),swiftSelectionInput(previous,name),name)
 })
 
 test('iOS 交互偏好元数据只允许本轮真实保存时间，缺失/非法/跨轮及无关改写仍拒绝',t=>{
@@ -842,8 +843,8 @@ test('金额空值断言拒绝不可读值，调整输入保持无关用例范�
   }
   for(const name of ['test17ExpenseTemplateUpsert','test19DisableTemplateUnit','test21IncomeTemplateCycle',
     'test15ExpensePrepareSave','test16IncomeCFocusHandoff','test23SaveThemePreference','test37ReportTimeGrains'])
-    assert.equal(swiftCaseInput(swift,name),swiftCaseInput(old,name),name)
-  for(const name of ['test26AdjustmentCreate','test27AdjustmentLimits'])assert.notEqual(swiftCaseInput(swift,name),swiftCaseInput(old,name),name)
+    assert.equal(swiftSelectionInput(swift,name),swiftSelectionInput(old,name),name)
+  for(const name of ['test26AdjustmentCreate','test27AdjustmentLimits'])assert.notEqual(swiftSelectionInput(swift,name),swiftSelectionInput(old,name),name)
   const income=swift.slice(swift.indexOf('func test16IncomeBSaveContinue()'),swift.indexOf('func test16IncomeCFocusHandoff()'))
   const checkIncome=source=>assert.match(source,/guard let old = amount.value as\? String, old.isEmpty \|\| old == amount.placeholderValue else \{[\s\S]*XCTFail\([\s\S]*return/)
   checkIncome(income)
@@ -987,8 +988,8 @@ test('字典搜索完成原生编辑后精确回读，局部修改不作废收�
     .replace(/        dismissSearchKeyboard\(\)\n        \/\/[^\n]*\n        expectValue\(field, text\)/,'        expectValue(field, text)\n        dismissSearchKeyboard()')+swift.slice(end)
   for(const name of ['test15ExpensePrepareSave','test15ExpenseRestart','test15ExpenseWriteReopen','test16IncomeAConfigure',
     'test16IncomeBSaveContinue','test16IncomeCFocusHandoff','test16IncomeContinueEdit','test23SaveThemePreference',
-    'test37ReportTimeGrains','test37ReportTimeGrainsQuarterYear'])assert.equal(swiftCaseInput(swift,name),swiftCaseInput(before,name),name)
-  assert.notEqual(swiftCaseInput(swift,'test19DisableTemplateUnit'),swiftCaseInput(before,'test19DisableTemplateUnit'))
+    'test37ReportTimeGrains','test37ReportTimeGrainsQuarterYear'])assert.equal(swiftSelectionInput(swift,name),swiftSelectionInput(before,name),name)
+  assert.notEqual(swiftSelectionInput(swift,'test19DisableTemplateUnit'),swiftSelectionInput(before,'test19DisableTemplateUnit'))
 })
 
 test('T7 金额替换定位末尾并原生退格，双草稿覆盖零值和小数替换', () => {
@@ -1477,8 +1478,10 @@ test('T16 页面就绪与值同步保留原预算，诊断不以超时后的新�
   const keyboardStart=swift.indexOf('func test00DebugKeyboardReady()'),keyboardEnd=swift.indexOf('private func completeKeyboardIntroductionIfPresent()')
   const oldKeyboard=swift.slice(0,keyboardStart)+swift.slice(keyboardStart,keyboardEnd).replace('tap("明细")','tapVisibleText("明细")')+swift.slice(keyboardEnd)
   for(const name of ['test15ExpensePrepareSave','test16IncomeCFocusHandoff','test23SaveThemePreference','test37ReportTimeGrains'])
-    assert.equal(swiftCaseInput(swift,name),swiftCaseInput(oldKeyboard,name),'导航定位只影响键盘前置：'+name)
-  assert.notEqual(swiftCaseInput(swift,'test00DebugKeyboardReady'),swiftCaseInput(oldKeyboard,'test00DebugKeyboardReady'))
+    assert.equal(swiftSelectionInput(swift,name),swiftSelectionInput(oldKeyboard,name),'导航定位只影响键盘前置：'+name)
+  assert.notEqual(swiftSelectionInput(swift,'test00DebugKeyboardReady'),swiftSelectionInput(oldKeyboard,'test00DebugKeyboardReady'))
+  assert.notEqual(swiftSelectionInput(swift,'test00PrepareReportApp'),swiftSelectionInput(oldKeyboard,'test00PrepareReportApp'),'报表前置的真实键盘调用仍是依赖')
+  assert.notEqual(swiftCaseInput(swift,'test15ExpensePrepareSave'),swiftCaseInput(oldKeyboard,'test15ExpensePrepareSave'),'历史发行摘要保留原有文本引用，不以选测分析重写')
   for(const changed of [swift.replaceAll('        appears("记一笔", timeout: 20)\n',''),
     swift.replace('return end <= deadline && actual == value','return actual == value'),
     swift.replace('actual == value','actual != nil'),swift.replace('timeout: remaining','timeout: 30'),
@@ -1500,7 +1503,7 @@ test('T11 多维下钻将精确计数滚入可见区，改动不使无关触摸�
   const consumers=new Set(['test40ExpenseDimensionGroups','test40ExpensePaymentChannels','test40ExpenseLocations',
     'test41ExpenseDimensionAnalysis','test41ExpenseFrequencyQuality','test42IncomeDimensions','test42IncomePayerName','test42IncomeFrequency'])
   for(const id of [...uiCases,'test00DebugKeyboardReady']) {
-    const before=swiftCaseInput(swift,id),after=swiftCaseInput(changed,id)
+    const before=swiftSelectionInput(swift,id),after=swiftSelectionInput(changed,id)
     if(consumers.has(id))assert.notEqual(before,after,id)
     else assert.equal(before,after,'无关方法不受多维滚动改动影响：'+id)
   }
@@ -1790,8 +1793,8 @@ test('分页搜索与编辑返回分例覆盖，搜索就绪与真实值断言�
   assert.match(row, /rows.firstMatch.coordinate\(withNormalizedOffset: CGVector\(dx: 0.5, dy: 0.5\)\)\.tap\(\)/)
   const prior = source.replace(row, '').replace(/tapQueryIncomeRow\("查询工资00", (?:true|false)\)/g, 'tapLedgerRow("查询工资00", kind: "收入")')
   for (const name of uiCases.filter(name => name !== 'test33LedgerEditReturn'))
-    assert.equal(swiftCaseInput(source, name), swiftCaseInput(prior, name), '局部定位不得使其他用例失效：' + name)
-  assert.notEqual(swiftCaseInput(source, 'test33LedgerEditReturn'), swiftCaseInput(prior, 'test33LedgerEditReturn'))
+    assert.equal(swiftSelectionInput(source, name), swiftSelectionInput(prior, name), '局部定位不得使其他用例失效：' + name)
+  assert.notEqual(swiftSelectionInput(source, 'test33LedgerEditReturn'), swiftSelectionInput(prior, 'test33LedgerEditReturn'))
 })
 
 test('保存回读显式覆盖跨日检查点日期，日期前置不扩散到无关用例', () => {
@@ -1821,7 +1824,7 @@ test('保存回读显式覆盖跨日检查点日期，日期前置不扩散到�
       'func ' + name + '() {\n        tap("明细")\n')
   }
   for (const name of uiCases)
-    assert.equal(swiftCaseInput(source, name) === swiftCaseInput(prior, name), !targets.includes(name), name)
+    assert.equal(swiftSelectionInput(source, name) === swiftSelectionInput(prior, name), !targets.includes(name), name)
   // 夹具中历史名称样本应排除，但真实保存草稿的原始日期跨午夜后仍在范围内。
   for (const date of ['2026-12-05', '2026-12-31', '2027-01-01'])
     assert.ok(date >= '2001-01-01' && date <= '2099-12-31')
