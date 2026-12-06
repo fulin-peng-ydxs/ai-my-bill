@@ -2228,43 +2228,56 @@ test(
     timeout: 15000,
     skip: process.platform !== 'darwin'
   },
-  (t) => {
-    const p = project(t)
-    const xcrun = p.write(
-      'bin/xcrun',
-      `#!/bin/sh
-if [ "$2" = "create" ]; then exit 1; fi
-if [ "$3" = "devices" ]; then trap '' TERM; sleep 5; exit 1; fi
-if [ "$1" = "simctl" ]; then
-  printf '%s\\n' '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-0","isAvailable":true,"buildversion":"TEST"}]}'
-else
-  printf '27.0\\n'
-fi
-`
-    )
-    fs.chmodSync(xcrun, 0o755)
-    const timers = path.join(p.base, 'cleanup-timers.jsonl')
-    const preload = p.write(
-      '.local/ios/cleanup-clock.mjs',
-      `
-import fs from 'node:fs'
-const original = globalThis.setTimeout
-globalThis.setTimeout = (fn, ms, ...args) => {
-  fs.appendFileSync(${JSON.stringify(timers)}, JSON.stringify(ms) + '\\n')
-  return original(fn, ms === 10000 ? 10 : ms, ...args)
-}
-`
-    )
-    const result = p.run(['debug', 'create'], {
-      DEVELOPER_DIR: '/controlled/sdk',
-      NODE_OPTIONS: '--import=' + preload
-    })
-    assert.equal(result.status, 1, result.stderr)
-    assert.match(result.stderr, /创建补偿失败/)
-    const delays = fs.readFileSync(timers, 'utf8').trim().split('\n').map(JSON.parse)
-    assert.ok(delays.includes(10000))
-    assert.equal(delays.at(-1), 0)
-    assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
+  async (t) => {
+    for (const managed of [false, true]) {
+      await t.test(managed ? '受管嵌套' : '独立入口', t => {
+        const p = project(t)
+        const xcrun = p.write(
+          'bin/xcrun',
+          `#!/bin/sh
+    if [ "$2" = "create" ]; then exit 1; fi
+    if [ "$3" = "devices" ]; then trap '' TERM; sleep 5; exit 1; fi
+    if [ "$1" = "simctl" ]; then
+      printf '%s\\n' '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-0","isAvailable":true,"buildversion":"TEST"}]}'
+    else
+      printf '27.0\\n'
+    fi
+    `
+        )
+        fs.chmodSync(xcrun, 0o755)
+        const timers = path.join(p.base, 'cleanup-timers.jsonl')
+        const preload = p.write(
+          '.local/ios/cleanup-clock.mjs',
+          `
+    import fs from 'node:fs'
+    import { performance } from 'node:perf_hooks'
+    // The production clock legitimately deducts scheduling time. Control both clock
+    // domains so this test observes exactly 10 seconds, then exhausts that same budget.
+    const wall = Date.now()
+    let elapsed = 0
+    Date.now = () => wall + elapsed
+    Object.defineProperty(performance, 'now', { value: () => elapsed })
+    const original = globalThis.setTimeout
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      fs.appendFileSync(${JSON.stringify(timers)}, JSON.stringify(ms) + '\\n')
+      if (ms === 10000) return original(() => { elapsed += 10000; fn(...args) }, 10)
+      return original(fn, ms, ...args)
+    }
+    `
+        )
+        const env = {
+          DEVELOPER_DIR: '/controlled/sdk',
+          NODE_OPTIONS: '--import=' + preload
+        }
+        const result = managed ? scopedClockRun(p, ['debug', 'create'], env) : p.run(['debug', 'create'], env)
+        assert.equal(result.status, 1, result.stderr)
+        assert.match(result.stderr, /创建补偿失败/)
+        const delays = fs.readFileSync(timers, 'utf8').trim().split('\n').map(JSON.parse)
+        assert.ok(delays.includes(10000))
+        assert.equal(delays.at(-1), 0)
+        assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
+      })
+    }
   }
 )
 
