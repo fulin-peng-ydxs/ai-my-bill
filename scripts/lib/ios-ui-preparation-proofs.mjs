@@ -4,9 +4,35 @@ import { digest } from './ios-ci-plan.mjs'
 import { requireEvidence } from './ios-verification.mjs'
 import { measurementHost } from './ios-evidence-inputs.mjs'
 import { validateHistoricalUiInstallation } from './ios-local-partials.mjs'
+import { readSession } from './ios-debug.mjs'
 
 const initialization = 'native-initialize/DictionaryTouch/Release'
 const startup = 'native-startup/DictionaryTouch/Release'
+
+/** After full source/seal verification, bind device-state barriers to the final
+ * checkpoint's owned cohort. Legacy reports without this binding remain shared.
+ */
+export function formalTouchOwner(root, result) {
+  if (result?.mode !== 'ios-touch' || result.status !== 'passed' || !result.touchCheckpoint) return undefined
+  const binding = result.touchCheckpoint
+  if (!/^\.local\/ios\/tmp\/ai-agent\/native-[A-Za-z0-9]+\/touch-checkpoints\/[a-z-]+\/checkpoint\.json$/.test(binding.path ?? ''))
+    throw new Error('完整触摸归属检查点路径无效。')
+  const file = path.join(root, binding.path), stat = fs.lstatSync(file)
+  if (!stat.isFile() || fs.realpathSync(file) !== file || stat.size > 1024 * 1024)
+    throw new Error('完整触摸归属检查点必须为普通原件。')
+  const raw = fs.readFileSync(file), meta = JSON.parse(raw)
+  if (digest(raw) !== binding.hash || meta.schema !== 2 || meta.stage !== binding.stage || meta.index !== binding.index ||
+      typeof result.run !== 'string' || meta.attempt !== path.relative(root, result.run) ||
+      meta.input !== result.inputHash || meta.fingerprint !== result.fingerprint || meta.environment !== result.environment ||
+      !Number.isSafeInteger(result.startedAt) || !Number.isSafeInteger(result.finishedAt) ||
+      !Number.isSafeInteger(meta.completedAt) || meta.completedAt < result.startedAt || meta.completedAt >= result.finishedAt ||
+      typeof meta.session !== 'string' || result.touchResume && result.touchResume.session !== meta.session)
+    throw new Error('完整触摸归属检查点与原终态不符。')
+  const session = readSession(path.join(root, '.local/ios/tmp/ai-agent'), path.resolve(root, meta.session), true)
+  if (session.context.runId !== meta.runId || session.context.simulatorId !== meta.simulatorId)
+    throw new Error('完整触摸归属检查点与受管设备不符。')
+  return JSON.stringify([meta.runId, meta.simulatorId])
+}
 
 /** Only after full raw/seal validation: cached ledger checks cannot claim initialization.
  * A completed native UI test does prove its real runner/App startup, even though

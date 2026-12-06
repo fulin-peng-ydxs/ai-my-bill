@@ -19,11 +19,13 @@ import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs, formalU
 export function measuredStageProofs(suite, original) {
   const fullNative = suite.kind === 'full' && suite.mode === 'ios-smoke' &&
     original?.mode === 'ios-smoke' && original.status === 'passed'
+  const fullTouch = suite.kind === 'full' && suite.mode === 'ios-touch' &&
+    original?.mode === 'ios-touch' && original.status === 'passed'
   const proofs = {}
   for (const timing of original?.timings ?? []) {
     if (timing.status !== 'passed' || !Number.isSafeInteger(timing.startedAt) || timing.startedAt <= 0) continue
     for (const key of timing.coverage ?? []) {
-      if (!fullNative && !original.coverage?.includes(key)) continue
+      if (!fullNative && !fullTouch && !original.coverage?.includes(key)) continue
       proofs[key] = Math.max(proofs[key] ?? 0, timing.startedAt)
       // App/Debug is hosted XCTest: the full install phase installs the App containing its test bundle.
       // It cannot certify a separate UI runner or another scheme/configuration.

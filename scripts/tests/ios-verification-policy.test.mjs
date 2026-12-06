@@ -1052,6 +1052,94 @@ test('发布最终验收：后续失败/取消/未完成保持屏障，不被旧
   assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /容量失败/)
 })
 
+test('最终安装屏障与本地阶段判据一致：完整 hosted 安装承接 App，其他目标和较新失败仍拒绝', t => {
+  const p = finalFixture(t), input = inputHash(p.root), target = 'native-install/App/Debug/app'
+  const file = p.directory + '/native-sqlite/original.json', original = JSON.parse(fs.readFileSync(path.join(p.root, file)))
+  const stateFile = '.local/ios/tmp/ai-agent/ios-verification-state.json', state = readState(p.root)
+  const phase = { stage: 'install', status: 'passed', startedAt: p.startedAt + 10,
+    finishedAt: p.startedAt + 20, coverage: ['native-install/App/Debug'] }
+  p.write(file, { ...original, timings: [phase] })
+  state.localFailures.install = { inputHash: input, environment: JSON.stringify(p.environment),
+    completedAt: p.startedAt - 10, required: [target] }
+  p.write(stateFile, state)
+  const options = { ...p.options, snapshot: () => ({ rows: [], errors: [],
+    legacyFailures: Object.values(readState(p.root).localFailures) }) }
+  const before = fs.readFileSync(path.join(p.root, stateFile)), result = fs.readFileSync(path.join(p.root, file))
+  assert.doesNotThrow(() => verifyFinalCandidate(p.root, p.directory, p.production, options))
+  assert.deepEqual(fs.readFileSync(path.join(p.root, stateFile)), before)
+  assert.deepEqual(fs.readFileSync(path.join(p.root, file)), result)
+  for (const patch of [{ stage: 'test' }, { status: 'failed' }, { startedAt: p.startedAt - 10 },
+    { coverage: ['native-install/DictionaryTouch/Release'] }, { coverage: ['native-install/App/Release'] }]) {
+    p.write(file, { ...original, timings: [{ ...phase, ...patch }] })
+    assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /未消除失败/)
+  }
+  p.write(file, { ...original, timings: [phase] })
+  for (const key of ['native-install/App/Debug/runner', 'native-install/App/Debug/app']) {
+    state.localFailures.install.required = [key]
+    state.localFailures.install.completedAt = key.endsWith('/app') ? phase.startedAt + 1 : p.startedAt - 10
+    p.write(stateFile, state)
+    assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /未消除失败/)
+  }
+})
+
+test('最终触摸按封存检查点隔离设备准备，未知归属、同设备新失败及数据回读仍拦截', t => {
+  const p = finalFixture(t), file = p.directory + '/touch/original.json'
+  const original = JSON.parse(fs.readFileSync(path.join(p.root, file)))
+  const session = '.local/ios/tmp/ai-agent/ios-debug-finalowner', runId = randomUUID(), simulatorId = randomUUID()
+  p.write(session + '/test-context.json', { kind: 'ios-debug', schema: 1, appId: 'com.mybill.offline',
+    name: '我的账单调试-' + runId, state: 'closed', runId, simulatorId })
+  fs.chmodSync(path.join(p.root, session, 'test-context.json'), 0o600)
+  const checkpoint = '.local/ios/tmp/ai-agent/native-final/touch-checkpoints/touch-recovery-startup/checkpoint.json'
+  const raw = { ...original, run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-full-final'),
+    startedAt: p.startedAt, inputHash: inputHash(p.root), fingerprint: 'f'.repeat(64), timings: [
+      { stage: 'test', status: 'passed', startedAt: p.startedAt + 10, coverage: ['native-startup/DictionaryTouch/Release'] },
+      { stage: 'check', status: 'passed', startedAt: p.startedAt + 20, coverage: ['native-readback/DictionaryTouch/Release'] }
+    ] }
+  const meta = { schema: 2, stage: 'touch-recovery-startup', index: 11, session, runId, simulatorId,
+    input: raw.inputHash, fingerprint: raw.fingerprint, environment: raw.environment,
+    attempt: path.relative(p.root, raw.run), completedAt: p.startedAt + 40 }
+  const checkpointFile = p.write(checkpoint, meta)
+  raw.touchCheckpoint = { path: checkpoint, stage: meta.stage, index: meta.index, hash: digest(fs.readFileSync(checkpointFile)) }
+  p.write(file, raw)
+  const target = 'native-initialize/DictionaryTouch/Release', failedRun = path.join(p.root, session, 'run-failed')
+  const measurement = { schema: 2, host: measurementHost(), environment: raw.environment, scheme: 'DictionaryTouch',
+    runId: randomUUID(), simulatorId: randomUUID(), startedAt: p.startedAt + 120, cases: { [queryCase]: 'a'.repeat(64) } }
+  let required = target, time = p.startedAt + 150
+  const options = { ...p.options, snapshot: () => {
+    p.write(path.relative(p.root, failedRun) + '/result.json', { status: 'failed', completedAt: time,
+      failure: { required: [required], stage: 'test' } })
+    return { rows: [{ run: failedRun, measurement, registered: true, recordedStatus: 'failed',
+      recordedAt: time, recordedRequired: [required] }], errors: [], legacyFailures: [], caseInputs: { [queryCase]: ['a'.repeat(64)] } }
+  } }
+  assert.doesNotThrow(() => verifyFinalCandidate(p.root, p.directory, p.production, options), '已知其他设备准备不误拦完整来源')
+  const binding = raw.touchCheckpoint
+  delete raw.touchCheckpoint
+  p.write(file, raw)
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /未消除失败/, '无归属旧报告不能隔离准备故障')
+  raw.touchCheckpoint = binding
+  p.write(file, raw)
+  measurement.runId = runId; measurement.simulatorId = simulatorId
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /未消除失败/)
+  delete measurement.runId
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /未消除失败/)
+  measurement.runId = randomUUID(); measurement.simulatorId = randomUUID()
+  for (const key of ['native-readback/DictionaryTouch/Release', 'case/' + queryCase]) {
+    required = key
+    assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /未消除失败/)
+  }
+  required = 'native-startup/DictionaryTouch/Release'; time = p.startedAt - 10
+  measurement.runId = runId; measurement.simulatorId = simulatorId
+  measurement.startedAt = time - 10
+  assert.doesNotThrow(() => verifyFinalCandidate(p.root, p.directory, p.production, options), '完整实际启动阶段保留原始时间')
+  time = p.startedAt + 150
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /未消除失败/)
+  p.write(checkpoint, { ...meta, runId: randomUUID() })
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /归属检查点/)
+  raw.touchCheckpoint.hash = digest(fs.readFileSync(checkpointFile))
+  p.write(file, raw)
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /受管设备/, '重算摘要也不能错绑设备')
+})
+
 
 test('最终恢复屏障：启动前失败/取消/未完成仍阻断归档，后续完整原生实测才承接', t => {
   const p = finalFixture(t), index = '.local/ios/tmp/ai-agent/ios-ci-local-index/attempt-' + randomUUID() + '.json'
