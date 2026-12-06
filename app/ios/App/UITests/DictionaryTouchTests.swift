@@ -1969,7 +1969,22 @@ final class DictionaryTouchTests: XCTestCase {
     }
     func test50DataExternalRestore() {
         dataAction("从文件恢复")
-        selectBackupFile()
+        // 清空后首次重开要等刷新完成；保留原按钮的 10 秒窗口，只点击一次实际中心。
+        let backupFileButton = app.buttons["选择备份文件"]
+        let backupPickerReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard backupFileButton.exists && backupFileButton.isEnabled && backupFileButton.isHittable else { return false }
+            let frame = backupFileButton.frame
+            return !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&
+                self.app.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [backupPickerReady], timeout: 10), .completed)
+        print("EXTERNAL_RESTORE_PICKER_READY \(backupFileButton.frame)")
+        backupFileButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        localFilesLocation()
+        let file = app.cells.matching(NSPredicate(format: "label CONTAINS %@", Self.dataFileStem)).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 8), app.debugDescription)
+        file.tap()
+        appears("校验备份")
         password("T12-safe-password")
         tap("校验备份")
         appears("确认恢复范围")

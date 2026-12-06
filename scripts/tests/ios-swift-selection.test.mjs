@@ -127,13 +127,19 @@ test('安全输入的局部回读闭包只命中数据管理，不扩散字典�
   const after = before.replace('安全输入回读超出原窗口', '安全输入回读已超出原窗口')
   const withoutReadback = before.replace(/^        let expectLength = \{ \(expected: Int\) in\n[\s\S]*?^        \}\n/m, '')
     .replace(/^        expectLength\([^\n]*\)\n/gm, '')
+  const changedExternalRestore = before.replace('func test50DataExternalRestore() {',
+    'func test50DataExternalRestore() {\n        print("changed external restore readiness")')
   assert.notEqual(before, after)
   assert.notEqual(withoutReadback, before)
-  for (const pair of [{ before: withoutReadback, after: before }, { before, after }]) {
+  assert.notEqual(before, changedExternalRestore)
+  for (const pair of [{ before: withoutReadback, after: before }, { before, after }, { before, after: changedExternalRestore }]) {
     const changes = new Map([[file, pair]])
     const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })
     assert.deepEqual(suites.filter(suite => !remoteSuite(suite)).map(suite => suite.name), ['ui-data-management'])
     assert.equal(swiftSelectionInput(pair.before, 'test44DataCsv'), swiftSelectionInput(pair.after, 'test44DataCsv'))
+    if (pair.after === changedExternalRestore)
+      for (const name of ['test46DataWrongPassword', 'test47DataRestorePreviewCancel', 'test48DataRestoreConfirm'])
+        assert.equal(swiftSelectionInput(pair.before, name), swiftSelectionInput(pair.after, name))
     assert.ok(suites.some(suite => suite.name === 'native-build'))
   }
 })
