@@ -25,38 +25,61 @@ export const git = (root, ...args) => execFileSync('git', args, {
   cwd: root, encoding: 'utf8', timeout: args[0] === 'push' ? 0 : 30000,
   killSignal:'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
 }).trim()
-/** Porcelain identifies a real source update without an extra remote query or a second trigger. */
-export function pushSourceBranch(root, config, { prepared = false, refresh = () => refreshPullRequest(root, config) } = {}) {
-  const branch = git(root, 'branch', '--show-current')
-  if (!branch || branch === config.base) throw new Error('请在功能分支推送，目标主线须通过 PR。')
-  const output = git(root, 'push', '--porcelain', '--set-upstream', config.remote, 'HEAD:refs/heads/' + branch)
+const currentPublicationSource = root => ({
+  head: git(root, 'rev-parse', 'HEAD'), branch: git(root, 'branch', '--show-current')
+})
+
+function assertPublicationSource(root, config, source) {
+  if (git(root, 'rev-parse', 'HEAD') !== source.head || git(root, 'branch', '--show-current') !== source.branch ||
+      (source.base && git(root, 'rev-parse', `refs/remotes/${config.remote}/${config.base}^{commit}`) !== source.base) ||
+      (source.remote && git(root, 'remote', 'get-url', '--push', config.remote) !== source.remote))
+    throw new Error('签发期间提交、基线、分支或远端已变化；拒绝使用旧准备。')
+}
+
+/** Push the fixed commit, never a HEAD that may change while Git establishes its connection. */
+export function pushSourceBranch(root, config, { source = currentPublicationSource(root) } = {}) {
+  const { branch, head } = source
+  if (!branch || branch === config.base || !/^[a-f0-9]{40}$/.test(head ?? '')) throw new Error('请在功能分支推送已核实的完整提交，目标主线须通过 PR。')
+  assertPublicationSource(root, config, source)
+  const refspec = head + ':refs/heads/' + branch
+  const output = git(root, 'push', '--porcelain', config.remote, refspec)
   const rows = output.split('\n').map(line => line.split('\t'))
-    .filter(row => row[1] === 'HEAD:refs/heads/' + branch)
+    .filter(row => row[1] === refspec)
   if (rows.length !== 1 || ![' ', '*', '='].includes(rows[0][0]))
     throw new Error('无法确认源码推送结果；不重复请求可信核验，请核对远端分支。')
   const updated = rows[0][0] !== '='
-  const refreshed = !updated && prepared ? refresh() : false
-  return { updated, refreshed }
+  assertPublicationSource(root, config, source)
+  // A raw commit refspec has no local branch for Git's --set-upstream inference.
+  git(root, 'branch', '--set-upstream-to=' + config.remote + '/' + branch, branch)
+  return { updated }
 }
 
 /** Same-head receipt updates have no PR source event; only those need an explicit metadata refresh. */
-export function refreshPullRequest(root, config, github = args => execFileSync('gh', args, {
-  cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
-  stdio: ['ignore', 'pipe', 'pipe']
-}).trim()) {
+export function refreshPullRequest(root, config, {
+  source = currentPublicationSource(root),
+  github = args => execFileSync('gh', args, {
+    cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe']
+  }).trim()
+} = {}) {
   const readiness = path.join(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'codex/push-readiness.json')
   const before = fs.existsSync(readiness) ? fs.readFileSync(readiness) : undefined
   try {
-    const branch = git(root, 'branch', '--show-current'), head = git(root, 'rev-parse', 'HEAD')
+    assertPublicationSource(root, config, source)
+    const { branch, head } = source
     const pulls = JSON.parse(github(['api', `repos/${config.repository}/pulls?state=open&base=${encodeURIComponent(config.base)}&head=${encodeURIComponent(config.repository.split('/')[0] + ':' + branch)}`]))
+    assertPublicationSource(root, config, source)
     if (!Array.isArray(pulls)) throw new Error('PR 列表材料无效，未请求刷新。')
     if (!pulls.length) return false
     if (pulls.length !== 1) throw new Error('存在多个同源 PR，拒绝猜测回执消费目标。')
     if (!Number.isSafeInteger(pulls[0].number) || pulls[0].number <= 0 || !/^[a-f0-9]{40}$/.test(pulls[0].head?.sha ?? ''))
       throw new Error('PR 身份材料无效，未请求刷新。')
+    if (source.base && pulls[0].base?.sha !== source.base)
+      throw new Error('PR 基线已变化或身份缺失；重新获取基线并核验，未请求刷新。')
     if (pulls[0].head.sha !== head) return false
     const metadata = JSON.parse(github(['api', `repos/${config.repository}`]))
     if (metadata.default_branch !== config.base) throw new Error('可信核验的目标主线必须为默认分支，未请求刷新。')
+    assertPublicationSource(root, config, source)
     github(['workflow', 'run', 'local-evidence.yml', '--repo', config.repository,
       '--ref', config.base, '-f', 'pr_number=' + pulls[0].number])
     return true
@@ -231,7 +254,7 @@ export function sealEvidence(root, base, repository, keyId, privateKey, now = Da
   if (git(root, 'status', '--porcelain', '--untracked-files=normal')) throw new Error('发布回执要求干净提交；未提交修改不能绑定为 HEAD 成功。')
   const gate = gateOptions.prepared ? consumePreparedGate(root, base, gateOptions.prepared) : automaticLocalGate(root, base, gateOptions)
   if (gate.result.status !== 'passed' && !gateOptions.publishFailure) throw new Error(gate.result.error)
-  const requirement = manualRequirement(root, base)
+  const requirement = manualRequirement(root, base, gate.plan.source.commit)
   let manualAcceptance, manualError = gateOptions.manualError
   try {
     manualAcceptance = readManualAcceptance(root, requirement, { [keyId]: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }) })
@@ -239,7 +262,7 @@ export function sealEvidence(root, base, repository, keyId, privateKey, now = Da
   if (manualError && !gateOptions.publishFailure) throw new Error(manualError)
   const payload = {
     schema: 1, repository, head: gate.plan.source.commit, base,
-    tree: git(root, 'rev-parse', 'HEAD^{tree}'), keyId, issuedAt: now,
+    tree: git(root, 'rev-parse', gate.plan.source.commit + '^{tree}'), keyId, issuedAt: now,
     previousNotesSha: gateOptions.previousNotesSha ?? null,
     status: manualError ? 'incomplete' : gate.result.status, completeCandidate: false,
     ...(manualAcceptance ? { manualAcceptance } : {}),

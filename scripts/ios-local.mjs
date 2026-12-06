@@ -1,5 +1,5 @@
 import { nativeEnvironment } from './lib/ios-evidence-inputs.mjs'
-import { captureReadiness, writeReadiness, verifyReadiness } from './lib/ios-push-readiness.mjs'
+import { captureReadiness, assertReadinessManifest, writeReadiness, verifyReadiness } from './lib/ios-push-readiness.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -54,9 +54,22 @@ function checkStagedRegistry() {
     throw new Error('暂存区的套件生成文档与登记不一致；生成并暂存后再提交。')
 }
 
-function publishDeep(config, prepared) {
-  const base = baseSha(config), required = requiredLocalSuites(root, base, git(root, 'rev-parse', 'HEAD'))
-  const manual = manualRequirement(root, base)
+function assertPublicationIdentity(config, identity) {
+  if (JSON.stringify(readinessIdentity(config)) !== JSON.stringify(identity))
+    throw new Error('签发期间提交、基线、分支、远端或环境已变化；保留原记录，重新准备推送。')
+}
+
+function assertPublicationSourceIdentity(config, identity) {
+  if ('environment' in identity) assertCleanPublication()
+  if (Object.entries(publicationSourceIdentity(config)).some(([key, value]) => value !== identity[key]))
+    throw new Error('签发期间提交、基线、分支或远端已变化；保留原记录，重新准备推送。')
+}
+
+function publishDeep(config, prepared, identity) {
+  assertPublicationSourceIdentity(config, identity)
+  const { head, base, tree } = identity
+  const required = requiredLocalSuites(root, base, head)
+  const manual = manualRequirement(root, base, head)
   let failureMessage, validUntil
   if (required.length || manual.required) {
     let manualAcceptance, manualError
@@ -66,13 +79,17 @@ function publishDeep(config, prepared) {
     const envelope = sealEvidence(root, base, config.repository, config.signer.keyId, loadSigner(config.signer), Date.now(), {
       publishFailure: true, previousNotesSha, manualAcceptance, manualError, prepared
     })
+    assertPublicationSourceIdentity(config, identity)
+    if (envelope.payload.head !== head || envelope.payload.base !== base || envelope.payload.tree !== tree)
+      throw new Error('签发记录与固定提交/基线不一致；拒绝发布。')
     const published = publishEnvelope(root, config.remote, envelope, { [config.signer.keyId]: config.signer.publicKey })
+    assertPublicationSourceIdentity(config, identity)
     validUntil = published.issuedAt + 7 * 86400000
     if (envelope.payload.status !== 'passed') failureMessage = manualError || '本地专项缺失或失效：' + envelope.payload.suites.filter(s => s.status !== 'passed').map(s => s.name).join(', ')
   }
   if (failureMessage) {
     let publication
-    try { refreshPullRequest(root, config) } catch (error) { publication = error }
+    try { refreshPullRequest(root, config, { source: identity }) } catch (error) { publication = error }
     const failure = new Error(failureMessage + '；运行 npm run verify:local，仅补缺失专项。')
     throw publication ? new AggregateError([failure, publication], '本地漏验且远端失败刷新受阻') : failure
   }
@@ -80,16 +97,26 @@ function publishDeep(config, prepared) {
 }
 
 const readinessFile = path.join(gitDirectory, 'codex/push-readiness.json')
-function readinessIdentity(config, fetch = false) {
+function assertCleanPublication() {
   if (git(root, 'status', '--porcelain', '--untracked-files=normal')) throw new Error('推送快验要求干净提交。')
+}
+function publicationSourceIdentity(config) {
   const notes = spawnSync('git', ['rev-parse','--verify','--quiet',notesRef], {cwd:root,encoding:'utf8',timeout:30000})
   if (![0,1].includes(notes.status)) throw new Error('无法核对本地 notes 身份。')
-  return { head: git(root, 'rev-parse', 'HEAD'), base: baseSha(config, fetch), repository: config.repository,
-    remote: config.remoteUrl, keyId: config.signer.keyId,
-    notes: notes.status === 0 ? notes.stdout.trim() : null, environment: nativeEnvironment() }
+  const remote = git(root, 'remote', 'get-url', '--push', config.remote)
+  if (remote !== config.remoteUrl) throw new Error('签发远端与受管仓库不符。')
+  const head = git(root, 'rev-parse', 'HEAD')
+  // Earlier caches did not prove that a required same-head refresh had been requested.
+  return { publicationProtocol: 2, head, tree: git(root, 'rev-parse', head + '^{tree}'),
+    branch: git(root, 'branch', '--show-current'), base: baseSha(config), repository: config.repository,
+    remote, keyId: config.signer.keyId,
+    notes: notes.status === 0 ? notes.stdout.trim() : null }
 }
-function needsPublication(config) {
-  const base = baseSha(config), head = git(root, 'rev-parse', 'HEAD')
+function readinessIdentity(config) {
+  assertCleanPublication()
+  return { ...publicationSourceIdentity(config), environment: nativeEnvironment() }
+}
+function needsPublication(config, { base = baseSha(config), head = git(root, 'rev-parse', 'HEAD') } = {}) {
   return requiredLocalSuites(root, base, head).length > 0 || manualRequirement(root, base, head).required
 }
 const gateCache = (config, write = false) => config.signer?.publicKey ? {
@@ -100,13 +127,35 @@ const gateCache = (config, write = false) => config.signer?.publicKey ? {
 function preparePublication(config, preparedGate) {
   // Fetch and publish before opening the source push connection. A valid preparation is reused.
   baseSha(config, true)
-  if (!needsPublication(config)) return false
-  try { verifyReadiness(root, readinessFile, readinessIdentity(config), config.signer.publicKey); return false }
-  catch { /* A cache miss requires real reconciliation; it never clears a negative. */ }
-  const gate = preparedGate ?? prepareLocalGate(root, baseSha(config), {cache:gateCache(config,true)})
-  const prepared = captureReadiness(root, () => { fs.readFileSync(configFile); fs.readFileSync(path.join(root, 'config/ios-ci.json')); return publishDeep(config, gate) })
-  writeReadiness(readinessFile, readinessIdentity(config), prepared.manifest, loadSigner(config.signer), {validUntil:prepared.result.validUntil})
-  return true
+  const source = publicationSourceIdentity(config)
+  if (!needsPublication(config, source)) {
+    assertPublicationSourceIdentity(config, source)
+    return { prepared: false, refreshed: false, identity: source }
+  }
+  const identity = { ...source, environment: nativeEnvironment() }
+  assertPublicationSourceIdentity(config, identity)
+  let reused = false
+  try {
+    verifyReadiness(root, readinessFile, identity, config.signer.publicKey)
+    reused = true
+  } catch { /* A cache miss requires real reconciliation; it never clears a negative. */ }
+  if (reused) {
+    assertPublicationIdentity(config, identity)
+    return { prepared: false, refreshed: false, identity }
+  }
+  assertPublicationSourceIdentity(config, identity)
+  const gate = preparedGate ?? prepareLocalGate(root, identity.base, {cache:gateCache(config,true)})
+  const prepared = captureReadiness(root, () => { fs.readFileSync(configFile); fs.readFileSync(path.join(root, 'config/ios-ci.json')); return publishDeep(config, gate, identity) })
+  // Commit the preparation only after refreshing an existing same-head PR.
+  // A push failure or process interruption cannot leave a reusable cache hiding an unsent request.
+  const refreshed = refreshPullRequest(root, config, { source: identity })
+  assertPublicationSourceIdentity(config, identity)
+  const privateKey = loadSigner(config.signer)
+  assertPublicationIdentity(config, identity)
+  assertReadinessManifest(root, prepared.manifest)
+  writeReadiness(readinessFile, identity, prepared.manifest, privateKey, {validUntil:prepared.result.validUntil})
+  assertPublicationSourceIdentity(config, identity)
+  return { prepared: true, refreshed, identity }
 }
 
 async function main() {
@@ -210,14 +259,14 @@ async function main() {
     if (executed) gate = prepareLocalGate(root, base, {cache:gateCache(config,true)})
     if (gate.result.status !== 'passed') throw new Error(gate.result.error)
     readManualAcceptance(root, manualRequirement(root, base), { [config.signer.keyId]: config.signer.publicKey })
-    if (!git(root, 'status', '--porcelain', '--untracked-files=normal') && preparePublication(config, gate)) refreshPullRequest(root, config)
+    if (!git(root, 'status', '--porcelain', '--untracked-files=normal')) preparePublication(config, gate)
     console.log('必需本地专项通过；有效证据已复用。'); return
   }
   if (mode === 'push') {
     const branch = git(root, 'branch', '--show-current')
     if (!branch || branch === config.base) throw new Error('请在功能分支推送，目标主线须通过 PR。')
-    const prepared = preparePublication(config)
-    const { updated, refreshed } = pushSourceBranch(root, config, { prepared })
+    const { prepared, refreshed, identity } = preparePublication(config)
+    const { updated } = pushSourceBranch(root, config, { source: identity })
     console.log(updated ? '功能分支推送完成；可信核验由 PR 事件自动触发，未重复请求。' :
       refreshed ? '源码未变；已请求本次记录更新的可信核验。' :
       prepared ? '源码未变；当前没有匹配本提交的 PR，未请求刷新。' : '源码及待刷新记录未变；未重复请求可信核验。')
