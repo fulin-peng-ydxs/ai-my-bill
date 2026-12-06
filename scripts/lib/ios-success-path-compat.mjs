@@ -35,8 +35,8 @@ export function failureOnlyVerificationChange(before, after) {
   return sha(before) === verificationBefore && sha(after) === verificationAfter
 }
 
-// Reviewed ceiling-only compatibility: older complete successes satisfied stricter execution
-// limits. Byte guards cover every changed producer and the new policy. Unknown revisions fail
+// Reviewed native success-path compatibility: stricter old ceilings and pre-launch ownership
+// checks do not change a completed native run. Guards cover every changed producer. Unknown revisions fail
 // closed. This read-only view is also used for negatives; it never clears failure history.
 const ceilingTransition = {
   "scripts/ios-app.mjs": [
@@ -65,7 +65,11 @@ const ceilingTransition = {
   ],
   "scripts/lib/ios-processes.mjs": [
     "dea68c938792b03da6efa989f8ae57a47e3db9cb",
-    "d1e82f765afa6a1c225670e6d697ce21e0fece005f8d4444b6693dab59138e56"
+    "12caf7e3dd9eae149ef45219fc47210b7c343c111b6bdda1b5f11c6b03685ba0"
+  ],
+  "scripts/lib/ios-process-launch.mjs": [
+    "b98f4bb19c9f148a0d5bcd9240f96eff6f54ba2b",
+    "a242b5db9193b8efc6e36a13854d36fe181f1fdffa41614c3721ab138fdf2899"
   ],
   "scripts/lib/ios-test-reports.mjs": [
     "0413432dfce6c432ea8646a0e5640b0f0cafd70a",
@@ -113,7 +117,7 @@ const ceilingTransition = {
   ],
   "scripts/lib/ios-success-path-compat.mjs": [
     "6f8615438611c5c2f7ec9ec9bf07ef734b8e55ea",
-    "f76dc0e91f22628933e48445feeb81151090a1f40837ef26386a2fb70b235db8"
+    "906881152489fde950e2ac284c537cafb0942477d63568881127b674fd83b665"
   ],
   "scripts/lib/ios-swift-evidence.mjs": [
     "b6482a53e69d36f7fb580f0e591c8937f195f057",

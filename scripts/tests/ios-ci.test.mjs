@@ -1617,11 +1617,94 @@ test('CI 非 Darwin 宿主即使存在 zsh 也使用 Node 放行器，不受 SDK
   }
 })
 
+test('CI Node 放行器在父死亡且控制管道仍被持有时退出，不等待 EOF 或启动工具', { timeout: 10000 }, async t => {
+  const p = fixture(t), pids = path.join(p.root, 'pids.json')
+  const ready = path.join(p.root, 'keeper-ready'), marker = path.join(p.root, 'tool-started')
+  const gateReady = path.join(p.root, 'gate-ready'), exitRequested = path.join(p.root, 'gate-exit-requested')
+  const gateError = path.join(p.root, 'gate-error.log'), gateTerminal = path.join(p.root, 'gate-terminal.json')
+  const probe = p.write('exit-probe.mjs', `
+import fs from 'node:fs';
+const write=fs.writeSync;
+fs.writeSync=(fd,data,...args)=>{
+  if(fd===4&&String(data).includes(${JSON.stringify('"stage":"waiting"')}))fs.writeFileSync(${JSON.stringify(gateReady)},'ready');
+  return write(fd,data,...args);
+};
+const exit=process.exit;
+process.exit=code=>{fs.writeFileSync(${JSON.stringify(exitRequested)},JSON.stringify({code,pid:process.pid}));exit(code)};
+`)
+  const workerFile = p.write('gate-owner.mjs', `
+import fs from 'node:fs';import {spawn} from 'node:child_process';
+const ids={worker:process.pid};
+const publish=()=>{fs.writeFileSync(${JSON.stringify(pids + '.tmp')},JSON.stringify(ids));fs.renameSync(${JSON.stringify(pids + '.tmp')},${JSON.stringify(pids)})};
+const gate=spawn(process.execPath,[${JSON.stringify(path.join(repository, 'scripts/lib/ios-process-launch.mjs'))},process.execPath,'-e',${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`)}],{
+  detached:true,env:{...process.env,MYBILL_LAUNCH_OWNER:String(process.pid),NODE_OPTIONS:${JSON.stringify('--import=' + probe)}},stdio:['ignore','ignore','pipe','pipe','pipe','ipc']
+});
+gate.stderr.on('data',data=>fs.appendFileSync(${JSON.stringify(gateError)},data));gate.once('close',code=>fs.writeFileSync(${JSON.stringify(gateTerminal)},JSON.stringify({code})));
+ids.gate=gate.pid;publish();
+gate.stdio[3].on('error',()=>{});gate.stdio[4].on('error',()=>{});
+const keeper=spawn(process.execPath,['-e',${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(ready)},'ready');setInterval(()=>{},1000)`)}],{
+  detached:true,stdio:['ignore','ignore','ignore',gate.stdio[3],gate.stdio[4]]
+});
+ids.keeper=keeper.pid;publish();setInterval(()=>{},1000);
+`)
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  const worker = spawn(process.execPath, [workerFile], { cwd: p.root, env, detached: true, stdio: ['ignore','ignore','pipe'] })
+  let workerError = ''
+  worker.stderr.on('data', data => { workerError += data })
+  const ended = new Promise((resolve, reject) => { worker.once('error', reject); worker.once('close', resolve) })
+  try {
+    try { await waitForProcessState(() => fs.existsSync(ready) && fs.existsSync(gateReady) && fs.existsSync(pids) && JSON.parse(fs.readFileSync(pids)).keeper) }
+    catch (error) {
+      throw new Error(error.message + JSON.stringify({ready:fs.existsSync(ready),gateReady:fs.existsSync(gateReady),workerError,
+      gateError:fs.existsSync(gateError)?fs.readFileSync(gateError,'utf8'):undefined,terminal:fs.existsSync(gateTerminal)?fs.readFileSync(gateTerminal,'utf8'):undefined,
+      exit:fs.existsSync(exitRequested)?fs.readFileSync(exitRequested,'utf8'):undefined}),{cause:error}) }
+    const ids = JSON.parse(fs.readFileSync(pids))
+    assert.ok(isRunningProcess(ids.gate))
+    worker.kill('SIGKILL')
+    await ended
+    try { await waitForProcessState(() => !isRunningProcess(ids.gate)) }
+    catch (error) { throw new Error(error.message + ' (exit requested=' + fs.existsSync(exitRequested) + ')', { cause:error }) }
+    assert.equal(JSON.parse(fs.readFileSync(exitRequested)).code, 1)
+    assert.ok(isRunningProcess(ids.keeper), '控制管道持有者仍活着，退出不能依赖 EOF')
+    assert.equal(fs.existsSync(marker), false)
+  } finally {
+    if (fs.existsSync(pids)) for (const pid of Object.values(JSON.parse(fs.readFileSync(pids)))) killOwnedGroup(pid)
+    killOwnedGroup(worker.pid)
+    await ended
+  }
+})
+
+test('CI Node 放行器缺失、非法或不符的父身份即使取得 GO 也拒绝启动', async t => {
+  const p = fixture(t), marker = path.join(p.root, 'unexpected-tool')
+  for (const { owner, ipc } of [
+    ...[undefined, '1', 'not-a-pid', String(process.pid + 1)].map(owner => ({ owner, ipc:true })),
+    { owner:String(process.pid), ipc:false }
+  ]) {
+    const env = { ...process.env }
+    delete env.MYBILL_LAUNCH_OWNER
+    if (owner !== undefined) env.MYBILL_LAUNCH_OWNER = owner
+    const child = spawn(process.execPath, [path.join(repository, 'scripts/lib/ios-process-launch.mjs'),
+      process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`],
+    { env, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe', ...(ipc ? ['ipc'] : [])] })
+    let stderr = ''
+    child.stderr.on('data', data => { stderr += data })
+    const ended = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
+    child.stdio[3].on('error', () => {}); child.stdio[4].on('error', () => {})
+    child.stdio[4].resume(); child.stdio[4].end(); child.stdio[3].end('GO\n')
+    try {
+      assert.equal(await ended, 1)
+      assert.equal(stderr, '')
+      assert.equal(fs.existsSync(marker), false)
+    } finally { killOwnedGroup(child.pid); await ended }
+  }
+})
+
 test('CI 放行帧不等待父流 EOF，半帧和非法帧拒绝，启动轨迹不污染命令输出', {timeout:12000}, async t => {
   for(const shellGate of fs.existsSync('/bin/zsh')?[false,true]:[false])
   for(const frame of ['GO\n','fragmented','G','','GO\nextra']) {
-    const child=spawn(shellGate?'/bin/zsh':process.execPath,[...(shellGate?['-f']:[]),path.join(repository,'scripts/lib/ios-process-launch.'+(shellGate?'sh':'mjs')),process.execPath,'-e',"console.log('CONTROLLED_GATE_TOOL '+process.pid)"],
-      {detached:true,stdio:['ignore','pipe','pipe','pipe','pipe']})
+    const child=spawn(shellGate?'/bin/zsh':process.execPath,[...(shellGate?['-f']:[]),path.join(repository,'scripts/lib/ios-process-launch.'+(shellGate?'sh':'mjs')),process.execPath,'-e',"if(process.env.MYBILL_LAUNCH_OWNER||process.send)throw Error('internal owner leaked');console.log('CONTROLLED_GATE_TOOL '+process.pid)"],
+      {detached:true,env:{...process.env,...(shellGate?{}:{MYBILL_LAUNCH_OWNER:String(process.pid)})},stdio:['ignore','pipe','pipe','pipe','pipe',...(shellGate?[]:['ipc'])]})
     let stdout='',stderr='',trace=''
     child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.stdio[4].on('data',b=>trace+=b)
     child.stdio[4].end()

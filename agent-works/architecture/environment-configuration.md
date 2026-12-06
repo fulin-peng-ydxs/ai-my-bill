@@ -30,6 +30,8 @@ CI 规划消费 GITHUB_EVENT_PATH、GITHUB_EVENT_NAME、GITHUB_RUN_ID、GITHUB_R
 
 `MYBILL_PROCESS_SCOPE` 由受管执行器生成并继承，绑定本轮私有目录、随机令牌和父登记 ID，不从开发配置加载，也不构成验收授权。目录 `.local/ios/tmp/ai-agent/ios-process-*` 权限为 700、文件为 600，仅保存进程归属，不承载账本、安装或缓存；登记、放行和清理机制见[进程生命周期](ci-verification.md#机制进程与设备生命周期)。
 
+`MYBILL_LAUNCH_OWNER` 仅由执行器向 Node 放行器传入真实父 PID，放行器消费后移除，不传给实际工具，也不从用户配置加载。
+
 原生测试清单 `test-context.json` 由[完整流程](../../scripts/lib/ios-app-full.sh)在 `.local/ios/tmp/ai-agent/native-*` 创建，或由[调度器](../../scripts/ios-app.mjs)在显式创建的 `ios-debug-*` 会话目录维护，文件权限为 600。共同字段为 simulatorId、随机 runId 与固定 appId；局部清单另有 kind/schema/state/name 及运行时可选 scenario，测试方法在设备校验后读取场景，缓存 xctestrun 仍引用该会话清单。
 
 | 配置项 | 来源、传递与消费 | 生效与拒绝边界 |

@@ -24,7 +24,8 @@ export function spawnManaged(program, args, options, { root, graceMs = 10_000 })
     const shellGate=gated && os.type() === 'Darwin' && fs.existsSync('/bin/zsh')
     child = spawn(gated ? (shellGate?'/bin/zsh':process.execPath) : program,
       gated ? [...(shellGate?['-f']:[]),fileURLToPath(new URL(shellGate?'./ios-process-launch.sh':'./ios-process-launch.mjs', import.meta.url)), program, ...args] : args,
-      { ...options, env: scope.env, stdio: gated ? [...options.stdio, 'pipe', 'pipe'] : options.stdio })
+      { ...options, env: gated && !shellGate ? { ...scope.env, MYBILL_LAUNCH_OWNER: String(process.pid) } : scope.env,
+        stdio: gated ? [...options.stdio, 'pipe', 'pipe', ...(shellGate ? [] : ['ipc'])] : options.stdio })
     const channel = gated ? child.stdio[3] : undefined
     channel?.on('error', (error) => child.emit('error', error))
     if (gated) {
