@@ -1211,6 +1211,34 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
   }
 })
 
+test('干净检出在安装解析器前可以进入真实依赖准备入口，安装失败保留原失败原因', t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-agent-ci-bootstrap-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(root, 'scripts'), { recursive: true })
+  fs.cpSync(path.join(repository, 'scripts/lib'), path.join(root, 'scripts/lib'), { recursive: true })
+  fs.copyFileSync(path.join(repository, 'scripts/ios-ci.mjs'), path.join(root, 'scripts/ios-ci.mjs'))
+  fs.mkdirSync(path.join(root, 'app'))
+  fs.writeFileSync(path.join(root, 'app/package.json'), '{}')
+  fs.mkdirSync(path.join(root, 'bin'))
+  const npm = path.join(root, 'bin/npm'), marker = path.join(root, 'npm-called')
+  const run = exit => {
+    fs.writeFileSync(npm, '#!/bin/sh\nprintf "%s\\n" "$@" > "$BOOTSTRAP_MARKER"\nexit ' + exit + '\n', { mode: 0o700 })
+    return spawnSync(process.execPath, ['scripts/ios-ci.mjs', 'dependencies'], {
+      cwd: root, encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, PATH: path.join(root, 'bin') + path.delimiter + process.env.PATH,
+        GITHUB_ACTIONS: 'true', RUNNER_TEMP: root, BOOTSTRAP_MARKER: marker }
+    })
+  }
+  const passed = run(0)
+  assert.equal(passed.status, 0, passed.stderr)
+  assert.equal(fs.readFileSync(marker, 'utf8'), '--prefix\napp\nci\n--ignore-scripts\n')
+  assert.equal(fs.existsSync(path.join(root, 'app/node_modules')), false)
+  const failed = run(23)
+  assert.notEqual(failed.status, 0)
+  assert.match(failed.stderr, /23|命令失败/)
+  assert.doesNotMatch(failed.stderr, /Cannot find module 'typescript'/)
+})
+
 test('CI依赖准备不继承 Agent 整轮计时，失败日志与主因保留', async t => {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-agent-ci-dependencies-test-')))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))

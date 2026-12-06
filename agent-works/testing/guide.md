@@ -179,6 +179,8 @@ npm run ci:ios-app -- register --results "$IOS_NEW_RESULTS" \
 
 已完成业务可按原源码核对当时公共前置及触摸检查点，不要求恢复已回收的旧构建缓存；这不代替当前常规检查，也不允许以旧源码进行实际续验。已审定封装过渡的兼容须保留原冻结摘要及报告，当前消费仍检查后续失败、归属和完整终态；未知变化先定位，不刷新摘要或重写原件。
 
+干净 runner 的 `dependencies` 入口必须能在尚未安装解析器时启动；解析器在实际语法分析时加载。依赖准备失败仍为失败，不以本机已有依赖证明干净检出可用。
+
 ```bash
 # 变量来自各次实际输出的结果目录；COMMON_CI 为 common 范围，HISTORY_CI 为 secrets-history。
 npm run ci:ios-app -- assemble-final --results "$FINAL_DIRECTORY" \

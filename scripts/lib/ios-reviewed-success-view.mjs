@@ -10,7 +10,8 @@ import { ciProducerInput, withLegacyEncoding, legacyEncodingActive } from './ios
 // the ORIGINAL frozen compatibility digests. Never refresh those digests or import
 // historical modules. Unknown producer edits disable this view.
 const transition = '9c63bd10c90fa71dd047611539f6b475f263f892'
-const ts = createRequire(new URL('../../app/package.json', import.meta.url))('typescript')
+const requireParser = createRequire(new URL('../../app/package.json', import.meta.url))
+let ts
 const sha = value => createHash('sha256').update(value).digest('hex')
 const objects = new Map()
 function gitObject(root, args) {
@@ -24,6 +25,7 @@ function gitObject(root, args) {
 }
 
 function syntax(text, file) {
+  ts ??= requireParser('typescript')
   const source = ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
   if (source.parseDiagnostics.length) throw new Error('未知执行生产者语法。')
   return {source,printer:ts.createPrinter({removeComments:true})}
