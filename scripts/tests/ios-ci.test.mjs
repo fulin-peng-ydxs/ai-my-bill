@@ -1298,6 +1298,19 @@ test('CI 取消后新补偿组仍归外层清理，登记前后中断不放行�
           const p = processFixture(t), initial = path.join(p.root, 'initial.json'), late = path.join(p.root, 'late.pid')
           const gate = path.join(p.root, 'gate.json'), sealFailure = path.join(p.root, 'seal-failure.json')
           const workerResult = path.join(p.root, 'worker-result.json')
+          const launcherProbe = p.write('launcher-probe.cjs', `
+const fs=require('node:fs'),path=require('node:path');
+if(process.argv[1]?.endsWith('/ios-process-launch.mjs')){
+  const target=path.join(${JSON.stringify(p.root)},'launcher-'+process.pid+'.json');
+  const snapshot={pid:process.pid,ppid:process.ppid,owner:process.env.MYBILL_LAUNCH_OWNER,connected:process.connected,os:require('node:os').type(),stage:'bootstrap'};
+  const save=()=>{try{fs.writeFileSync(target,JSON.stringify(snapshot))}catch{}};save();
+  const write=fs.writeSync;
+  fs.writeSync=(fd,value,...args)=>{
+    if(fd===4){try{snapshot.trace=JSON.parse(String(value));snapshot.stage=snapshot.trace.stage;save()}catch{}}
+    return write(fd,value,...args);
+  };
+}
+`)
           const executionBudget = mode === 'timeout' ? 5000 : 10000
           // 受控 SDK 使用 shell 内建完成就绪登记；不把额外 Node VM 启动争用
           // 塞进 500ms 清理窗口。执行预算、强杀宽限及所有进程存活断言保持。
@@ -1361,6 +1374,7 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
           // This real nested-process test retains the enclosing CI domain/deadline.
           // Only the Node test-worker marker is unrelated to the controlled program.
           delete isolated.NODE_TEST_CONTEXT
+          isolated.NODE_OPTIONS = (isolated.NODE_OPTIONS ?? '') + ' --require=' + JSON.stringify(launcherProbe)
           const worker = spawn(process.execPath, [workerFile], { cwd: p.root, env:isolated, detached: true, stdio: 'ignore' })
           const ended = new Promise((resolve, reject) => { worker.once('error', reject); worker.once('close', resolve) })
           const started = Date.now()
@@ -1389,8 +1403,10 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
               try { await waitForProcessState(() => !isRunningProcess(JSON.parse(fs.readFileSync(gate)).pid)) }
               catch (error) {
                 const pid = JSON.parse(fs.readFileSync(gate)).pid
-                const state = spawnSync('ps',['-p',String(pid),'-o','pid=,ppid=,pgid=,stat='],{encoding:'utf8'})
-                throw new Error(error.message + ' (controlled pid=' + pid + ', state=' + state.stdout.trim() + ')', {cause:error})
+                const state = spawnSync('ps',['-p',String(pid),'-o','pid=,ppid=,pgid=,stat=,comm='],{encoding:'utf8'})
+                const probe = path.join(p.root, 'launcher-' + pid + '.json')
+                const trace = fs.existsSync(probe) ? fs.readFileSync(probe, 'utf8') : 'not-entered-bootstrap'
+                throw new Error(error.message + ' (controlled pid=' + pid + ', state=' + state.stdout.trim() + ', launcher=' + trace + ')', {cause:error})
               }
             } else {
               assert.ok(fs.existsSync(late), '实际工具在取消后的补偿中启动：' + fs.readFileSync(path.join(p.root, 'outer.log'), 'utf8'))
