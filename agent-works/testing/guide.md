@@ -227,6 +227,12 @@ setup 仅安装本仓库受管 hooks、保留原 hooks，不改全局 Git；用 
 
 [local-evidence](../../.github/workflows/local-evidence.yml)从受保护基线只读核验 PR 本地及必要人工元数据并发布独立状态，不执行 PR 代码。可信基线与候选要求取并集，候选不能降低自身要求。更换基线或修改选择器后沿所有消费入口核对，未知/缺源/不能证明的影响保守保留；纯测试、说明与无关依赖不因此扩大原生或 UI。机器策略变化在远端基线生效前保留待验。
 
+公开仓库的自动可信核验还受 [GitHub Actions 事件策略](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)约束。平台禁止 `pull_request_target` 时，使用现有可信默认分支的手动入口刷新同一 PR；只核验元数据，不重复本地测试，也不以读取型 `Verify PR local receipt` 替代 `Local evidence result`。修改仓库安全策略需另行授权。
+
+```bash
+gh workflow run local-evidence.yml --ref codex/offline-ios-app -f pr_number="$PR_NUMBER"
+```
+
 ```bash
 npm run ci:ios-app -- docs             # 检查生成区；更新时显式追加 --write
 npm run ci:ios-app -- plan change --base "$(git rev-parse HEAD^)"
@@ -245,7 +251,7 @@ result 必须对账计划、实际套件/用例、阶段、原始日志、平台
 
 App 覆盖率随同次全量测试采集，原件及当前源码清单、计数和映射必须完整；真实零覆盖保留，整轮无执行点不能伪装 100%，目前不设虚构百分比门槛。不同平台不共用结论。原始公共来源可在同计划同平台重读后复用，不共享设备业务阶段。
 
-套件登记/分流改变时，定向核对 ios-ci、ios-delivery、ios-retired-styles、ios-scope 和 ios-verification 的实际消费断言；预期由契约确定，不由被测登记动态生成或放宽成子集。进程协议回归覆盖正常/短宽限取消、监听失效必须失败、嵌套/补偿及外层先强杀、归属隔离与快照失败；就绪后取消，以独立单调截止避免等待执行超时冒充取消，主因和清理异常同时保留，生产预算不变。工具回归不证明真实模拟器或页面通过。
+套件登记/分流改变时，定向核对 ios-ci、ios-delivery、ios-retired-styles、ios-scope 和 ios-verification 的实际消费断言；预期由契约确定，不由被测登记动态生成或放宽成子集。进程协议回归覆盖正常/短宽限取消、监听失效必须失败、嵌套/补偿及外层先强杀、放行器初始化前后失去父进程、归属隔离与快照失败；就绪后取消，以独立单调截止避免等待执行超时冒充取消，主因和清理异常同时保留，生产预算不变。工具回归不证明真实模拟器或页面通过。
 
 ### 生成套件清单
 

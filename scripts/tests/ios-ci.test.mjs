@@ -1714,6 +1714,54 @@ ids.keeper=keeper.pid;publish();setInterval(()=>{},1000);
   }
 })
 
+test('CI Node 放行器覆盖 Linux 冷启动失亲和迟到断连，内核读取失败拒绝放行而合法帧正常退出',
+  { timeout: 15000 }, async t => {
+    for (const mode of ['already-orphaned', 'late-orphan', 'unreadable', 'valid']) {
+      await t.test(mode, async t => {
+        const p = fixture(t), orphan = path.join(p.root, 'orphan'), marker = path.join(p.root, 'tool-started')
+        const preload = p.write('kernel-parent.mjs', `
+import fs from 'node:fs';import os from 'node:os';
+os.type=()=> 'Linux';const read=fs.readFileSync;
+fs.readFileSync=(file,...args)=>{
+  if(file==='/proc/self/status') {
+    ${mode === 'unreadable' ? "throw Object.assign(new Error('controlled unreadable kernel parent'),{code:'EACCES'});" :
+      `return 'Name:\\tnode\\nPPid:\\t'+(${mode === 'already-orphaned' ? 'true' : `fs.existsSync(${JSON.stringify(orphan)})`}?1:process.ppid)+'\\n';`}
+  }
+  return read(file,...args);
+};
+`)
+        // IPC and control remain open while the kernel parent changes. A disconnect
+        // callback or a cached startup PPID alone cannot satisfy these assertions.
+        const child = spawn(process.execPath, ['--import', preload,
+          path.join(repository, 'scripts/lib/ios-process-launch.mjs'), process.execPath, '-e',
+          `require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`], {
+          env: { ...process.env, MYBILL_LAUNCH_OWNER: String(process.pid) }, detached: true,
+          stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe', 'ipc']
+        })
+        let trace = '', stderr = ''
+        child.stderr.on('data', data => { stderr += data })
+        child.stdio[3].on('error', () => {})
+        child.stdio[4].on('error', () => {})
+        child.stdio[4].on('data', data => { trace += data })
+        child.stdio[4].end()
+        const ended = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
+        try {
+          if (mode === 'late-orphan' || mode === 'valid') {
+            await waitForProcessState(() => trace.includes('"stage":"waiting"'))
+            if (mode === 'late-orphan') fs.writeFileSync(orphan, 'orphaned')
+            else child.stdio[3].end('GO\n')
+          }
+          assert.equal(await ended, mode === 'valid' ? 0 : 1, stderr)
+          assert.equal(fs.existsSync(marker), mode === 'valid')
+          assert.equal(stderr, '')
+        } finally {
+          killOwnedGroup(child.pid)
+          await ended
+        }
+      })
+    }
+  })
+
 test('CI Node 放行器缺失、非法或不符的父身份即使取得 GO 也拒绝启动', async t => {
   const p = fixture(t), marker = path.join(p.root, 'unexpected-tool')
   for (const { owner, ipc } of [

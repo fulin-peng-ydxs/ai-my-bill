@@ -78,12 +78,14 @@ test('共享原生上下文影响准备阶段，UI 前置共享 helper 纳入准
   changedFrom(before, touchStageInputs(f.root), 0)
 })
 
-test('阶段脚本只影响自身及下游，未识别的段落和预算变化不会漏检', t => {
+test('阶段脚本只影响自身及下游，未识别的段落和执行选项变化不会漏检', t => {
   const f = fixture(t), source = fs.readFileSync(path.join(f.root, shell), 'utf8'), before = touchStageInputs(f.root)
   const start = source.indexOf('    if (( TOUCH_RESUME_INDEX < 3 )); then')
   const end = source.indexOf('    checkpoint_touch touch-entry', start)
   assert.ok(start > 0 && end > start)
-  f.write(shell, source.slice(0, start) + source.slice(start, end).replace('-maximum-test-execution-time-allowance "${MYBILL_TEST_EXECUTION_SECONDS}"', '-maximum-test-execution-time-allowance 59') + source.slice(end))
+  const stage = source.slice(start, end), changed = stage.replace('-test-timeouts-enabled NO', '-test-timeouts-enabled YES')
+  assert.notEqual(changed, stage, '必须实际修改阶段命令，不能把已移除参数当作变更')
+  f.write(shell, source.slice(0, start) + changed + source.slice(end))
   changedFrom(before, touchStageInputs(f.root), 3)
   f.write(shell, source + '\nunknown_shared_command\n')
   changedFrom(before, touchStageInputs(f.root), 0)
