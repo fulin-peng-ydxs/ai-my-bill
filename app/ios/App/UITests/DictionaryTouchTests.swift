@@ -1813,18 +1813,26 @@ final class DictionaryTouchTests: XCTestCase {
         let text = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",prefix)).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 10), "未显示数据操作结果：" + prefix)
     }
+    private func expectSecureLength(_ field: XCUIElement, _ expected: Int) {
+        let start = ProcessInfo.processInfo.systemUptime
+        let observed = (field.value as? String ?? "").count
+        XCTAssertLessThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 3, "安全输入回读超出原窗口")
+        XCTAssertEqual(observed, expected, "安全输入尚未完整交付；仅记录长度，不输出口令")
+    }
     private func password(_ value: String) {
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5),app.debugDescription)
-        // 固定合成密码经系统粘贴原样输入；安全输入框不保证显示触摸编辑菜单。
-        // 使用 XCTest 原生键盘事件，不直接写 DOM 或绕过备份校验。
-        XCTAssertTrue((field.value as? String ?? "").isEmpty, "新的密码输入框必须为空")
-        UIPasteboard.general.string = value
+        expectSecureLength(field, 0)
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
-        app.typeKey("v", modifierFlags: .command)
-        let allow = app.alerts.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "允许粘贴", "Allow Paste")).firstMatch
-        if allow.waitForExistence(timeout: 1) { allow.tap() }
+        // 键盘出现不等于 WebKit 安全输入连接已经可用；先建立并回读一次可逆输入。
+        field.tap()
+        field.typeText("x")
+        expectSecureLength(field, 1)
+        field.typeText(XCUIKeyboardKey.delete.rawValue)
+        expectSecureLength(field, 0)
+        field.typeText(value)
+        expectSecureLength(field, value.count)
         dismissEntryKeyboard()
     }
     private func cancelNativeFile() {
