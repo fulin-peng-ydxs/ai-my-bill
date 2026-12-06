@@ -1834,6 +1834,7 @@ final class DictionaryTouchTests: XCTestCase {
         field.typeText(value)
         expectSecureLength(field, value.count)
         dismissEntryKeyboard()
+        expectSecureLength(field, value.count)
     }
     private func cancelNativeFile() {
         // 取消只要求导出面板就绪；系统不保证每次都展示文件名编辑框。
