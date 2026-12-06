@@ -12,6 +12,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawnSync, spawn } from 'node:child_process'
+import childProcess from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
 import {
   createPlan,
   executionMatrix,
@@ -34,6 +36,7 @@ import { commandScope } from '../lib/ios-process-scope.mjs'
 import { resolveSimctl } from '../lib/ios-simctl.mjs'
 import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
+import { verifyReadiness } from '../lib/ios-push-readiness.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
 
@@ -2901,6 +2904,38 @@ test('自动本地门禁：签名绑定提交/基线与精确专项，缺失、�
   assert.doesNotThrow(() => requireJobs('success', 'success', 'success', true))
 })
 
+test('自动本地门禁：签发途中提交变化仍固定原提交的 tree，不混用当前 HEAD', t => {
+  const p = processFixture(t), base = p.commit()
+  p.write('README.md', 'original delivery documentation')
+  const head = p.commit(), tree = p.git('rev-parse', head + '^{tree}')
+  const prepared = prepareLocalGate(p.root, base)
+  assert.equal(prepared.result.status, 'passed')
+  const pair = generateKeyPairSync('ed25519'), originalExec = childProcess.execFileSync
+  let armed = true
+  t.mock.method(childProcess, 'execFileSync', (program, args, options) => {
+    if (armed && program === 'git' && options?.cwd === p.root && args[0] === 'rev-parse' && args.at(-1).endsWith('^{tree}')) {
+      armed = false
+      p.write('README.md', 'concurrent delivery documentation')
+      p.commit()
+    }
+    return originalExec(program, args, options)
+  })
+  syncBuiltinESMExports()
+  let envelope
+  try {
+    envelope = sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), { prepared })
+  } finally {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  }
+  assert.equal(armed, false, '实际触发签发中的提交变化')
+  assert.notEqual(p.git('rev-parse', 'HEAD'), head)
+  assert.notEqual(p.git('rev-parse', 'HEAD^{tree}'), tree)
+  assert.equal(envelope.payload.head, head)
+  assert.equal(envelope.payload.tree, tree)
+  assert.equal(envelope.payload.base, base)
+})
+
 test('自动本地门禁：远端合并基线与改名双向选测，PR 不能靠修改登记删除本地必需项', t => {
   const p = processFixture(t), base = p.commit()
   p.git('mv', 'scripts/lib/ios-processes.mjs', 'agent-note.mjs')
@@ -3004,7 +3039,7 @@ test('自动本地门禁：真实提交/推送 hook 只检查实际提交，暂�
   assert.match(invoke('pre-commit').stderr, /既有 Git hook 拒绝/)
 })
 
-test('自动可信核验：真实 Git 新分支和新提交不重复触发，无变化不刷新，同提交记录更新只刷新一次', t => {
+test('自动可信核验：真实 Git 区分新分支、新提交和无变化，推送失败仍报错', t => {
   const p = fixture(t), remote = path.join(p.root, '.local/automatic-remote.git')
   p.git('branch', '-M', 'main')
   p.git('init', '--bare', '-q', remote)
@@ -3012,22 +3047,42 @@ test('自动可信核验：真实 Git 新分支和新提交不重复触发，无
   p.git('push', 'origin', 'main')
   p.git('switch', '-c', 'feature')
   const config = { base:'main', remote:'origin', repository:'example/bill' }
-  let calls = 0
-  const options = {prepared:true, refresh:()=>{calls++;return true}}
-  assert.deepEqual(pushSourceBranch(p.root, config, options), {updated:true,refreshed:false})
-  assert.equal(calls,0,'首次推送交给 PR opened，不调用备用入口')
+  assert.deepEqual(pushSourceBranch(p.root, config), {updated:true})
   p.write('README.md','new source commit');const head=p.commit()
-  assert.deepEqual(pushSourceBranch(p.root, config, options), {updated:true,refreshed:false})
-  assert.equal(calls,0,'已有 PR 新提交交给 synchronize，不重复调用')
-  assert.deepEqual(pushSourceBranch(p.root, config), {updated:false,refreshed:false})
-  assert.deepEqual(pushSourceBranch(p.root, config, options), {updated:false,refreshed:true})
-  assert.equal(calls,1,'同一提交重新准备了记录才刷新')
-  assert.deepEqual(pushSourceBranch(p.root, config), {updated:false,refreshed:false})
-  assert.equal(calls,1,'有效准备已复用，不因无变化推送再次刷新')
+  assert.deepEqual(pushSourceBranch(p.root, config), {updated:true})
+  assert.deepEqual(pushSourceBranch(p.root, config), {updated:false})
+  assert.equal(p.git('rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/feature')
   assert.equal(p.git('ls-remote','origin','refs/heads/feature').split(/\s/)[0],head)
   p.git('remote','set-url','origin',path.join(p.root,'missing.git'))
-  assert.throws(()=>pushSourceBranch(p.root,config,options))
-  assert.equal(calls,1,'源码推送失败不能调用备用入口掩盖失败')
+  assert.throws(()=>pushSourceBranch(p.root,config))
+})
+
+test('自动可信核验：推送前和连接期间 amend 不改推送目标，正常分支跟踪仍保留', t => {
+  const p = fixture(t), remote = path.join(p.root, '.local/pinned-source.git')
+  p.git('branch', '-M', 'main')
+  p.git('init', '--bare', '-q', remote)
+  p.git('remote', 'add', 'origin', remote)
+  p.git('push', 'origin', 'main')
+  p.git('switch', '-c', 'feature')
+  const config = { base: 'main', remote: 'origin' }
+  pushSourceBranch(p.root, config)
+  const first = p.git('rev-parse', 'HEAD')
+  p.write('README.md', 'planned source')
+  const planned = p.commit()
+  assert.throws(() => pushSourceBranch(p.root, config, { source: { head: first, branch: 'feature' } }), /变化/)
+  assert.equal(p.git('ls-remote', 'origin', 'refs/heads/feature').split(/\s/)[0], first)
+  const hook = p.write('.git/hooks/pre-push', '#!/bin/sh\ngit -c core.hooksPath=/dev/null -c commit.gpgsign=false commit --amend -m changed-during-push >/dev/null\n')
+  fs.chmodSync(hook, 0o755)
+  assert.throws(() => pushSourceBranch(p.root, config, { source: { head: planned, branch: 'feature' } }), /变化/)
+  const amended = p.git('rev-parse', 'HEAD')
+  assert.notEqual(amended, planned)
+  assert.equal(p.git('ls-remote', 'origin', 'refs/heads/feature').split(/\s/)[0], planned, '只发送准备好的 SHA')
+  fs.unlinkSync(hook)
+  assert.throws(() => pushSourceBranch(p.root, config), /git push/, 'amend 仍受非快进保护，不自动强推')
+  p.git('-c', 'commit.gpgsign=false', 'merge', '--no-edit', 'refs/remotes/origin/feature')
+  assert.deepEqual(pushSourceBranch(p.root, config), { updated: true })
+  assert.equal(p.git('ls-remote', 'origin', 'refs/heads/feature').split(/\s/)[0], p.git('rev-parse', 'HEAD'))
+  assert.equal(p.git('rev-parse', '--abbrev-ref', '@{upstream}'), 'origin/feature')
 })
 
 test('自动可信核验：同提交刷新严格绑定 PR 和默认主线，失败可重试且不触及失败锁、原件和新缓存', t => {
@@ -3050,8 +3105,8 @@ test('自动可信核验：同提交刷新严格绑定 PR 和默认主线，失�
       return JSON.stringify({default_branch:mode==='other-base'?'legacy':'main'})
     }
     if(['malformed','bad-list','multiple','other-base','dispatch-error','concurrent-cache'].includes(mode))
-      assert.throws(()=>refreshPullRequest(p.root,config,github),/无效|多个|默认分支|controlled dispatch failure/,mode)
-    else assert.equal(refreshPullRequest(p.root,config,github),mode==='valid',mode)
+      assert.throws(()=>refreshPullRequest(p.root,config,{github}),/无效|多个|默认分支|controlled dispatch failure/,mode)
+    else assert.equal(refreshPullRequest(p.root,config,{github}),mode==='valid',mode)
     const dispatch=calls.filter(args=>args[0]==='workflow')
     assert.equal(dispatch.length,['valid','dispatch-error','concurrent-cache'].includes(mode)?1:0,mode)
     if(dispatch.length)assert.deepEqual(dispatch[0],['workflow','run','local-evidence.yml','--repo','example/bill','--ref','main','-f','pr_number=7'])
@@ -3062,24 +3117,49 @@ test('自动可信核验：同提交刷新严格绑定 PR 和默认主线，失�
   }
 })
 
-test('自动可信核验：真实 CLI 新提交走自动事件，同提交签发刷新、无变化复用、失败重试及负面记录刷新', t => {
+function automaticRefreshFixture(t) {
   const p=processFixture(t), pair=generateKeyPairSync('ed25519')
   p.write('scripts/ios-local.mjs',fs.readFileSync(path.join(repository,'scripts/ios-local.mjs'),'utf8'))
   // Only publication data is controlled. The CLI, real Git push, signed fast-check
   // cache and GitHub dispatch routing execute normally, without a device or keychain.
   p.write('scripts/lib/ios-local-delivery.mjs',`
 import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
 export * from ${JSON.stringify(new URL('../lib/ios-local-delivery.mjs',import.meta.url).href)};
 export const requiredLocalSuites=()=>[{name:'controlled-local'}];
 export const prepareLocalGate=()=>({missing:[],result:{status:'passed'}});
-export const sealEvidence=()=>({payload:{status:fs.existsSync('.local/local-failure')?'failed':'passed',suites:[{name:'controlled-local',status:'failed'}]}});
+export const sealEvidence=(_root,base)=>({payload:{head:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),base,
+ tree:execFileSync('git',['rev-parse','HEAD^{tree}'],{encoding:'utf8'}).trim(),
+ status:fs.existsSync('.local/local-failure')?'failed':'passed',suites:[{name:'controlled-local',status:'failed'}]}});
 export function publishEnvelope(_root,_remote,envelope){fs.writeFileSync('.local/published.json',JSON.stringify(envelope));return {issuedAt:Date.now()}}
 `)
-  p.write('scripts/lib/ios-evidence-inputs.mjs',`export * from ${JSON.stringify(new URL('../lib/ios-evidence-inputs.mjs',import.meta.url).href)};export const nativeEnvironment=()=>({controlled:"host"})\n`)
+  p.write('scripts/lib/ios-evidence-inputs.mjs',`
+import fs from 'node:fs';
+export * from ${JSON.stringify(new URL('../lib/ios-evidence-inputs.mjs',import.meta.url).href)};
+export const nativeEnvironment=()=>({controlled:fs.existsSync('.local/toolchain-version')?fs.readFileSync('.local/toolchain-version','utf8'):'host'});
+`)
   p.write('scripts/lib/ios-local-signing.mjs',`
-import fs from 'node:fs';import {createPrivateKey} from 'node:crypto';
+import fs from 'node:fs';import {createPrivateKey} from 'node:crypto';import {execFileSync} from 'node:child_process';
 export const createSigner=()=>{throw new Error('setup is not part of this test')};
-export const loadSigner=()=>createPrivateKey(fs.readFileSync('.local/test-key.pem'));
+export function loadSigner(){
+ if(fs.existsSync('.local/amend-after-request-signing')&&fs.existsSync('.local/request-completed')){
+  fs.unlinkSync('.local/amend-after-request-signing');
+  execFileSync('git',['-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false','commit','--amend','-m','amend during keychain response']);
+ }
+ return createPrivateKey(fs.readFileSync('.local/test-key.pem'));
+}
+`)
+  p.write('scripts/lib/ios-push-readiness.mjs', `
+import fs from 'node:fs';import {execFileSync} from 'node:child_process';
+export * from ${JSON.stringify(new URL('../lib/ios-push-readiness.mjs',import.meta.url).href)};
+import {writeReadiness as actualWrite} from ${JSON.stringify(new URL('../lib/ios-push-readiness.mjs',import.meta.url).href)};
+export function writeReadiness(file,...args){
+ actualWrite(file,...args);
+ if(file.endsWith('/push-readiness.json')&&fs.existsSync('.local/amend-after-cache')){
+  fs.unlinkSync('.local/amend-after-cache');
+  execFileSync('git',['-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false','commit','--amend','-m','amend immediately after cache publication']);
+ }
+}
 `)
   p.write('.local/test-key.pem',pair.privateKey.export({type:'pkcs8',format:'pem'}))
   p.git('branch','-M','main');p.commit()
@@ -3089,17 +3169,58 @@ export const loadSigner=()=>createPrivateKey(fs.readFileSync('.local/test-key.pe
     signer:{keyId:'test',publicKey:pair.publicKey.export({type:'spki',format:'pem'})}})
   const gh=p.write('bin/gh',`#!/usr/bin/env node
 const fs=require('node:fs'),cp=require('node:child_process'),args=process.argv.slice(2);
+const git=(...args)=>cp.execFileSync('git',['-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',...args],{encoding:'utf8'}).trim();
+function mutate(stage){
+ const file='.local/publication-mutation.json';
+ if(!fs.existsSync(file))return;
+ const mutation=JSON.parse(fs.readFileSync(file));
+ if(mutation.stage!==stage)return;
+ fs.unlinkSync(file);
+ if(mutation.action==='amend')git('commit','--amend','-m','concurrent amendment');
+ else if(mutation.action==='base')git('update-ref','refs/remotes/origin/main',mutation.target);
+ else if(mutation.action==='remote-base')git('--git-dir=.local/cli-remote.git','update-ref','refs/heads/main',mutation.target);
+ else if(mutation.action==='branch')git('switch','-c','concurrent-branch');
+ else if(mutation.action==='environment')fs.writeFileSync('.local/toolchain-version','changed toolchain');
+ else if(mutation.action==='notes')git('update-ref','refs/notes/ios-local-evidence',mutation.target);
+ else if(mutation.action==='dirty')fs.writeFileSync('README.md','uncommitted during request');
+ else if(mutation.action==='remote')git('remote','set-url','origin','.local/wrong-remote.git');
+}
 if(args[0]==='workflow'){
  fs.appendFileSync('.local/dispatches.jsonl',JSON.stringify(args)+'\\n');
+ mutate('request');
+ fs.writeFileSync('.local/request-completed','accepted');
+ if(fs.existsSync('.local/interrupt-after-request')){
+  process.kill(process.ppid,'SIGKILL');
+  process.exit(1);
+ }
+ if(fs.existsSync('.local/create-failure-on-request'))fs.writeFileSync('.local/local-failure','late failure');
  if(fs.existsSync('.local/reject-dispatch'))process.exit(1);
-}else if(args[1]?.includes('/pulls?'))console.log(JSON.stringify([{number:7,head:{sha:cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()}}]));
+}else if(args[1]?.includes('/pulls?')){
+ mutate('query');
+ if(fs.existsSync('.local/interrupt-before-request')){
+  process.kill(process.ppid,'SIGKILL');
+  process.exit(1);
+ }
+ const branch=new URL('https://fixture.invalid/'+args[1]).searchParams.get('head').split(':').slice(1).join(':');
+ const head=cp.execFileSync('git',['ls-remote','origin','refs/heads/'+branch],{encoding:'utf8'}).trim().split(/\\s/)[0];
+ const base=cp.execFileSync('git',['ls-remote','origin','refs/heads/main'],{encoding:'utf8'}).trim().split(/\\s/)[0];
+ console.log(JSON.stringify(head?[{number:7,head:{sha:head},base:{sha:base}}]:[]));
+}
 else console.log(JSON.stringify({default_branch:'main'}));
 `);fs.chmodSync(gh,0o755);p.commit()
   const invoke=mode=>spawnSync(process.execPath,['scripts/ios-local.mjs',mode],{cwd:p.root,encoding:'utf8',timeout:15000,
     env:{...process.env,GITHUB_ACTIONS:'false',PATH:path.dirname(gh)+path.delimiter+process.env.PATH}})
   const count=()=>fs.existsSync(path.join(p.root,'.local/dispatches.jsonl'))?fs.readFileSync(path.join(p.root,'.local/dispatches.jsonl'),'utf8').trim().split('\n').length:0
   const ready=path.join(p.root,'.git/codex/push-readiness.json')
+  return { p, pair, invoke, count, ready }
+}
+
+test('自动可信核验：真实 CLI 新提交走自动事件，同提交签发刷新、无变化复用、失败重试及负面记录刷新', t => {
+  const { p, invoke, count, ready } = automaticRefreshFixture(t)
   let result=invoke('push');assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/由 PR 事件自动触发/);assert.equal(count(),0)
+  p.write('README.md', 'another source commit');p.commit()
+  result=invoke('push');assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/由 PR 事件自动触发/)
+  assert.equal(count(),0,'已有 PR 仍指向旧提交，新源码更新只走自动 synchronize')
   result=invoke('push');assert.equal(result.status,0,result.stderr);assert.equal(count(),0,'无变化推送不重复请求')
   fs.unlinkSync(ready)
   result=invoke('verify');assert.equal(result.status,0,result.stderr);assert.equal(count(),1,'同提交显式验证重新签发后刷新')
@@ -3113,6 +3234,145 @@ else console.log(JSON.stringify({default_branch:'main'}));
   assert.equal(JSON.parse(fs.readFileSync(path.join(p.root,'.local/published.json'))).payload.status,'failed')
   assert.equal(fs.readFileSync(path.join(p.root,'.local/local-failure'),'utf8'),'failed')
 })
+
+test('自动可信核验：同提交推送被拒及请求前后强杀可恢复，旧协议缓存不遮蔽刷新且不改原件或失败锁', t => {
+  const { p, pair, invoke, count, ready } = automaticRefreshFixture(t)
+  const lock = p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', 'preserve failure')
+  const raw = p.write('.local/original.json', 'preserve original')
+  let result = invoke('push')
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(count(), 0, '新分支交给自动 PR 事件')
+
+  fs.unlinkSync(ready)
+  const hook = p.write('.git/hooks/pre-push', '#!/bin/sh\nexit 37\n')
+  fs.chmodSync(hook, 0o755)
+  result = invoke('push')
+  assert.equal(result.status, 1, result.stderr)
+  assert.equal(count(), 1, '推送被拒前，同提交的新记录已经请求核验')
+  assert.ok(fs.existsSync(ready), '缓存只在请求成功之后发布')
+  fs.unlinkSync(hook)
+  result = invoke('push')
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(count(), 1, '推送重试复用已完成的请求，不重复触发')
+
+  for (const [marker, expected] of [['interrupt-before-request', 1], ['interrupt-after-request', 3]]) {
+    fs.unlinkSync(ready)
+    const interruption = p.write('.local/' + marker, 'interrupt')
+    result = invoke('push')
+    assert.equal(result.signal, 'SIGKILL', marker)
+    assert.equal(fs.existsSync(ready), false, '中断不得发布可复用的准备缓存')
+    assert.equal(count(), expected, marker)
+    fs.unlinkSync(interruption)
+    result = invoke('verify')
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(count(), expected + 1, '显式重试补齐请求')
+    result = invoke('push')
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(count(), expected + 1, '补齐后不再次请求')
+  }
+
+  const legacy = JSON.parse(fs.readFileSync(ready, 'utf8'))
+  delete legacy.payload.identity.publicationProtocol
+  legacy.signature = sign(null, Buffer.from(JSON.stringify(legacy.payload)), pair.privateKey).toString('base64')
+  fs.writeFileSync(ready, JSON.stringify(legacy))
+  const beforeLegacy = count()
+  result = invoke('push')
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(count(), beforeLegacy + 1, '旧协议的合法签名缓存不能证明请求已经完成')
+  assert.equal(JSON.parse(fs.readFileSync(ready, 'utf8')).payload.identity.publicationProtocol, 2)
+
+  fs.unlinkSync(ready)
+  const lateFailure = p.write('.local/create-failure-on-request', 'inject')
+  result = invoke('push')
+  assert.equal(result.status, 1, '请求期间的新失败必须阻断准备缓存发布')
+  assert.match(result.stderr, /新增|变化/)
+  assert.equal(fs.existsSync(ready), false)
+  fs.unlinkSync(lateFailure)
+  result = invoke('push')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /本地专项缺失或失效/)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(p.root, '.local/published.json'))).payload.status, 'failed')
+  assert.equal(fs.readFileSync(path.join(p.root, '.local/local-failure'), 'utf8'), 'late failure')
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'preserve failure')
+  assert.equal(fs.readFileSync(raw, 'utf8'), 'preserve original')
+})
+
+for (const [name, stage, action] of [
+  ['请求期间 amend', 'request', 'amend'],
+  ['PR 查询期间 amend', 'query', 'amend'],
+  ['请求期间本地基线变化', 'request', 'base'],
+  ['远端基线变化但本机未 fetch', 'query', 'remote-base'],
+  ['请求期间切换分支', 'request', 'branch'],
+  ['请求期间工具链变化', 'request', 'environment'],
+  ['请求期间 notes 变化', 'request', 'notes'],
+  ['请求期间远端配置变化', 'request', 'remote'],
+  ['请求期间出现未提交修改', 'request', 'dirty']
+]) {
+  test('自动可信核验：' + name + ' 拒绝错绑缓存，恢复后正常签发且保留原记录', t => {
+    const { p, invoke, count, ready } = automaticRefreshFixture(t)
+    let result = invoke('push')
+    assert.equal(result.status, 0, result.stderr)
+    const head = p.git('rev-parse', 'HEAD'), base = p.git('rev-parse', 'refs/remotes/origin/main')
+    const lock = p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', 'preserve failure')
+    const raw = p.write('.local/original.json', 'preserve original')
+    fs.unlinkSync(ready)
+    p.write('.local/publication-mutation.json', { stage, action, target: head })
+    result = invoke('verify')
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /变化|不符|干净提交/)
+    assert.equal(fs.existsSync(ready), false, '不为变化后的身份发布新缓存')
+    const published = JSON.parse(fs.readFileSync(path.join(p.root, '.local/published.json'))).payload
+    assert.equal(published.head, head, '原记录仍属于最初提交')
+    assert.equal(published.base, base, '原记录仍属于最初基线')
+    assert.equal(count(), stage === 'query' ? 0 : 1, '查询阶段已变化则不请求核验')
+
+    if (action === 'base') p.git('update-ref', 'refs/remotes/origin/main', base)
+    if (action === 'branch') p.git('switch', 'feature')
+    if (action === 'environment') fs.unlinkSync(path.join(p.root, '.local/toolchain-version'))
+    if (action === 'notes') p.git('update-ref', '-d', notesRef)
+    if (action === 'remote') p.git('remote', 'set-url', 'origin', path.join(p.root, '.local/cli-remote.git'))
+    if (action === 'dirty') p.git('checkout', '--', 'README.md')
+    // An amended published commit is not a fast-forward. Re-sign it locally;
+    // Git history reconciliation remains separate and never gets a force-push bypass.
+    const retryMode = action === 'amend' ? 'verify' : 'push'
+    result = invoke(retryMode)
+    assert.equal(result.status, 0, result.stderr)
+    const identity = JSON.parse(fs.readFileSync(ready, 'utf8')).payload.identity
+    assert.equal(identity.head, p.git('rev-parse', 'HEAD'))
+    assert.equal(identity.base, p.git('rev-parse', 'refs/remotes/origin/main'))
+    const requests = count()
+    result = invoke(retryMode)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(count(), requests, '正常重试不重复请求')
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'preserve failure')
+    assert.equal(fs.readFileSync(raw, 'utf8'), 'preserve original')
+  })
+}
+
+for (const phase of ['amend-after-request-signing', 'amend-after-cache']) {
+  test('自动可信核验：' + phase + ' 不会把旧记录标为新提交的有效准备', t => {
+    const { p, pair, invoke, ready } = automaticRefreshFixture(t)
+    let result = invoke('push')
+    assert.equal(result.status, 0, result.stderr)
+    const head = p.git('rev-parse', 'HEAD')
+    fs.unlinkSync(ready)
+    p.write('.local/' + phase, 'inject')
+    result = invoke('verify')
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /变化/)
+    const currentHead = p.git('rev-parse', 'HEAD')
+    assert.notEqual(currentHead, head)
+    if (phase === 'amend-after-cache') {
+      const saved = JSON.parse(fs.readFileSync(ready, 'utf8'))
+      assert.equal(saved.payload.identity.head, head, '已落盘缓存仍只属于原身份')
+      assert.throws(() => verifyReadiness(p.root, ready, { ...saved.payload.identity, head: currentHead }, pair.publicKey), /失效/)
+    } else assert.equal(fs.existsSync(ready), false)
+    result = invoke('verify')
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(fs.readFileSync(ready, 'utf8')).payload.identity.head, currentHead)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(p.root, '.local/published.json'))).payload.head, currentHead)
+  })
+}
 
 test('自动本地门禁：真实远端回执入口拦截漏验和错误签名，无本地专项明确不适用，不调用设备', t => {
   const p = processFixture(t)
