@@ -28,7 +28,7 @@ import { audit, auditDependencies, swiftLock } from '../lib/ios-audit.mjs'
 import { assertScriptReport, assertModePhases, requiredModePhases } from '../lib/ios-test-reports.mjs'
 import { checkDefinition, scriptTestFiles } from '../lib/ios-checks.mjs'
 import { requireEvidence, inputHash, controlInputs } from '../lib/ios-verification.mjs'
-import { processCleanup, finishCleanup, descendantGroups } from '../lib/ios-processes.mjs'
+import { processCleanup, finishCleanup, descendantGroups, spawnManaged } from '../lib/ios-processes.mjs'
 import { commandScope } from '../lib/ios-process-scope.mjs'
 import { resolveSimctl } from '../lib/ios-simctl.mjs'
 import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
@@ -1578,6 +1578,43 @@ print('NATIVE_PROCESS_TREE_BOUNDARIES_VERIFIED')
   assert.equal(result.status,0,result.stderr)
   assert.match(result.stdout,/NATIVE_PROCESS_TREE_BOUNDARIES_VERIFIED/)
   assert.deepEqual(fs.readdirSync(cache), [], 'importing the real tool must not produce bytecode')
+})
+
+test('CI 非 Darwin 宿主即使存在 zsh 也使用 Node 放行器，不受 SDK 平台伪装影响', async t => {
+  const p = fixture(t), parent = commandScope(p.root, {})
+  parent.bind(process.pid)
+  const originalType = os.type, originalExists = fs.existsSync
+  let managed, output = ''
+  try {
+    os.type = () => 'Linux'
+    fs.existsSync = file => file === '/bin/zsh' || originalExists(file)
+    try {
+      managed = spawnManaged(process.execPath, ['-e', "console.log('HOST_GATE_OK')"], {
+        cwd: p.root, env: parent.env, detached: true, stdio: ['ignore', 'pipe', 'pipe']
+      }, { root: p.root, graceMs: 0 })
+    } finally {
+      os.type = originalType
+      fs.existsSync = originalExists
+    }
+    const { child } = managed
+    const ended = new Promise((resolve, reject) => {
+      child.once('error', reject); child.once('close', resolve)
+    })
+    child.stdout.on('data', data => { output += data })
+    child.stderr.resume()
+    try {
+      assert.equal(child.spawnfile, process.execPath)
+      assert.equal(await ended, 0)
+      assert.equal(output, 'HOST_GATE_OK\n')
+    } finally {
+      managed.cleanup.finish()
+      await ended
+    }
+  } finally {
+    os.type = originalType
+    fs.existsSync = originalExists
+    parent.finish()
+  }
 })
 
 test('CI 放行帧不等待父流 EOF，半帧和非法帧拒绝，启动轨迹不污染命令输出', {timeout:12000}, async t => {

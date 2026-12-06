@@ -1971,6 +1971,7 @@ test('四小时封装等价只读承接旧完整成功，未知策略和业务�
   assert.ok(equivalentSuiteInputs(p.root,native).includes(oldNative))
   assert.equal(fs.readFileSync, reader); assert.equal(fs.existsSync, exists)
   for (const [file, text] of [[policyFile, current.get(policyFile) + '\nunknown_policy()\n'],
+    ['scripts/lib/ios-processes.mjs', current.get('scripts/lib/ios-processes.mjs').replace("os.type() === 'Darwin'", 'true')],
     ['scripts/ios-release.mjs', current.get('scripts/ios-release.mjs') + '\nunknown_reader()\n'],
     ['scripts/lib/ios-success-path-compat.mjs', current.get('scripts/lib/ios-success-path-compat.mjs') + '\nunknown_reader()\n'],
     ['app/src/baseline.ts', 'export const baseline = 2']]) {

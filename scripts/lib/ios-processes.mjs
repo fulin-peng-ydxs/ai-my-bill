@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import { spawn, spawnSync } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
@@ -20,7 +21,7 @@ export function spawnManaged(program, args, options, { root, graceMs = 10_000 })
   const gated = scope.inherited && graceMs === 0
   let child, cleanup
   try {
-    const shellGate=gated && fs.existsSync('/bin/zsh')
+    const shellGate=gated && os.type() === 'Darwin' && fs.existsSync('/bin/zsh')
     child = spawn(gated ? (shellGate?'/bin/zsh':process.execPath) : program,
       gated ? [...(shellGate?['-f']:[]),fileURLToPath(new URL(shellGate?'./ios-process-launch.sh':'./ios-process-launch.mjs', import.meta.url)), program, ...args] : args,
       { ...options, env: scope.env, stdio: gated ? [...options.stdio, 'pipe', 'pipe'] : options.stdio })
