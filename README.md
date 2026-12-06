@@ -1,8 +1,8 @@
 # 我的账单
 
-仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite。收支录入、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，不需要账号、网站或业务服务器。保留原页面布局和交互。已归档交付版为 0.2.0/build4；0.2.1/build5 免费签名 Release 候选已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，并由用户确认人工业务验收通过，尚未正式归档。
+仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite。收支录入、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，不需要账号、网站或业务服务器。保留原页面布局和交互。当前已归档交付版为 0.2.1/build5，采用免费签名 Release 包；已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，由用户确认人工业务验收通过，并完成最终验收汇总与原包归档。
 
-已交付版本的有数据覆盖升级及独立新装已在隔离的 iPhone 14 Pro Max / iOS 27.0 模拟器验证，包括数据保留、升级后继续写入、新装默认配置及收支持久化回读。本轮报表与容量实现的 1 万条完整容量验收通过，10 万条完整扩展观测完成；其中恢复耗时超出模拟器对照上界，保留为扩展性能观察项，不等同于新候选的 final 集中验收。付费签名仍未验证。范围与完成条件见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)；模拟器结果不补记为历史真机量化或严格 device 汇总通过。历史交付与延期专项从[文档索引](agent-works/README.md#历史归档)追溯。
+已交付版本的有数据覆盖升级及独立新装已在隔离的 iPhone 14 Pro Max / iOS 27.0 模拟器验证，包括数据保留、升级后继续写入、新装默认配置及收支持久化回读。原生 SQLite、完整页面触摸、1 万条完整容量验收及 10 万条完整扩展观测均已纳入本版本 final 集中验收并通过。10 万条恢复性能优化保留为后续事项，付费签名仍未验证。范围与完成条件见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)；模拟器结果不补记为历史真机量化或严格 device 汇总通过。历史交付与延期专项从[文档索引](agent-works/README.md#历史归档)追溯。
 
 ## 离线 iOS App 开发入口
 
@@ -56,7 +56,7 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 在 Mac 上安装匹配的 Xcode 和 iOS SDK 后，运行 `npm run ios:open`，也可直接打开 `app/ios/App/App.xcodeproj`。在 App → Signing & Capabilities 中选择自己的 Team，连接并解锁 iPhone、完成系统要求的信任与开发者模式，然后由 Xcode 构建安装。账号、密码和系统授权只在 Apple/Xcode 界面操作。本次交付采用免费签名，付费日常签名转后续事项；`build:ios-app` 生成未签名产物，不能直接安装。直接通过 Xcode、Device Hub 等安装不会自动更新项目安装登记；后续清理前按[安装登记与设备核对](agent-works/testing/guide.md#安装登记与设备核对)处理。
 
-待验候选位于 `.local/ios/candidates/`，已交付制品及校验清单位于 `.local/ios/releases/`，与 Git 源码和原始备份分开保存，不上传凭据或设备描述文件。开发签名包只适用于描述文件覆盖的设备及有效期；重新构建后核对 Bundle ID 与 Team，优先覆盖安装保留容器。到期无法打开时，在 Mac/Xcode 完成有效签名后覆盖安装，不通过卸载解决；签名身份改变时先使用外部完整备份走迁移恢复。免费账号的有效期以实际 profile 为准，不能假定每次构建都会自动延长。已归档的 0.2.0/build4 原包描述文件有效至 2026-11-30 10:39:12（北京时间）；续签制品的位置及有效期读取本机 `.local/ios/maintenance/signature-renewals.json`，不以原包日期推断手机当前签名。
+待验候选位于 `.local/ios/candidates/`，已交付制品及校验清单位于 `.local/ios/releases/`，与 Git 源码和原始备份分开保存，不上传凭据或设备描述文件。开发签名包只适用于描述文件覆盖的设备及有效期；重新构建后核对 Bundle ID 与 Team，优先覆盖安装保留容器。到期无法打开时，在 Mac/Xcode 完成有效签名后覆盖安装，不通过卸载解决；签名身份改变时先使用外部完整备份走迁移恢复。免费账号的有效期以实际 profile 为准，不能假定每次构建都会自动延长。归档原包的有效期读取对应 `release.json` 的 `profileExpiresAt`；续签制品的位置及有效期读取本机 `.local/ios/maintenance/signature-renewals.json`，不以原包日期推断手机当前签名。
 
 从图标进入后先等待本地账本初始化，成功后显示“记一笔、报表、明细、我的”。新账本可从“选项管理”维护字典，再录入一笔收支并在明细中核对。打开失败保留原账本，沿页面提示重试；不删除数据库解决版本不兼容。
 
@@ -64,7 +64,7 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 ## 版本与候选出包
 
-当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前已归档交付版为 0.2.0/build4；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。版本和构建号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。需要跨主版本时先明确发布决定，按上述机制处理。
+当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前已归档交付版为 0.2.1/build5；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。版本和构建号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。需要跨主版本时先明确发布决定，按上述机制处理。
 
 在仓库根目录准备新一轮发布，然后提交配置与自动同步的 package/lock/Xcode 版本：
 
