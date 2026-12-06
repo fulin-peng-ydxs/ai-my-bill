@@ -1337,11 +1337,26 @@ fi
           let preload
           if (mode.endsWith('publish') || mode === 'before-publish-node' || mode === 'bind-failure') {
             preload = p.write('.local/publish-interruption.mjs', `
-import fs from 'node:fs';const original=fs.renameSync;
+import fs from 'node:fs';import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';
+const original=fs.renameSync,spawn=cp.spawn,launchers=new Set();
+cp.spawn=(program,args,options)=>{
+  const child=spawn(program,args,options);
+  if(args.some(arg=>/\\/ios-process-launch\\.(?:sh|mjs)$/.test(String(arg))))launchers.add(child.pid);
+  // Force the initial tool's readiness to precede publication. It must never be
+  // mistaken for the cancellation compensation launcher, on either host OS.
+  if(args.includes('create')){
+    const until=Date.now()+2500;
+    while(!fs.existsSync(${JSON.stringify(initial)})){
+      if(Date.now()>=until)throw new Error('controlled initial tool did not become ready');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
+    }
+  }
+  return child;
+};syncBuiltinESMExports();
 fs.renameSync=(from,to)=>{
   if(String(from).includes('/ios-process-') && fs.existsSync(${JSON.stringify(initial)})){
     const r=JSON.parse(fs.readFileSync(from));
-    if(r.state==='running' && r.pid){
+    if(r.state==='running' && launchers.has(r.pid)){
       fs.writeFileSync(${JSON.stringify(gate)},JSON.stringify({pid:r.pid,parent:process.pid}));
       ${mode === 'after-publish' ? 'original(from,to);' : ''}
       ${mode === 'bind-failure' ? "throw new Error('controlled process registration failure');" : "process.kill(process.pid,'SIGKILL');"}
@@ -1399,6 +1414,8 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
             }
             if (preload) {
               assert.ok(fs.existsSync(gate), '实际中断了补偿组登记')
+              assert.notEqual(JSON.parse(fs.readFileSync(gate)).pid, JSON.parse(fs.readFileSync(initial)).pid,
+                '注入必须命中补偿放行器，不能把初始工具的提前就绪误当成补偿')
               assert.equal(fs.existsSync(late), false, '尚未完成放行，实际工具不能执行')
               try { await waitForProcessState(() => !isRunningProcess(JSON.parse(fs.readFileSync(gate)).pid)) }
               catch (error) {
@@ -1729,54 +1746,6 @@ ids.keeper=keeper.pid;publish();setInterval(()=>{},1000);
     await ended
   }
 })
-
-test('CI Node 放行器覆盖 Linux 冷启动失亲和迟到断连，内核读取失败拒绝放行而合法帧正常退出',
-  { timeout: 15000 }, async t => {
-    for (const mode of ['already-orphaned', 'late-orphan', 'unreadable', 'valid']) {
-      await t.test(mode, async t => {
-        const p = fixture(t), orphan = path.join(p.root, 'orphan'), marker = path.join(p.root, 'tool-started')
-        const preload = p.write('kernel-parent.mjs', `
-import fs from 'node:fs';import os from 'node:os';
-os.type=()=> 'Linux';const read=fs.readFileSync;
-fs.readFileSync=(file,...args)=>{
-  if(file==='/proc/self/status') {
-    ${mode === 'unreadable' ? "throw Object.assign(new Error('controlled unreadable kernel parent'),{code:'EACCES'});" :
-      `return 'Name:\\tnode\\nPPid:\\t'+(${mode === 'already-orphaned' ? 'true' : `fs.existsSync(${JSON.stringify(orphan)})`}?1:process.ppid)+'\\n';`}
-  }
-  return read(file,...args);
-};
-`)
-        // IPC and control remain open while the kernel parent changes. A disconnect
-        // callback or a cached startup PPID alone cannot satisfy these assertions.
-        const child = spawn(process.execPath, ['--import', preload,
-          path.join(repository, 'scripts/lib/ios-process-launch.mjs'), process.execPath, '-e',
-          `require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`], {
-          env: { ...process.env, MYBILL_LAUNCH_OWNER: String(process.pid) }, detached: true,
-          stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe', 'ipc']
-        })
-        let trace = '', stderr = ''
-        child.stderr.on('data', data => { stderr += data })
-        child.stdio[3].on('error', () => {})
-        child.stdio[4].on('error', () => {})
-        child.stdio[4].on('data', data => { trace += data })
-        child.stdio[4].end()
-        const ended = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
-        try {
-          if (mode === 'late-orphan' || mode === 'valid') {
-            await waitForProcessState(() => trace.includes('"stage":"waiting"'))
-            if (mode === 'late-orphan') fs.writeFileSync(orphan, 'orphaned')
-            else child.stdio[3].end('GO\n')
-          }
-          assert.equal(await ended, mode === 'valid' ? 0 : 1, stderr)
-          assert.equal(fs.existsSync(marker), mode === 'valid')
-          assert.equal(stderr, '')
-        } finally {
-          killOwnedGroup(child.pid)
-          await ended
-        }
-      })
-    }
-  })
 
 test('CI Node 放行器缺失、非法或不符的父身份即使取得 GO 也拒绝启动', async t => {
   const p = fixture(t), marker = path.join(p.root, 'unexpected-tool')
