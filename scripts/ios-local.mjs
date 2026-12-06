@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { git, prepareLocalGate, sealEvidence, publishEnvelope, notesRef, requiredLocalSuites } from './lib/ios-local-delivery.mjs'
+import { git, prepareLocalGate, sealEvidence, publishEnvelope, notesRef, requiredLocalSuites, pushSourceBranch, refreshPullRequest } from './lib/ios-local-delivery.mjs'
 import { registryBlock, registryDocumentation } from './lib/ios-ci-docs.mjs'
 import { createSigner, loadSigner } from './lib/ios-local-signing.mjs'
 import { createPlan, registry } from './lib/ios-ci-plan.mjs'
@@ -54,20 +54,6 @@ function checkStagedRegistry() {
     throw new Error('暂存区的套件生成文档与登记不一致；生成并暂存后再提交。')
 }
 
-/** Refresh an existing PR after a notes-only update. Dispatch runs only the trusted metadata verifier. */
-function refreshPullRequest(config) {
-  const branch = git(root, 'branch', '--show-current')
-  const pulls = JSON.parse(gh(['api', `repos/${config.repository}/pulls?state=open&base=${encodeURIComponent(config.base)}&head=${encodeURIComponent(config.repository.split('/')[0] + ':' + branch)}`]))
-  if (!pulls.length) return
-  if (pulls.length !== 1) throw new Error('存在多个同源 PR，拒绝猜测回执消费目标。')
-  const metadata = JSON.parse(gh(['api', `repos/${config.repository}`]))
-  if (metadata.default_branch !== config.base) {
-    console.log('可信门禁等待目标主线设为默认分支；当前 PR 仍由常规回执消费核验。')
-    return
-  }
-  gh(['workflow', 'run', 'local-evidence.yml', '--repo', config.repository, '--ref', config.base, '-f', 'pr_number=' + pulls[0].number])
-}
-
 function publishDeep(config, prepared) {
   const base = baseSha(config), required = requiredLocalSuites(root, base, git(root, 'rev-parse', 'HEAD'))
   const manual = manualRequirement(root, base)
@@ -86,7 +72,7 @@ function publishDeep(config, prepared) {
   }
   if (failureMessage) {
     let publication
-    try { refreshPullRequest(config) } catch (error) { publication = error }
+    try { refreshPullRequest(root, config) } catch (error) { publication = error }
     const failure = new Error(failureMessage + '；运行 npm run verify:local，仅补缺失专项。')
     throw publication ? new AggregateError([failure, publication], '本地漏验且远端失败刷新受阻') : failure
   }
@@ -114,12 +100,13 @@ const gateCache = (config, write = false) => config.signer?.publicKey ? {
 function preparePublication(config, preparedGate) {
   // Fetch and publish before opening the source push connection. A valid preparation is reused.
   baseSha(config, true)
-  if (!needsPublication(config)) return
-  try { verifyReadiness(root, readinessFile, readinessIdentity(config), config.signer.publicKey); return }
+  if (!needsPublication(config)) return false
+  try { verifyReadiness(root, readinessFile, readinessIdentity(config), config.signer.publicKey); return false }
   catch { /* A cache miss requires real reconciliation; it never clears a negative. */ }
   const gate = preparedGate ?? prepareLocalGate(root, baseSha(config), {cache:gateCache(config,true)})
   const prepared = captureReadiness(root, () => { fs.readFileSync(configFile); fs.readFileSync(path.join(root, 'config/ios-ci.json')); return publishDeep(config, gate) })
   writeReadiness(readinessFile, readinessIdentity(config), prepared.manifest, loadSigner(config.signer), {validUntil:prepared.result.validUntil})
+  return true
 }
 
 async function main() {
@@ -223,16 +210,18 @@ async function main() {
     if (executed) gate = prepareLocalGate(root, base, {cache:gateCache(config,true)})
     if (gate.result.status !== 'passed') throw new Error(gate.result.error)
     readManualAcceptance(root, manualRequirement(root, base), { [config.signer.keyId]: config.signer.publicKey })
-    if (!git(root, 'status', '--porcelain', '--untracked-files=normal')) preparePublication(config, gate)
+    if (!git(root, 'status', '--porcelain', '--untracked-files=normal') && preparePublication(config, gate)) refreshPullRequest(root, config)
     console.log('必需本地专项通过；有效证据已复用。'); return
   }
   if (mode === 'push') {
     const branch = git(root, 'branch', '--show-current')
     if (!branch || branch === config.base) throw new Error('请在功能分支推送，目标主线须通过 PR。')
-    preparePublication(config)
-    git(root, 'push', '--set-upstream', config.remote, 'HEAD:refs/heads/' + branch)
-    refreshPullRequest(config)
-    console.log('功能分支推送完成；已有 PR 的回执核验已请求。'); return
+    const prepared = preparePublication(config)
+    const { updated, refreshed } = pushSourceBranch(root, config, { prepared })
+    console.log(updated ? '功能分支推送完成；可信核验由 PR 事件自动触发，未重复请求。' :
+      refreshed ? '源码未变；已请求本次记录更新的可信核验。' :
+      prepared ? '源码未变；当前没有匹配本提交的 PR，未请求刷新。' : '源码及待刷新记录未变；未重复请求可信核验。')
+    return
   }
   throw new Error('用法：ios-local setup --base BRANCH | status | verify | push。')
 }

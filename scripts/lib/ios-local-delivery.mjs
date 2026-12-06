@@ -25,6 +25,51 @@ export const git = (root, ...args) => execFileSync('git', args, {
   cwd: root, encoding: 'utf8', timeout: args[0] === 'push' ? 0 : 30000,
   killSignal:'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
 }).trim()
+/** Porcelain identifies a real source update without an extra remote query or a second trigger. */
+export function pushSourceBranch(root, config, { prepared = false, refresh = () => refreshPullRequest(root, config) } = {}) {
+  const branch = git(root, 'branch', '--show-current')
+  if (!branch || branch === config.base) throw new Error('请在功能分支推送，目标主线须通过 PR。')
+  const output = git(root, 'push', '--porcelain', '--set-upstream', config.remote, 'HEAD:refs/heads/' + branch)
+  const rows = output.split('\n').map(line => line.split('\t'))
+    .filter(row => row[1] === 'HEAD:refs/heads/' + branch)
+  if (rows.length !== 1 || ![' ', '*', '='].includes(rows[0][0]))
+    throw new Error('无法确认源码推送结果；不重复请求可信核验，请核对远端分支。')
+  const updated = rows[0][0] !== '='
+  const refreshed = !updated && prepared ? refresh() : false
+  return { updated, refreshed }
+}
+
+/** Same-head receipt updates have no PR source event; only those need an explicit metadata refresh. */
+export function refreshPullRequest(root, config, github = args => execFileSync('gh', args, {
+  cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024,
+  stdio: ['ignore', 'pipe', 'pipe']
+}).trim()) {
+  const readiness = path.join(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir'), 'codex/push-readiness.json')
+  const before = fs.existsSync(readiness) ? fs.readFileSync(readiness) : undefined
+  try {
+    const branch = git(root, 'branch', '--show-current'), head = git(root, 'rev-parse', 'HEAD')
+    const pulls = JSON.parse(github(['api', `repos/${config.repository}/pulls?state=open&base=${encodeURIComponent(config.base)}&head=${encodeURIComponent(config.repository.split('/')[0] + ':' + branch)}`]))
+    if (!Array.isArray(pulls)) throw new Error('PR 列表材料无效，未请求刷新。')
+    if (!pulls.length) return false
+    if (pulls.length !== 1) throw new Error('存在多个同源 PR，拒绝猜测回执消费目标。')
+    if (!Number.isSafeInteger(pulls[0].number) || pulls[0].number <= 0 || !/^[a-f0-9]{40}$/.test(pulls[0].head?.sha ?? ''))
+      throw new Error('PR 身份材料无效，未请求刷新。')
+    if (pulls[0].head.sha !== head) return false
+    const metadata = JSON.parse(github(['api', `repos/${config.repository}`]))
+    if (metadata.default_branch !== config.base) throw new Error('可信核验的目标主线必须为默认分支，未请求刷新。')
+    github(['workflow', 'run', 'local-evidence.yml', '--repo', config.repository,
+      '--ref', config.base, '-f', 'pr_number=' + pulls[0].number])
+    return true
+  } catch (error) {
+    // Invalidate only this unchanged derived cache so an explicit retry can refresh
+    // again. Raw results, signed notes and failure ledgers remain untouched.
+    try {
+      if (before && fs.existsSync(readiness) && fs.readFileSync(readiness).equals(before)) fs.unlinkSync(readiness)
+    } catch (invalidation) { throw new AggregateError([error, invalidation], '可信刷新失败且推送快验缓存失效处理失败') }
+    throw error
+  }
+}
+
 const catalogDirectory = root => path.join(root, '.local/ios/tmp/ai-agent/ios-ci-local-index')
 const catalogEntries = formalAttempts
 const definition = suite => { const { name, reasons, ...value } = suite; return digest(value) }
