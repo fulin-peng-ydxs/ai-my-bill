@@ -12,6 +12,8 @@ import { assertEvidenceTerminal } from './ios-evidence-terminal.mjs'
 import { formalAttempts, assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
 import { assertCommonFailureBarrier, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
 import { verifiedCompilerProofs, compilerStageRepairs, withCompilerFailures, compilerFailures } from './ios-compiler-proofs.mjs'
+import { measuredStageProofs } from './ios-local-gate.mjs'
+import { formalTouchOwner, uiPreparationProofs, formalUiPreparation, uiPreparationRepairs } from './ios-ui-preparation-proofs.mjs'
 
 const read = file => {
   if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) throw new Error('最终验收必须读取普通原件。')
@@ -54,6 +56,13 @@ export function verifyFinalCandidate(root, input, production, {
     sources.set(suite.name, { receipt, result })
   }
   assertEngineeringFailureBarrier(root, engineeringSources, currentInput)
+  const touch = sources.get('touch'), owner = touch && formalTouchOwner(root, touch.result)
+  const owners = owner && new Set([owner])
+  const preparation = owner ? uiPreparationProofs(root, currentInput, actualEnvironment,
+    partials.rows.filter(row => owner === JSON.stringify([row.measurement.runId, row.measurement.simulatorId])), partials.caseInputs)
+    : { proofs: [], barriers: {}, failures: {} }
+  const touchStages = formalUiPreparation(touch && measuredStageProofs(definitions.touch, touch.result), preparation.proofs, owner)
+  const preparationRepairs = [...touchStages.repairs]
   // Final covers all registered UI cases. Later local failures still block, even if the old summary is green.
   for (const [name, definition] of Object.entries(definitions)) {
     if (definition.kind !== 'ui' && !(definition.kind === 'full' && definition.mode === 'ios-smoke')) continue
@@ -61,14 +70,18 @@ export function verifyFinalCandidate(root, input, production, {
     if (!source) throw new Error('最终验收缺少完整触摸或原生结果。')
     // Reuse the same narrowly scoped, later-execution repair as local gates. Keep all
     // business/device failures and the original final report untouched.
-    const failures = compilerStageRepairs(
-      withCompilerFailures(root,partialFailureStatus(root, { name, ...definition }, actualEnvironment, partials),
-        {name,...definition},currentInput,compilerNegatives), compilers, currentInput, {name,...definition})
+    const failures = uiPreparationRepairs(compilerStageRepairs(
+      withCompilerFailures(root,partialFailureStatus(root, { name, ...definition }, actualEnvironment,
+        definition.kind === 'ui' && owners ? { ...partials, preparationOwners: owners } : partials),
+        {name,...definition},currentInput,compilerNegatives), compilers, currentInput, {name,...definition}),
+      definition.kind === 'ui' ? preparation.proofs : [], currentInput,
+      definition.kind === 'ui' ? preparation.barriers : {}, definition.kind === 'ui' ? preparation.failures : {})
+    preparationRepairs.push(...failures.repairs.filter(proof => proof.sharedPreparation))
     commonRepairs.push(...failures.repairs.filter(proof => proof.sharedCompiler)
       .map(proof => ({ suite: definition.kind === 'ui' ? 'touch' : 'native-sqlite', ...proof })))
+    const stages = definition.kind === 'ui' ? touchStages.stages : measuredStageProofs(definition, source.result)
     for (const [target, time] of Object.entries(failures.failureTimes)) {
-      const provedAt = target.startsWith('case/') ? source.receipt.startedAt : Math.max(0,
-        ...source.result.timings.filter(phase => phase.status === 'passed' && phase.coverage?.includes(target)).map(phase => phase.startedAt))
+      const provedAt = target.startsWith('case/') ? source.receipt.startedAt : stages[target] ?? 0
       if (!(provedAt > time)) throw new Error('最终验收后存在未消除失败：' + target)
     }
   }
@@ -113,6 +126,8 @@ export function verifyFinalCandidate(root, input, production, {
   return {
     directory: path.relative(root, directory), plan: plan.id, resultHash: digest(original),
     source: plan.source, productionInput: production.input, environment: actualEnvironment, completeCandidate: true,
+    ...(preparationRepairs.length ? { preparationRepairs: [...new Map(preparationRepairs.map(proof =>
+      [JSON.stringify([proof.target, proof.run]), proof])).values()] } : {}),
     ...(commonRepairs.length ? { commonRepairs: [...new Map(commonRepairs.map(proof =>
       [JSON.stringify([proof.suite, proof.target, proof.run]), proof])).values()] } : {})
   }

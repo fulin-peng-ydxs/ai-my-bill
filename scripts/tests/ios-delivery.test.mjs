@@ -212,6 +212,19 @@ const temporary = t => {
   return root
 }
 
+test('完整触摸读取已验证阶段，不要求局部扁平字段且不把 hosted 安装扩成 runner', () => {
+  const proofs = measuredStageProofs({ kind: 'full', mode: 'ios-touch' }, {
+    mode: 'ios-touch', status: 'passed', timings: [
+      { stage: 'install', status: 'passed', startedAt: 100, coverage: ['native-install/App/Debug'] },
+      { stage: 'test', status: 'passed', startedAt: 110, coverage: ['native-startup/DictionaryTouch/Release'] },
+      { stage: 'check', status: 'passed', startedAt: 120, coverage: ['native-readback/DictionaryTouch/Release'] },
+      { stage: 'initialize', status: 'failed', startedAt: 130, coverage: ['native-initialize/DictionaryTouch/Release'] }
+    ]
+  })
+  assert.deepEqual(proofs, { 'native-install/App/Debug': 100,
+    'native-startup/DictionaryTouch/Release': 110, 'native-readback/DictionaryTouch/Release': 120 })
+})
+
 test('UI 准备扫描保留全部更新失败，只验证补足阶段所需的最新成功来源', t => {
   const root = temporary(t), input = 'a'.repeat(64), env = { sdk: 'fixture' }
   const id = 'DictionaryUITests/DictionaryTouchTests/test00EightOriginalEntries'
