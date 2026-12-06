@@ -9,7 +9,7 @@ import { registry, selectSuites, createPlan, digest } from '../lib/ios-ci-plan.m
 import { testOnlyDependencyChange as classifyDependencyChange, nativeDependencyInput } from '../lib/ios-dependency-inputs.mjs'
 import { uiSourceScope, uiScopePolicyInput } from '../lib/ios-ui-dependencies.mjs'
 import { caseMeasurement, caseMeasurements, suiteMeasurement } from '../lib/ios-execution-inputs.mjs'
-import { controlInputs, inputHash, requireEvidence, requireEvidenceSet, readState, beginFull } from '../lib/ios-verification.mjs'
+import { controlInputs, inputHash, requireEvidence, requireEvidenceSet, readState, beginFull, recordLocal, needsPhaseRepair } from '../lib/ios-verification.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
 import { captureCommonChecks, readCommonChecks, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
 import { verifyFinalCandidate } from '../lib/ios-release-final.mjs'
@@ -20,7 +20,9 @@ import { automaticLocalGate, rememberLocalResult } from '../lib/ios-local-delive
 import { requiredModePhases } from '../lib/ios-test-reports.mjs'
 import { nativeCases } from '../lib/ios-debug.mjs'
 import { checkDefinition } from '../lib/ios-checks.mjs'
-import { standaloneCompilerProofs } from '../lib/ios-compiler-proofs.mjs'
+import { standaloneCompilerProofs, compilerInput, registerCompilerAttempt, verifiedCompilerProofs } from '../lib/ios-compiler-proofs.mjs'
+import { partialMeasurement, registerPartial, finishPartialMeasurement } from '../lib/ios-local-measurement.mjs'
+import { partialRuns } from '../lib/ios-local-partials.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 import { selection } from '../lib/ios-debug.mjs'
 import { dependencyUsage } from '../lib/ios-dependency-usage.mjs'
@@ -955,8 +957,12 @@ test('公共检查：更新的同输入失败不能被复用时间刷新，实�
   assert.ok(readState(p.root).localFailures.controlled, '保留失败历史，不删锁伪造成功')
 })
 
-function finalFixture(t) {
+function finalFixture(t, { partialCompiler = false } = {}) {
   const p = fixture(t), git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: p.root, encoding: 'utf8' }).trim()
+  if (partialCompiler) {
+    fs.cpSync(path.join(repository, 'scripts/lib'), path.join(p.root, 'scripts/lib'), { recursive: true })
+    p.write('app/native-tests/scenarios.json', [])
+  }
   p.write('.gitignore', '.local/\n')
   git('init', '-q')
   git('add', '.')
@@ -1103,6 +1109,38 @@ function compilerProof(p, time, name = 'compiler', check = 'app-build') {
     ownerPid: process.pid, startedAt: time - 1, finishedAt: time + 21,
     check: { run: relative, name: check, inputHash: input } })
   return { relative, invocation }
+}
+
+function partialCompilerProof(p, time, keys, name = 'partialcompiler') {
+  const relative = '.local/ios/tmp/ai-agent/ios-debug-' + name
+  const run = path.join(p.root, relative, 'run-repair')
+  const context = { kind: 'ios-debug', schema: 1, state: 'closed', appId: 'com.mybill.offline',
+    runId: randomUUID(), simulatorId: randomUUID() }
+  context.name = '我的账单调试-' + context.runId
+  p.write(relative + '/test-context.json', context)
+  fs.chmodSync(path.join(p.root, relative, 'test-context.json'), 0o600)
+  const invocation = { run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-invocation-' + name) }
+  const selected = selection('--case', 'NativeTests/NativeSqliteTests/testBundledEntryAndNativeSqliteBridge', [])
+  const measured = { ...partialMeasurement(p.root, selected, JSON.stringify(p.environment),
+    { context }, invocation), startedAt: time }
+  registerPartial(p.root, run, measured)
+  const runRelative = path.relative(p.root, run)
+  p.write(runRelative + '/local-measurement.json', measured)
+  p.write(runRelative + '/test.log', "Test Case '-[NativeTests.NativeSqliteTests testBundledEntryAndNativeSqliteBridge]' passed\nExecuted 1 test, with 0 failures\n")
+  const result = { scope: 'partial', status: 'passed', configuration: 'Debug',
+    requested: { kind: 'case', name: selected.cases[0] }, executedCases: selected.cases,
+    inputHash: inputHash(p.root), environment: measured.environment,
+    runId: context.runId, simulatorId: context.simulatorId, completedAt: time + 10,
+    coverage: ['case/' + selected.cases[0], ...keys], timings: keys.map((key, index) => ({
+      stage: key === 'check/resources/source' ? 'check' : 'build', status: 'passed', coverage: [key],
+      startedAt: time + index + 1, finishedAt: time + index + 2,
+      log: p.write(runRelative + '/compiler-' + index + '.log', '** TEST BUILD SUCCEEDED **\n') })) }
+  result.measurementSeal = finishPartialMeasurement(p.root, run, selected, result)
+  p.write(runRelative + '/result.json', result)
+  p.write(path.relative(p.root, invocation.run) + '/result.json', { scope: 'invocation', mode: 'debug run',
+    status: 'passed', cleanupCompleted: true, ownerPid: process.pid, startedAt: time - 1, finishedAt: time + 11 })
+  recordLocal(p.root, run, result)
+  return { run, relative: runRelative, result, measured, invocation }
 }
 
 test('公共编译修复：当前独立构建可承接归档编译失败并登记来源，不承接单测或失败外层', t => {
@@ -1367,6 +1405,7 @@ test('公共工程登记：最终归档同样拒绝工程新失败，不改旧�
 function nativeConsumerFixture(t) {
   const p = commonFixture(t)
   fs.cpSync(path.join(repository, 'scripts/lib'), path.join(p.root, 'scripts/lib'), { recursive: true })
+  p.write('app/native-tests/scenarios.json', [])
   const config = JSON.parse(fs.readFileSync(path.join(p.root, 'config/ios-ci.json')))
   config.rules = [{ paths: ['app/src/sample.ts'], suites: ['native-sqlite'] }]
   p.write('config/ios-ci.json', config)
@@ -1492,6 +1531,111 @@ test('显式本地核验保留最小编译修复：新独立构建承接公共�
   assert.equal(gate.status, 'passed', gate.error)
   assert.equal(gate.suites.find(s => s.suite === 'native-sqlite').commonRepairs[0].run, proof.relative)
   assert.ok(readState(p.root).localFailures.build)
+})
+
+test('封存局部编译修复贯穿本地门禁、公共复用与缓存选择，不额外重编且不清历史失败', t => {
+  const p = nativeConsumerFixture(t), now = Date.now(), key = 'native-build/App/Debug'
+  p.result.startedAt = now - 6000
+  p.result.finishedAt = now - 5800
+  p.result.timings.forEach(phase => { phase.startedAt = now - 6000; phase.finishedAt = now - 5900 })
+  const coverageFile = p.result.timings.find(phase => phase.coverage.includes('check/app-coverage')).report
+  const coverageDirectory = path.dirname(coverageFile)
+  fs.writeFileSync(coverageFile, JSON.stringify(coverageReport(p.root,
+    JSON.parse(fs.readFileSync(path.join(coverageDirectory, 'coverage-final.json'))),
+    JSON.parse(fs.readFileSync(path.join(coverageDirectory, 'coverage-summary.json'))))))
+  p.result.commonChecks = captureCommonChecks(p.root, p.result)
+  saveCommon(p, p.directory, p.result)
+  p.produce('before-partial-repair', now - 6000)
+  const current = inputHash(p.root)
+  for (const [check, target] of [['native-build', key], ['app-build', 'check/app-build']]) {
+    registerCompilerAttempt(p.root, path.join(p.root, '.local/ios/tmp/ai-agent/ios-check-old' + check.replaceAll('-', '')), {
+      compilerInput: compilerInput(p.root, check), inputHash: current, check, options: {},
+      coverage: [target], startedAt: now - 4000
+    })
+  }
+  const repair = partialCompilerProof(p, now - 2000, [key, 'check/app-build'])
+  const bytes = fs.readFileSync(path.join(repair.run, 'result.json'))
+  const gate = localGate(p.root, p.expected, p.input, { reuse: true, readEnvironment: () => p.environment })
+  assert.equal(gate.status, 'passed', JSON.stringify(gate))
+  assert.ok(gate.suites.find(s => s.suite === 'native-sqlite').repairs.some(item => item.run === repair.relative))
+  assert.equal(needsPhaseRepair(p.root, key, JSON.stringify(p.environment)), false)
+  const common = readCommonChecks(p.root, p.directory)
+  assert.ok(common.repairs.some(item => item.run === repair.relative && item.target === 'check/app-build'))
+  const precondition = requireEvidenceSet(p.root, [path.join(p.root, p.directory)], current, JSON.stringify(p.environment))
+  const implicit = precondition.find(item => item.run === repair.run)
+  assert.ok(implicit)
+  assert.ok(implicit.result.coverage.every(target => target.startsWith('check/') || target.startsWith('native-build/')))
+  assert.ok(!implicit.result.coverage.some(target => target.startsWith('case/')))
+  fs.appendFileSync(path.join(p.root, 'app/ios/App/UITests/DictionaryTouchTests.swift'), '\n// unrelated UI change\n')
+  assert.equal(needsPhaseRepair(p.root, key, JSON.stringify(p.environment)), false)
+  assert.ok(verifiedCompilerProofs(p.root, inputHash(p.root), p.environment).some(proof => proof.stages[key]))
+  registerCompilerAttempt(p.root, path.join(p.root, '.local/ios/tmp/ai-agent/ios-check-newfailure'), {
+    compilerInput: compilerInput(p.root, 'native-build'), inputHash: inputHash(p.root), check: 'native-build', options: {},
+    coverage: [key], startedAt: now - 1000
+  })
+  assert.equal(needsPhaseRepair(p.root, key, JSON.stringify(p.environment)), true)
+  assert.equal(verifiedCompilerProofs(p.root, inputHash(p.root), p.environment).some(proof => proof.stages[key]), false)
+  assert.deepEqual(fs.readFileSync(path.join(repair.run, 'result.json')), bytes)
+  assert.ok(Object.keys(readState(p.root).localFailures).length >= 3)
+})
+
+test('最终归档使用同一封存局部编译修复；取消、缺失日志、旧阶段和新失败仍拒绝', t => {
+  const p = finalFixture(t, { partialCompiler: true })
+  const now = Date.now(), key = 'native-build/App/Debug'
+  registerCompilerAttempt(p.root, path.join(p.root, '.local/ios/tmp/ai-agent/ios-check-finalold'), {
+    compilerInput: compilerInput(p.root, 'native-build'), inputHash: inputHash(p.root), check: 'native-build', options: {},
+    coverage: [key], startedAt: now - 400
+  })
+  const repair = partialCompilerProof(p, now - 300, [key])
+  p.options.snapshot = () => partialRuns(p.root)
+  const archived = verifyFinalCandidate(p.root, p.directory, p.production, p.options)
+  assert.ok(archived.commonRepairs.some(item => item.run === repair.relative && item.target === key))
+  const terminalFile = path.join(repair.invocation.run, 'result.json')
+  const terminal = JSON.parse(fs.readFileSync(terminalFile)), original = fs.readFileSync(path.join(repair.run, 'result.json'))
+  for (const patch of [{ status: 'failed' }, { cancelled: true }, { status: 'running' },
+    { cleanupCompleted: false }, { cleanupCompleted: undefined }]) {
+    fs.writeFileSync(terminalFile, JSON.stringify({ ...terminal, ...patch }))
+    assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /失败/)
+  }
+  fs.writeFileSync(terminalFile, JSON.stringify(terminal))
+  const log = repair.result.timings[0].log, logBytes = fs.readFileSync(log)
+  fs.unlinkSync(log)
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /失败/)
+  fs.writeFileSync(log, logBytes)
+  const cached = { ...repair.result, timings: [] }
+  cached.measurementSeal = finishPartialMeasurement(p.root, repair.run,
+    selection('--case', cached.requested.name, []), cached)
+  fs.writeFileSync(path.join(repair.run, 'result.json'), JSON.stringify(cached))
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /失败/)
+  fs.writeFileSync(path.join(repair.run, 'result.json'), original)
+  registerCompilerAttempt(p.root, path.join(p.root, '.local/ios/tmp/ai-agent/ios-check-finalnew'), {
+    compilerInput: compilerInput(p.root, 'native-build'), inputHash: inputHash(p.root), check: 'native-build', options: {},
+    coverage: [key], startedAt: now - 200
+  })
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /失败/)
+  assert.deepEqual(fs.readFileSync(path.join(repair.run, 'result.json')), original)
+})
+
+test('局部编译不能用迟到完成或缓存修复时间覆盖新失败，完整前置与缓存选择按实际阶段拦截', t => {
+  const p = nativeConsumerFixture(t), now = Date.now(), key = 'native-build/App/Debug'
+  registerCompilerAttempt(p.root, path.join(p.root, '.local/ios/tmp/ai-agent/ios-check-stagefailure'), {
+    compilerInput: compilerInput(p.root, 'native-build'), inputHash: inputHash(p.root), check: 'native-build', options: {},
+    coverage: [key], startedAt: now - 400
+  })
+  const old = partialCompilerProof(p, now - 500, [key])
+  old.result.completedAt = now - 200
+  old.result.measurementSeal = finishPartialMeasurement(p.root, old.run,
+    selection('--case', old.result.requested.name, []), old.result)
+  fs.writeFileSync(path.join(old.run, 'result.json'), JSON.stringify(old.result))
+  const terminalFile = path.join(old.invocation.run, 'result.json')
+  const terminal = JSON.parse(fs.readFileSync(terminalFile))
+  fs.writeFileSync(terminalFile, JSON.stringify({ ...terminal, finishedAt: now - 199 }))
+  recordLocal(p.root, old.run, old.result)
+  assert.equal(verifiedCompilerProofs(p.root, inputHash(p.root), p.environment).some(proof => proof.stages[key]), false)
+  assert.equal(needsPhaseRepair(p.root, key, JSON.stringify(p.environment)), true)
+  const proof = requireEvidence(p.root, old.run, inputHash(p.root), JSON.stringify(p.environment))
+  assert.throws(() => beginFull(p.root, 'ios-smoke', proof, 'stage-window', process.pid,
+    { inputHash: inputHash(p.root), environment: JSON.stringify(p.environment) }), /需要新成功证据/)
 })
 
 test('依赖用途修复：import.meta.resolve 别名、解构与赋值消费保留实际构建依赖', t => {

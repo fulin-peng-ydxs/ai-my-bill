@@ -42,7 +42,7 @@ function fixtureEquivalence(before, after, targets, withinBudget, cache) {
       const batch = names.slice(index, index + 32)
       const parsed = JSON.parse(execFileSync('python3', ['-B', pythonParser.pathname], {
         input: JSON.stringify({ source, modes: batch, companions: {} }), encoding: 'utf8', killSignal: 'SIGKILL',
-        timeout: Math.ceil(withinBudget()),
+        timeout: 30000,
         maxBuffer: 4 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe']
       }))
       if (parsed.projections?.length !== batch.length) return undefined
@@ -84,7 +84,7 @@ function compute(root, ids, current, {
   const readGit = args => {
     withinBudget()
     return git ? git(args) : execFileSync('git', args, { cwd: root, encoding: 'utf8',
-      timeout: withinBudget(), killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
+      timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'] })
   }
   const empty = () => ({ cases: {}, projections: [] })
@@ -218,7 +218,7 @@ export function semanticSwiftEvidence(root, ids, current, options) {
       return { cases: {}, projections: [] }
     const text = fs.readFileSync(source, 'utf8')
     const fixtureText = fs.existsSync(path.join(root, fixture)) ? fs.readFileSync(path.join(root, fixture), 'utf8') : undefined
-    const git = options?.git ?? (args => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: deadline.remaining(), killSignal: 'SIGKILL',
+    const git = options?.git ?? (args => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL',
       maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }))
     if (fs.realpathSync(git(['rev-parse', '--show-toplevel']).trim()) !== fs.realpathSync(root))
       return { cases: {}, projections: [] }

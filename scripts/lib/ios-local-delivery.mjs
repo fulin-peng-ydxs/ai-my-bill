@@ -1,15 +1,16 @@
-import { createExecutionDeadline } from './ios-execution-policy.mjs'
-import { captureReadiness, assertReadinessManifest } from './ios-push-readiness.mjs'
+import { captureReadiness, assertReadinessManifest, writeReadiness, verifyReadiness } from './ios-push-readiness.mjs'
+import { contentHash } from './ios-cache.mjs'
 import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { randomUUID, sign, verify, createPublicKey } from 'node:crypto'
-import { createPlan, requiredLocalFromPolicies, remoteSuite, digest, changeContents } from './ios-ci-plan.mjs'
+import { createPlan, requiredLocalFromPolicies, remoteSuite, digest, changeContents, deliveryMetadataPath } from './ios-ci-plan.mjs'
 import { localGate } from './ios-local-gate.mjs'
 import { resultsDirectory, executeGroup } from './ios-ci-run.mjs'
 import { writeJson } from './ios-verification.mjs'
-import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
+import { selection } from './ios-debug.mjs'
+import { equivalentCaseInputs, equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { verifyManualAcceptance, manualRequirement, readManualAcceptance } from './ios-manual-acceptance.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { leaseArtifact, finishArtifact, registerResultBundles } from './ios-artifacts.mjs'
@@ -21,7 +22,7 @@ const read = file => {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 export const git = (root, ...args) => execFileSync('git', args, {
-  cwd: root, encoding: 'utf8', timeout: args[0] === 'push' ? createExecutionDeadline().remaining() : 30000,
+  cwd: root, encoding: 'utf8', timeout: args[0] === 'push' ? 0 : 30000,
   killSignal:'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
 }).trim()
 const catalogDirectory = root => path.join(root, '.local/ios/tmp/ai-agent/ios-ci-local-index')
@@ -84,6 +85,9 @@ export function automaticLocalGate(root, base, options = {}) {
   let primary, result
   try {
     writeJson(path.join(directory, 'ci-plan.json'), plan)
+    const requestedCases = [...new Set(plan.localRequired.filter(s => s.kind === 'ui').flatMap(s =>
+      selection(s.case ? '--case' : '--scenario', s.case ?? s.scenario, []).cases))]
+    if (requestedCases.length) equivalentCaseInputs(root, requestedCases)
     const rows = plan.localRequired.length ? catalogEntries(root) : []
     const directories = new Set(), missing = [], barriers = {}
     for (const suite of plan.localRequired) {
@@ -128,14 +132,44 @@ export function automaticLocalGate(root, base, options = {}) {
 
 // Capabilities are process-local and issued only by the real deep verifier. JSON cannot supply one.
 const preparedGates = new WeakMap()
+const requiredInputs = plan => plan.localRequired.map(({ reasons, ...suite }) => ({
+  suite, input: plan.measurementScopes?.[suite.name] ?? plan.measurementInput
+}))
 export function prepareLocalGate(root, base, options = {}) {
-  let environment
+  const { cache, readOnly = false, ...gateOptions } = options
   const probe = options.readEnvironment ?? nativeEnvironment
-  const captured = captureReadiness(root, () => automaticLocalGate(root, base, {
-    ...options, readEnvironment: () => (environment = probe())
-  }))
-  const gate = captured.result
-  preparedGates.set(gate, {root,base,manifest:captured.manifest,digest:digest(gate),environment,probe})
+  // HEAD binds the publication, not the measurement. A new commit can reuse the
+  // same adjudication only while every observed input/negative/owner stays exact.
+  const identity = { base, verifier: contentHash(root, ['scripts/lib', 'scripts/ios-local.mjs',
+    'scripts/ios-ci.mjs', 'config/ios-ci.json', 'app/package-lock.json', '.nvmrc']) }
+  let environment, gate, manifest
+  if (cache) {
+    try {
+      const saved = verifyReadiness(root, cache.file, identity, cache.publicKey)
+      if (saved.gate?.result?.status !== 'passed') throw new Error('缓存不是完整通过。')
+      if (saved.gate.environment && digest(probe()) !== digest(saved.gate.environment)) throw new Error('工具链变化。')
+      const plan = createPlan(root, 'pull-request', { base })
+      if (digest(requiredInputs(plan)) !== digest(requiredInputs(saved.gate.plan))) throw new Error('必需范围或执行输入变化。')
+      gate = { ...saved.gate, plan, result: { ...saved.gate.result, plan: plan.id, source: plan.source } }
+      environment = saved.gate.environment
+      manifest = saved.manifest
+    } catch { /* A miss revalidates raw evidence, never resets negatives or signs a guessed result. */ }
+  }
+  if (!gate) {
+    if (readOnly) throw new Error('没有当前有效的深核缓存；运行 verify:local 核对实际缺项。状态查询不会扫描历史或启动设备。')
+    const captured = captureReadiness(root, () => automaticLocalGate(root, base, {
+      ...gateOptions, readEnvironment: () => (environment = probe())
+    }))
+    gate = captured.result
+    // createPlan reads delivery documentation to bind the current source identity.
+    // Recompute that identity on every hit rather than deep-scanning old reports
+    // when documentation changes. Actual suite inputs are compared above, so a
+    // document genuinely consumed by the App cannot disappear from validation.
+    manifest = captured.manifest.filter(row => !deliveryMetadataPath(row.file))
+    if (cache && gate.result.status === 'passed') writeReadiness(cache.file, identity, manifest,
+      typeof cache.privateKey === 'function' ? cache.privateKey() : cache.privateKey, { gate: { ...gate, environment } })
+  }
+  preparedGates.set(gate, {root,base,manifest,digest:digest(gate),environment,probe})
   return gate
 }
 function consumePreparedGate(root, base, gate) {

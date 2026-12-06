@@ -3,7 +3,7 @@ import os from 'node:os'
 import { spawn, spawnSync } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
-import { roundBudgetMs, createExecutionDeadline, executionTimeout } from './ios-execution-policy.mjs'
+import { createExecutionDeadline, executionTimeout } from './ios-execution-policy.mjs'
 import { commandScope } from './ios-process-scope.mjs'
 
 /** 清理失败追加到原执行原因之后，不能以 finally 的异常覆盖超时、取消或命令失败。 */
@@ -17,7 +17,7 @@ export function finishCleanup(cleanup, primary, options) {
 
 /** 登记在放行补偿工具之前完成；每次外层调用建立独立范围，内层只继承自己的父登记。 */
 export function spawnManaged(program, args, options, { root, graceMs = 10_000 }) {
-  const scope = commandScope(root, createExecutionDeadline(roundBudgetMs, { env: options.env ?? process.env }).env)
+  const scope = commandScope(root, createExecutionDeadline(undefined, { env: options.env ?? process.env }).env)
   const gated = scope.inherited && graceMs === 0
   let child, cleanup
   try {
@@ -180,14 +180,14 @@ export function processCleanup(pid, { graceMs = 10_000, scope } = {}) {
 }
 
 /** 不捕获到内存的大日志；超时/取消先通知原执行器清理，再限时终止进程组。 */
-export async function runCommand(root, program, args, log, timeoutMs = roundBudgetMs,
+export async function runCommand(root, program, args, log, timeoutMs = Infinity,
   { cleanupGraceMs = 10_000, acceptExit, signal, env = process.env } = {}) {
   // 受控进程回归只缩短清理宽限；正式调用保留默认值，不提供 CLI/环境覆盖或延长预算。
   if (!Number.isSafeInteger(cleanupGraceMs) || cleanupGraceMs < 0 || cleanupGraceMs > 10_000)
     throw new Error('CI 清理宽限必须为 0 至 10000 毫秒。')
   if (signal?.aborted) throw Object.assign(new Error('CI 命令在启动前已取消。'), {code:'IOS_CANCELLED'})
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new Error('命令执行预算必须为正整数。')
-  const deadline = createExecutionDeadline(roundBudgetMs, { env })
+  if (timeoutMs !== Infinity && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)) throw new Error('命令执行预算必须为正整数。')
+  const deadline = createExecutionDeadline(undefined, { env })
   const fd = fs.openSync(log, 'wx', 0o600)
   let child,
     timer,
@@ -214,7 +214,7 @@ export async function runCommand(root, program, args, log, timeoutMs = roundBudg
       cleanup = managed.cleanup
       child.once('error', reject)
       child.once('close', (code) => resolve(code))
-      timer = setTimeout(() => {
+      if (Number.isFinite(commandBudget)) timer = setTimeout(() => {
         if (cancelled || timedOut) return
         timedOut = true
         cleanup?.stop()

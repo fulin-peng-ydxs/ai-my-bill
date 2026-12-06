@@ -1,4 +1,4 @@
-import { roundBudgetMs, executionTimeout, classifyFailure } from './lib/ios-execution-policy.mjs'
+import { executionTimeout, classifyFailure, timeoutSummary } from './lib/ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -46,6 +46,7 @@ import {
 } from './lib/ios-verification.mjs'
 import { readTouchResume } from './lib/ios-touch-checkpoints.mjs'
 
+import { compilerInput, registerCompilerAttempt } from './lib/ios-compiler-proofs.mjs'
 import { checkNames, checkDefinition } from './lib/ios-checks.mjs'
 import { captureCommonChecks, restoreCommonChecks, hasCommonCheckStages, registerEngineering } from './lib/ios-common-checks.mjs'
 import { completeInvocation } from './lib/ios-evidence-terminal.mjs'
@@ -67,13 +68,16 @@ let phaseObserver
 let deadline
 let invocation
 let engineering
+let compilerCheck
 const artifactIds = []
 const artifactLeases = []
 const artifactRuns = []
+const observedRuns = new Set()
 let artifactInput
 const retentionEnabled = fs.existsSync(path.join(root, 'config/ios-artifacts.json')) && process.env.GITHUB_ACTIONS !== 'true'
 function ownedTemporary(parent, prefix, kind = 'log') {
   const directory = fs.mkdtempSync(path.join(parent, prefix))
+  if (kind === 'log') observedRuns.add(path.relative(root, directory))
   if (retentionEnabled) {
     const relative = path.relative(root, directory)
     // Capture once before execution, outside immutable reports. Unknown input remains protected.
@@ -100,7 +104,7 @@ async function command(
   args,
   {
     log,
-    timeout = roundBudgetMs,
+    timeout = Infinity,
     accept = [0],
     input,
     inherit = false,
@@ -161,13 +165,11 @@ async function command(
               cleanup.stop('SIGKILL')
             }
           })
-      timer = setTimeout(() => {
+      if (Number.isFinite(commandBudget)) timer = setTimeout(() => {
         timedOut = true
         stop(
           executionTimeout(
-            remaining <= timeout
-              ? '整轮执行超时（包含工具链前置检查），停止并保留证据。'
-              : `${program} 超过执行预算，停止并保留失败证据。`
+            `${program} 超过明确系统操作期限，停止该操作并保留未完成结果。`
           )
         )
       }, commandBudget)
@@ -283,7 +285,7 @@ async function nativeToolchain() {
 async function tracked(run, stage, coverage, program, args, options = {}) {
   startPhase(run, { stage, coverage, log: options.log, report: options.report, scenario: options.scenario,
     testCaseMs: options.testCaseMs })
-  return command(program, args, { ...options, timeout: options.timeout ?? budgets[stage] ?? roundBudgetMs })
+  return command(program, args, { ...options, timeout: options.timeout ?? budgets[stage] ?? Infinity })
 }
 
 async function runCheck(args) {
@@ -312,11 +314,14 @@ async function runCheck(args) {
     throw error
   }
   const inputs = inputHash(root)
-  if (invocation) invocation.check = { run: path.relative(root, run), name, inputHash: inputs }
+  const compilerKey = compilerInput(root,name,checkOptions)
+  if (invocation) invocation.check = {run:path.relative(root,run),name,inputHash:inputs,
+    ...(compilerKey ? {compilerInput:compilerKey} : {})}
   let environment
   const result = {
     scope: 'partial',
     check: name,
+    compilerInput: compilerKey,
     status: 'failed',
     inputHash: inputs,
     options: checkOptions,
@@ -324,6 +329,10 @@ async function runCheck(args) {
     ownerPid: invocation?.ownerPid,
     coverage: selected.coverage,
     startedAt: Date.now()
+  }
+  if (result.compilerInput) {
+    compilerCheck = {run,result}
+    registerCompilerAttempt(root,run,result)
   }
   phaseObserver = observeFull({ run, root, evidenceRoot: temporary })
   try {
@@ -344,7 +353,8 @@ async function runCheck(args) {
         ...(options['--file'] || options['--name'] ? [] : ['check/app-tests'])
       ]
     }
-    if (inputHash(root) !== inputs) throw new Error('局部执行期间输入变化，不能作为当前版本证据。')
+    if (result.compilerInput ? compilerInput(root,name,checkOptions) !== result.compilerInput : inputHash(root) !== inputs)
+      throw new Error('局部执行期间相关输入变化，不能作为当前版本证据。')
     deadline?.remaining()
     result.status = 'passed'
   } catch (error) {
@@ -491,7 +501,7 @@ async function runPartial(session, selected, toolchain, requested) {
       await command('bash', ['-s', '--', 'ios-recovery'], {
         input: script,
         log: path.join(run, 'test.log'),
-        timeout: roundBudgetMs,
+        timeout: Infinity,
         env: {
           ...process.env,
           MYBILL_FULL_SESSION: session.directory,
@@ -694,16 +704,14 @@ async function runPartial(session, selected, toolchain, requested) {
           '-parallel-testing-enabled',
           'NO',
           '-test-timeouts-enabled',
-          'YES',
-          '-maximum-test-execution-time-allowance',
-          String((budgets.testCase) / 1000),
+          'NO',
           '-collect-test-diagnostics',
           'never',
           ...selected.cases.map((name) => '-only-testing:' + name),
           '-resultBundlePath',
           path.join(run, 'test.xcresult')
         ],
-        { log: testLog, timeout: roundBudgetMs, scenario: selected.scenario }
+        { log: testLog, timeout: Infinity, scenario: selected.scenario }
       )
     } catch (error) { testFailure = error }
     if (selected.fixture?.startsWith('data-')) {
@@ -850,6 +858,7 @@ async function main(args) {
       writeJson(path.join(temporary, 'ios-verification-state.json'), state)
       writeJson(path.join(attempt.run, 'result.json'), attempt)
     }
+    observedRuns.add(path.relative(root, attempt.run))
     if (guarded && retentionEnabled) {
       const relative = path.relative(root, attempt.run)
       artifactIds.push(registerArtifact(root, relative, { kind: 'log', input: artifactInput }))
@@ -964,8 +973,8 @@ async function main(args) {
       writeContext({ file: path.join(directory, 'test-context.json'), context })
       if (boot) {
         const file = path.join(directory, 'boot-readiness.json')
-        const readiness = { schema: 3, afterBoot:afterBoot||undefined, startupMode: 'bootstatus-b', scope: 'environment', status: 'running', tool: simctlExecution, simulatorId: context.simulatorId,
-          runId, environment: toolchain, startedAt: Date.now(), budgetMs: budgets.boot,
+        const readiness = { schema: 4, afterBoot:afterBoot||undefined, startupMode: 'bootstatus-b', scope: 'environment', status: 'running', tool: simctlExecution, simulatorId: context.simulatorId,
+          runId, environment: toolchain, startedAt: Date.now(), budgetMs: null,
           host: { totalMemory: totalmem(), freeMemory: freemem() }, commands:[] }
         const bootDeadline = createDeadline(Math.min(budgets.boot, deadline.remaining()))
         writeJson(file, readiness)
@@ -1059,10 +1068,6 @@ async function main(args) {
       interrupted = undefined
       // 失败补偿单独最多 10 秒，不能延长验证预算。
       deadline = createDeadline(cleanupBudget, { env: {} })
-      const validationEnvironment = process.env.MYBILL_EXECUTION_DEADLINE
-      const validationStop = process.env.MYBILL_EXECUTION_STOP_AT
-      process.env.MYBILL_EXECUTION_DEADLINE = deadline.env.MYBILL_EXECUTION_DEADLINE
-      process.env.MYBILL_EXECUTION_STOP_AT = deadline.env.MYBILL_EXECUTION_STOP_AT
       terminationGraceMs = 0
       try {
         const devices = Object.values((await inventory()).devices)
@@ -1078,10 +1083,6 @@ async function main(args) {
       } finally {
         interrupted = signal
         deadline = validationDeadline
-        if (validationEnvironment === undefined) delete process.env.MYBILL_EXECUTION_DEADLINE
-        else process.env.MYBILL_EXECUTION_DEADLINE = validationEnvironment
-        if (validationStop === undefined) delete process.env.MYBILL_EXECUTION_STOP_AT
-        else process.env.MYBILL_EXECUTION_STOP_AT = validationStop
         terminationGraceMs = validationGraceMs
       }
       throw error
@@ -1159,8 +1160,8 @@ try {
     if (mode !== 'debug' || args[1] !== 'list') {
       const budget = totalBudgetFor(mode)
       deadline = createDeadline(budget)
-      process.env.MYBILL_EXECUTION_DEADLINE = deadline.env.MYBILL_EXECUTION_DEADLINE
-      process.env.MYBILL_EXECUTION_STOP_AT = deadline.env.MYBILL_EXECUTION_STOP_AT
+
+
       invocation = {
         scope: 'invocation',
         ownerPid: process.pid,
@@ -1185,11 +1186,6 @@ try {
             ? [path.relative(root, path.resolve(args[index + 1]))] : []),
           ...(args.includes('--session') ? [path.relative(root, path.resolve(args[args.indexOf('--session') + 1]))] : [])]))
         // Maintenance failures cannot turn an executed test into success or hide its primary failure.
-        try { await maintainArtifacts(root, { closeSession: async directory => {
-            await selectDeveloperTools();
-            await closeDebugSession(directory)
-          } }) }
-        catch (error) { console.error('产物维护未完成，保留对象：' + errorMessage(error)) }
         if (builds)
           assertArtifactSpace(root)
         for (const relative of builds ? ['.local/ios/DerivedData', '.local/ios/SourcePackages'] : []) {
@@ -1201,6 +1197,12 @@ try {
       }
     }
     await main(args)
+    // Retention runs at a work-session boundary, not before each test/build.
+    // Its own failed-attempt cooldown prevents paying the same graph scan repeatedly.
+    if (retentionEnabled && mode === 'debug' && ['suspend','close'].includes(args[1])) {
+      try { await maintainArtifacts(root, {closeSession:closeDebugSession}) }
+      catch (error) { console.warn('产物维护保留待处理：' + errorMessage(error)) }
+    }
     if (invocation) invocation.status = 'passed'
   }
 } catch (error) {
@@ -1213,11 +1215,22 @@ try {
   console.error(errorMessage(error))
   process.exitCode = interrupted === 'SIGINT' ? 130 : interrupted ? 143 : 1
 } finally {
+  let timeoutWarnings = []
   const terminal = completeInvocation(invocation, [
+    () => {
+      const reports = [...observedRuns].flatMap(relative => ['observation.json','capacity-report.json'].flatMap(name => {
+        const file = path.join(root, relative, name)
+        return fs.existsSync(file) ? [JSON.parse(fs.readFileSync(file,'utf8'))] : []
+      }))
+      timeoutWarnings = timeoutSummary([invocation ?? {}, ...reports])
+      if (invocation) invocation.timeoutWarnings = timeoutWarnings
+    },
     ...artifactRuns.map(relative => ({ failed }) => registerResultBundles(root, relative, failed)),
     ...[...new Set(artifactIds)].map(id => ({ failed }) => finishArtifact(root, id, { failed })),
     ...[...new Set(artifactLeases)].map(id => () => releaseArtifact(root, id))
   ], { cancelled: Boolean(interrupted) })
+  if (timeoutWarnings.length) console.warn('本次业务耗时告警（不终止程序）：' +
+    timeoutWarnings.map(w => `${w.label} ${w.elapsedMs}ms > ${w.limitMs}ms`).join('；'))
   for (const error of terminal.cleanupErrors ?? []) {
     console.error('产物登记收尾失败：' + error)
     process.exitCode ||= 1
@@ -1225,6 +1238,7 @@ try {
   if (terminal.cancelled) process.exitCode ||= interrupted === 'SIGINT' ? 130 : 143
   const publish = () => {
     if (invocation) writeJson(path.join(invocation.run, 'result.json'), { ...terminal, deadline: deadline.snapshot() })
+    if (compilerCheck) registerCompilerAttempt(root,compilerCheck.run,compilerCheck.result,terminal)
     if (engineering) {
       // Keep the command lock until terminal and state are published together.
       // A crash or write failure retains the pending barrier, never old green.

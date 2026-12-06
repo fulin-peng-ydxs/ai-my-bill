@@ -31,7 +31,7 @@ npm run debug:ios-app -- check --check app-tests --file src/domain/money.spec.ts
 
 后三个入口已包含公共工程检查，同一轮无需再单独运行 `check:app`。完整入口的来源、失败锁与重复执行限制见[局部调试流程](agent-works/testing/guide.md#原生局部调试与完整验收)。交互、外观和容量复核的场景与预算见[专项选择](agent-works/testing/guide.md#ios-交互与容量复核)，不因一般修改自动执行完整验收。
 
-在功能分支首次运行以下命令安装本仓库 hook；`verify:local` 显式补齐缺失或失效的本地专项，`push:local` 在 Git 推送连接前深度核验并发布签名回执；`pre-push` 仅快速核对准备材料，缺失或失效时拒绝直接推送并提示该入口。普通提交与推送不会自行启动模拟器。
+在功能分支首次运行以下命令安装本仓库 hook；`verify:local` 显式补齐缺失或失效的本地专项，`status:local` 只查看当前有效深核缓存，未知时先运行 `verify:local`；`push:local` 在 Git 推送连接前复用有效深核或核对实际缺口并发布签名回执；`pre-push` 仅快速核对准备材料，缺失或失效时拒绝直接推送并提示该入口。普通提交与推送不会自行启动模拟器。
 
 ```bash
 npm run setup:local -- --base codex/offline-ios-app
@@ -94,7 +94,7 @@ npm run release:ios -- promote "$REVIEW_DIRECTORY" "$RELEASE_PR" --final "$FINAL
 npm run release:ios -- verify "$RELEASE_DIRECTORY"
 ```
 
-`candidate` 输出 `.local/ios/candidates/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`，在干净提交上核验版本、资源及真实签名，不等待 PR、不自动安装或启动模拟器。构建预算 20 分钟，取消清理另有最多 10 秒宽限；失败保留 pending 诊断。`personal` 保存签名 App/xcarchive；付费路径由 Xcode 实际导出 IPA 并核验，付费账号真实出包仍待实测。
+`candidate` 输出 `.local/ios/candidates/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`，在干净提交上核验版本、资源及真实签名，不等待 PR、不自动安装或启动模拟器。普通构建不设程序整轮时限；Agent 任务时限与业务耗时告警遵循[验证规范](agent-works/testing/guide.md#原生局部调试与完整验收)。取消清理仍有最多 10 秒宽限，失败保留 pending 诊断。`personal` 保存签名 App/xcarchive；付费路径由 Xcode 实际导出 IPA 并核验，付费账号真实出包仍待实测。
 
 `install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，先完成[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)，再交由用户业务验收。收到用户实际反馈后写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
 

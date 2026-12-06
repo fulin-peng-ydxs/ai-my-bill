@@ -1,45 +1,51 @@
 import { performance } from 'node:perf_hooks'
 
-export const roundBudgetMs = 4 * 60 * 60 * 1000
-export const deadlineVariable = 'MYBILL_EXECUTION_DEADLINE'
-const stopVariable = 'MYBILL_EXECUTION_STOP_AT'
+// No program-wide task timer. The agent owns the two-hour task limit.
+// Infinity preserves existing call signatures without installing an execution timer.
 
-export function executionTimeout(message = '整轮执行超时，停止并保留未完成状态。') {
+export function executionTimeout(message = '系统操作期限已到，保留未完成状态。') {
   return Object.assign(new Error(message), { code: 'IOS_EXECUTION_TIMEOUT', category: 'execution-timeout' })
 }
 
-/** The inherited wall deadline is a ceiling; elapsed time is measured monotonically locally. */
-export function createExecutionDeadline(budgetMs = roundBudgetMs, {
+/** Only explicit system protocols (cleanup/interruption) have a terminating timer.
+ * Old whole-round environment variables are deliberately ignored and not forwarded.
+ */
+export function createExecutionDeadline(budgetMs = Infinity, {
   now = () => performance.now(), wallNow = Date.now, env = process.env
 } = {}) {
-  if (!Number.isSafeInteger(budgetMs) || budgetMs < 1 || budgetMs > roundBudgetMs)
-    throw new Error('执行预算必须为正整数且不超过四小时。')
-  const started = now(), wall = wallNow(), inherited = env[deadlineVariable]
-  if (inherited !== undefined && (!/^\d+$/.test(inherited) || !Number.isSafeInteger(Number(inherited))))
-    throw new Error('继承的执行截止时间无效。')
-  const expiresAt = Math.min(wall + budgetMs, inherited === undefined ? Infinity : Number(inherited))
-  const inheritedStop = env[stopVariable]
-  if (inheritedStop !== undefined && (!/^\d+$/.test(inheritedStop) || !Number.isSafeInteger(Number(inheritedStop)) ||
-      inherited === undefined || Number(inheritedStop) > Number(inherited))) throw new Error('继承的收尾预留时间无效。')
-  const stopAt = Math.min(expiresAt, inheritedStop === undefined
-    ? expiresAt - (budgetMs === roundBudgetMs ? 10000 : 0) : Number(inheritedStop))
-  const allowed = Math.max(0, expiresAt - wall)
-  const workBudgetMs = Math.max(0, stopAt - wall)
-  const snapshot = () => ({ budgetMs: allowed, elapsedMs: Math.max(0, now() - started), expiresAt })
-  return {
-    snapshot,
-    env: { ...env, [deadlineVariable]: String(expiresAt), [stopVariable]: String(stopAt) },
-    cleanupRemaining() {
-      const left = Math.min(allowed - snapshot().elapsedMs, expiresAt - wallNow())
-      if (left <= 0) throw executionTimeout('整轮截止，无剩余收尾时间；保留归属材料。')
-      return Math.ceil(left)
-    },
-    remaining() {
-      const left = Math.min(workBudgetMs - snapshot().elapsedMs, stopAt - wallNow())
-      if (left <= 0) throw executionTimeout()
-      return Math.ceil(left)
-    }
+  if (budgetMs !== Infinity && (!Number.isSafeInteger(budgetMs) || budgetMs < 1))
+    throw new Error('系统期限必须为正整数。')
+  const started = now(), wall = wallNow(), expiresAt = wall + budgetMs
+  const environment = { ...env }
+  delete environment.MYBILL_EXECUTION_DEADLINE
+  delete environment.MYBILL_EXECUTION_STOP_AT
+  const remaining = () => {
+    const left = Math.min(budgetMs - Math.max(0, now() - started), expiresAt - wallNow())
+    if (left <= 0) throw executionTimeout()
+    return Math.ceil(left)
   }
+  return {
+    env: environment,
+    snapshot: () => ({ budgetMs: Number.isFinite(budgetMs) ? budgetMs : null,
+      elapsedMs: Math.max(0, now() - started), expiresAt: Number.isFinite(expiresAt) ? expiresAt : null }),
+    remaining,
+    cleanupRemaining: remaining
+  }
+}
+
+/** Business latency is an observation, never a command cancellation or a success assertion. */
+export function latencyWarning(label, elapsedMs, limitMs) {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0 || !Number.isFinite(limitMs) || limitMs <= 0)
+    throw new Error('业务计时或期限无效。')
+  return elapsedMs > limitMs ? { category: 'business-timeout', label, elapsedMs, limitMs } : undefined
+}
+
+/** Summarize only this invocation's observed warnings; synthetic/old history is not scanned. */
+export function timeoutSummary(reports) {
+  const warnings = reports.flatMap(report => [...(report.timeoutWarnings ?? []),
+    ...(report.performance?.timeoutWarnings ?? []),
+    ...(report.timings ?? []).flatMap(phase => phase.timeoutWarnings ?? [])])
+  return [...new Map(warnings.map(warning => [JSON.stringify(warning), warning])).values()]
 }
 
 /** Keep correctness, measured performance and unfinished execution independent. */

@@ -11,7 +11,7 @@ import { validateCapacityPartial } from './ios-capacity-evidence.mjs'
 import { assertEvidenceTerminal } from './ios-evidence-terminal.mjs'
 import { formalAttempts, assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
 import { assertCommonFailureBarrier, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
-import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-proofs.mjs'
+import { verifiedCompilerProofs, compilerStageRepairs, withCompilerFailures, compilerFailures } from './ios-compiler-proofs.mjs'
 
 const read = file => {
   if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) throw new Error('最终验收必须读取普通原件。')
@@ -38,7 +38,8 @@ export function verifyFinalCandidate(root, input, production, {
   const commonRepairs = []
   const engineeringSources = []
   const currentInput = inputHash(root)
-  const compilers = standaloneCompilerProofs(root, currentInput)
+  const compilers = verifiedCompilerProofs(root, currentInput, actualEnvironment, { snapshot: partials })
+  const compilerNegatives = compilerFailures(root,currentInput)
   const definitions = registry(root).suites
   for (const suite of plan.suites.filter(item => ['engineering', 'full', 'scenario'].includes(item.kind))) {
     const receipt = read(path.join(directory, suite.name, 'receipt.json'))
@@ -61,7 +62,8 @@ export function verifyFinalCandidate(root, input, production, {
     // Reuse the same narrowly scoped, later-execution repair as local gates. Keep all
     // business/device failures and the original final report untouched.
     const failures = compilerStageRepairs(
-      partialFailureStatus(root, { name, ...definition }, actualEnvironment, partials), compilers, currentInput)
+      withCompilerFailures(root,partialFailureStatus(root, { name, ...definition }, actualEnvironment, partials),
+        {name,...definition},currentInput,compilerNegatives), compilers, currentInput, {name,...definition})
     commonRepairs.push(...failures.repairs.filter(proof => proof.sharedCompiler)
       .map(proof => ({ suite: definition.kind === 'ui' ? 'touch' : 'native-sqlite', ...proof })))
     for (const [target, time] of Object.entries(failures.failureTimes)) {

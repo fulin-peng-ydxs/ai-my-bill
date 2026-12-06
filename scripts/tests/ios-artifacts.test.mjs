@@ -261,13 +261,14 @@ test('执行时重算到期与容量，不执行预览中的未来删除，也�
   assert.ok(planArtifactCleanup(p.root, { now: Date.now() + 20 * day }).selected.some(r => r.id === id))
 })
 
-test('有界清理未完成批次在下一命令续作，不被每天一次的记录阻塞', async t => {
+test('有界清理未完成保留进度，普通命令不反复扫描，显式 gc 可继续', async t => {
   const p = fixture(t)
   for (let i = 0; i < 21; i++) p.managed('batch' + i)
   const first = await maintainArtifacts(p.root, { force: true })
   assert.equal(first.deleted.length, 20);
   assert.equal(first.remaining, 1)
-  const second = await maintainArtifacts(p.root)
+  assert.equal((await maintainArtifacts(p.root)).skipped, true)
+  const second = await maintainArtifacts(p.root, { force: true })
   assert.equal(second.deleted.length, 1);
   assert.equal(second.remaining, 0)
   assert.equal(planArtifactCleanup(p.root).rows.length, 0)
@@ -413,7 +414,7 @@ test('真实 release accept 入口先保护当前过期候选，即使后续参�
   assert.equal(JSON.parse(fs.readFileSync(indexFile)).records[0].state, 'ready')
 })
 
-test('无关轻量检查不续租闲置构建缓存，真实 CLI 维护后仍可完成该检查', t => {
+test('无关轻量检查不续租闲置构建缓存，真实 CLI 不调度全图维护且仍可完成检查', t => {
   const p = fixture(t)
   fs.rmSync(path.dirname(p.lock), { recursive: true })
   hashableProject(p)
@@ -433,7 +434,8 @@ test('无关轻量检查不续租闲置构建缓存，真实 CLI 维护后仍可
   const result = spawnSync(process.execPath, ['scripts/ios-app.mjs', 'debug', 'check', '--check', 'resources', '--target', 'source'],
     { cwd: p.root, encoding: 'utf8', timeout: 15000, env: { ...process.env, GITHUB_ACTIONS: 'false' } })
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(fs.existsSync(path.join(p.root, '.local/ios/DerivedData')), false)
+  assert.equal(fs.existsSync(path.join(p.root, '.local/ios/DerivedData')), true)
+  assert.equal(fs.existsSync(path.join(p.root, '.local/ios/maintenance/last-cleanup.json')), false)
 })
 
 test('过时成功只回收登记附件，原报告、日志、失败锁和显式交付引用逐字保留', async t => {
@@ -558,8 +560,10 @@ test('资源包检查先租用实际缓存，source 不续租；不构建、不�
     const evidence = /^EVIDENCE=(.+)$/m.exec(result.stdout)?.[1]
     assert.ok(evidence, result.stdout)
     assert.match(fs.readFileSync(path.join(evidence, 'check.log'), 'utf8'), /RESOURCE_PACKAGE_VERIFIED/)
-    assert.equal(fs.existsSync(path.join(p.root, '.local/ios/DerivedData')), target !== 'source')
-    assert.equal(fs.existsSync(path.join(p.root, '.local/ios/SourcePackages')), false, '只保护实际资源输入，不扩大到依赖缓存')
+    assert.equal(fs.existsSync(path.join(p.root, '.local/ios/DerivedData')), true)
+    assert.equal(fs.existsSync(path.join(p.root, '.local/ios/SourcePackages')), true, '检查不触发 GC')
+    const after = JSON.parse(fs.readFileSync(file)).records
+    assert.equal(after.find(r => r.path.endsWith('SourcePackages')).usedAt, index.records.find(r => r.path.endsWith('SourcePackages')).usedAt, '无关缓存不续租')
     const records = JSON.parse(fs.readFileSync(file)).records
     assert.ok(records.every(row => row.state !== 'active'))
   }
@@ -757,4 +761,16 @@ test('当前文档及归档中的显式本地证据引用保护原件，不扩�
   await applyArtifactCleanup(p.root, plan)
   assert.ok(fs.existsSync(path.join(documented.directory, 'test.log')))
   assert.equal(fs.existsSync(neighbor.directory), false)
+})
+
+test('维护计划失败仍记录冷却，保留原失败资料，显式修复后才能继续', async t => {
+  const p=fixture(t), row=p.managed('cooldown')
+  const file=p.write('.local/ios/tmp/ai-agent/ios-verification-state.json','invalid failure ledger')
+  await assert.rejects(maintainArtifacts(p.root,{force:true}))
+  const record=JSON.parse(fs.readFileSync(path.join(p.root,'.local/ios/maintenance/last-cleanup.json')))
+  assert.equal(record.status,'failed')
+  assert.ok(record.attemptedAt>0)
+  assert.equal((await maintainArtifacts(p.root)).skipped,true)
+  assert.ok(fs.existsSync(row.directory))
+  assert.equal(fs.readFileSync(file,'utf8'),'invalid failure ledger')
 })

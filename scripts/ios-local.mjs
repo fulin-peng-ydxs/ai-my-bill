@@ -1,12 +1,11 @@
 import { nativeEnvironment } from './lib/ios-evidence-inputs.mjs'
 import { captureReadiness, writeReadiness, verifyReadiness } from './lib/ios-push-readiness.mjs'
-import { createExecutionDeadline, executionTimeout } from './lib/ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { git, automaticLocalGate, prepareLocalGate, sealEvidence, publishEnvelope, notesRef, requiredLocalSuites } from './lib/ios-local-delivery.mjs'
+import { git, prepareLocalGate, sealEvidence, publishEnvelope, notesRef, requiredLocalSuites } from './lib/ios-local-delivery.mjs'
 import { registryBlock, registryDocumentation } from './lib/ios-ci-docs.mjs'
 import { createSigner, loadSigner } from './lib/ios-local-signing.mjs'
 import { createPlan, registry } from './lib/ios-ci-plan.mjs'
@@ -41,8 +40,7 @@ function previousHook(config, hook, args, input) {
   const file = path.resolve(root, config.previousHooks, hook)
   if (!fs.existsSync(file)) return
   try { fs.accessSync(file, fs.constants.X_OK) } catch { return }
-  const child = spawnSync(file, args, { cwd: root, input, timeout:createExecutionDeadline().remaining(), killSignal:'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'inherit'] })
-  if (child.error?.code === 'ETIMEDOUT') throw executionTimeout('既有 Git hook 耗尽整轮执行预算：' + hook)
+  const child = spawnSync(file, args, { cwd: root, input, killSignal:'SIGKILL', stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'inherit'] })
   if (child.error || child.status !== 0) throw new Error('既有 Git hook 拒绝：' + hook)
 }
 
@@ -71,7 +69,7 @@ function refreshPullRequest(config) {
 }
 
 function publishDeep(config, prepared) {
-  const base = baseSha(config, true), required = requiredLocalSuites(root, base, git(root, 'rev-parse', 'HEAD'))
+  const base = baseSha(config), required = requiredLocalSuites(root, base, git(root, 'rev-parse', 'HEAD'))
   const manual = manualRequirement(root, base)
   let failureMessage, validUntil
   if (required.length || manual.required) {
@@ -84,7 +82,7 @@ function publishDeep(config, prepared) {
     })
     const published = publishEnvelope(root, config.remote, envelope, { [config.signer.keyId]: config.signer.publicKey })
     validUntil = published.issuedAt + 7 * 86400000
-    if (envelope.payload.status !== 'passed') failureMessage = manualError || '本地专项缺失或失效：' + required.map(s => s.name).join(', ')
+    if (envelope.payload.status !== 'passed') failureMessage = manualError || '本地专项缺失或失效：' + envelope.payload.suites.filter(s => s.status !== 'passed').map(s => s.name).join(', ')
   }
   if (failureMessage) {
     let publication
@@ -108,21 +106,26 @@ function needsPublication(config) {
   const base = baseSha(config), head = git(root, 'rev-parse', 'HEAD')
   return requiredLocalSuites(root, base, head).length > 0 || manualRequirement(root, base, head).required
 }
+const gateCache = (config, write = false) => config.signer?.publicKey ? {
+  file: path.join(gitDirectory, 'codex/deep-readiness.json'), publicKey: config.signer.publicKey,
+  ...(write ? {privateKey:()=>loadSigner(config.signer)} : {})
+} : undefined
+
 function preparePublication(config, preparedGate) {
   // Fetch and publish before opening the source push connection. A valid preparation is reused.
   baseSha(config, true)
   if (!needsPublication(config)) return
   try { verifyReadiness(root, readinessFile, readinessIdentity(config), config.signer.publicKey); return }
   catch { /* A cache miss requires real reconciliation; it never clears a negative. */ }
-  const prepared = captureReadiness(root, () => { fs.readFileSync(configFile); fs.readFileSync(path.join(root, 'config/ios-ci.json')); return publishDeep(config, preparedGate) })
+  const gate = preparedGate ?? prepareLocalGate(root, baseSha(config), {cache:gateCache(config,true)})
+  const prepared = captureReadiness(root, () => { fs.readFileSync(configFile); fs.readFileSync(path.join(root, 'config/ios-ci.json')); return publishDeep(config, gate) })
   writeReadiness(readinessFile, readinessIdentity(config), prepared.manifest, loadSigner(config.signer), {validUntil:prepared.result.validUntil})
 }
 
 async function main() {
   if (process.env.GITHUB_ACTIONS === 'true') throw new Error('本地开发/签名入口不能在远端运行。')
-  const deadline = createExecutionDeadline()
-  process.env.MYBILL_EXECUTION_DEADLINE = deadline.env.MYBILL_EXECUTION_DEADLINE
-  process.env.MYBILL_EXECUTION_STOP_AT = deadline.env.MYBILL_EXECUTION_STOP_AT
+
+
   const [mode, ...args] = process.argv.slice(2)
   if (mode === 'setup') {
     if (args.length !== 2 || args[0] !== '--base' || !/^[\w][\w./-]*$/.test(args[1]) || args[1].includes('..'))
@@ -184,7 +187,13 @@ async function main() {
   }
   if (args.length) throw new Error('该本地命令不接受额外参数。')
   if (mode === 'status') {
-    const base = baseSha(config), result = automaticLocalGate(root, base).result, manual = manualRequirement(root, base)
+    const base = baseSha(config), manual = manualRequirement(root, base)
+    let result
+    try { result = prepareLocalGate(root, base, {cache:gateCache(config),readOnly:true}).result }
+    catch (error) {
+      result = {status:'not-verified',error:errorMessage(error),suites:requiredLocalSuites(root,base,git(root,'rev-parse','HEAD'))
+        .map(suite=>({suite:suite.name,status:'unchecked'}))}
+    }
     result.manualAcceptance = { required: manual.required, status: manual.required ? 'pending' : 'not-required' }
     try {
       readManualAcceptance(root, manual, { [config.signer.keyId]: config.signer.publicKey })
@@ -198,12 +207,12 @@ async function main() {
   }
   if (mode === 'verify') {
     const base = baseSha(config, true)
-    let gate = prepareLocalGate(root, base)
+    let gate = prepareLocalGate(root, base, {cache:gateCache(config,true)})
     let executed = false
     for (const name of gate.missing) {
       const coverage = gate.result.suites.find(row => row.suite === name)
       if (coverage?.proofs?.length) throw new Error('专项已有有效局部证据，不自动重复整组：' + name +
-        '；仅补缺项及其必要前置：' + coverage.missingCases.join(', '))
+        '；仅补缺项及其必要前置：' + [...(coverage.missingCases ?? []), ...(coverage.missingPreparation ?? [])].join(', '))
       const plan = createPlan(root, name), directory = resultsDirectory(root, '.local/ios/tmp/ai-agent/ios-ci-local-' + randomUUID(), true)
       writeJson(path.join(directory, 'ci-plan.json'), plan)
       executed = true
@@ -211,7 +220,7 @@ async function main() {
       const result = reconcile(root, directory)
       if (result.status !== 'passed') throw new Error('本地专项未通过：' + name)
     }
-    if (executed) gate = prepareLocalGate(root, base)
+    if (executed) gate = prepareLocalGate(root, base, {cache:gateCache(config,true)})
     if (gate.result.status !== 'passed') throw new Error(gate.result.error)
     readManualAcceptance(root, manualRequirement(root, base), { [config.signer.keyId]: config.signer.publicKey })
     if (!git(root, 'status', '--porcelain', '--untracked-files=normal')) preparePublication(config, gate)

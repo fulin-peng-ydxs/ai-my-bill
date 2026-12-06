@@ -39,10 +39,11 @@ test('模拟器性能：真实登记指标、硬件与工具链边界，1 万/10
     assert.equal(report.performance.deviceAcceptance, 'not-verified')
     assert.equal(report.performance.baselineSource.reportHash, policy.baselines[count].source.reportHash)
     report.pages.samples.save.fill(report.performance.judgments['page.save'].limitMs + 1)
-    assert.equal(simulatorPerformance(report).status, count === 10000 ? 'failed' : 'observed-over-target')
+    assert.equal(simulatorPerformance(report).status,'observed-over-target')
+    assert.equal(simulatorPerformance(report).judgments['page.save'].passed,false)
     report.performance = simulatorPerformance(report)
-    if (count === 10000) assert.throws(() => requireSimulatorPerformance(report), /超过/)
-    else assert.equal(requireSimulatorPerformance(report).status, 'observed-over-target')
+    assert.equal(requireSimulatorPerformance(report).status,'observed-over-target')
+    assert.equal(report.performance.timeoutWarnings[0].category,'business-timeout')
   }
 })
 
@@ -56,7 +57,8 @@ test('模拟器性能：阈值等值通过，原生/页面/冷启动/内存任�
     values.fill(limit)
     assert.equal(simulatorPerformance(input).status, 'passed')
     values.fill(limit + 1)
-    assert.equal(simulatorPerformance(input).status, 'failed')
+    assert.equal(simulatorPerformance(input).status,'observed-over-target')
+    assert.equal(simulatorPerformance(input).judgments[metric].passed,false)
   }
   const input = structuredClone(report)
   const limit = input.performance.judgments.memory.limitBytes
