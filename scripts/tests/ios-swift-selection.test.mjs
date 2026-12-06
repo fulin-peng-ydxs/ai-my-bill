@@ -120,3 +120,20 @@ test('真实横竖屏用例中的局部键盘闭包不扩散其他 UI 专项', (
   assert.notEqual(swiftSelectionInput(before, 'test51IosKeyboardNavigation'), swiftSelectionInput(after, 'test51IosKeyboardNavigation'))
   assert.equal(swiftSelectionInput(before, 'test00DebugKeyboardReady'), swiftSelectionInput(after, 'test00DebugKeyboardReady'))
 })
+
+test('安全输入的局部回读闭包只命中数据管理，不扩散字典或其他页面', () => {
+  const root = new URL('../../', import.meta.url).pathname
+  const before = fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+  const after = before.replace('安全输入回读超出原窗口', '安全输入回读已超出原窗口')
+  const withoutReadback = before.replace(/^        let expectLength = \{ \(expected: Int\) in\n[\s\S]*?^        \}\n/m, '')
+    .replace(/^        expectLength\([^\n]*\)\n/gm, '')
+  assert.notEqual(before, after)
+  assert.notEqual(withoutReadback, before)
+  for (const pair of [{ before: withoutReadback, after: before }, { before, after }]) {
+    const changes = new Map([[file, pair]])
+    const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })
+    assert.deepEqual(suites.filter(suite => !remoteSuite(suite)).map(suite => suite.name), ['ui-data-management'])
+    assert.equal(swiftSelectionInput(pair.before, 'test44DataCsv'), swiftSelectionInput(pair.after, 'test44DataCsv'))
+    assert.ok(suites.some(suite => suite.name === 'native-build'))
+  }
+})

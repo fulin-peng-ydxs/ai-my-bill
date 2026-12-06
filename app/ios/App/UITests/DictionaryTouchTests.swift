@@ -1813,28 +1813,28 @@ final class DictionaryTouchTests: XCTestCase {
         let text = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@",prefix)).firstMatch
         XCTAssertTrue(text.waitForExistence(timeout: 10), "未显示数据操作结果：" + prefix)
     }
-    private func expectSecureLength(_ field: XCUIElement, _ expected: Int) {
-        let start = ProcessInfo.processInfo.systemUptime
-        let observed = (field.value as? String ?? "").count
-        XCTAssertLessThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 3, "安全输入回读超出原窗口")
-        XCTAssertEqual(observed, expected, "安全输入尚未完整交付；仅记录长度，不输出口令")
-    }
     private func password(_ value: String) {
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5),app.debugDescription)
-        expectSecureLength(field, 0)
+        let expectLength = { (expected: Int) in
+            let start = ProcessInfo.processInfo.systemUptime
+            let observed = (field.value as? String ?? "").count
+            XCTAssertLessThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 3, "安全输入回读超出原窗口")
+            XCTAssertEqual(observed, expected, "安全输入尚未完整交付；仅记录长度，不输出口令")
+        }
+        expectLength(0)
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         // 键盘出现不等于 WebKit 安全输入连接已经可用；先建立并回读一次可逆输入。
         field.tap()
         field.typeText("x")
-        expectSecureLength(field, 1)
+        expectLength(1)
         field.typeText(XCUIKeyboardKey.delete.rawValue)
-        expectSecureLength(field, 0)
+        expectLength(0)
         field.typeText(value)
-        expectSecureLength(field, value.count)
+        expectLength(value.count)
         dismissEntryKeyboard()
-        expectSecureLength(field, value.count)
+        expectLength(value.count)
     }
     private func cancelNativeFile() {
         // 取消只要求导出面板就绪；系统不保证每次都展示文件名编辑框。
