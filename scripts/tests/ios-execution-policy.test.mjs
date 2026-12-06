@@ -177,3 +177,31 @@ test('readiness binds consumed bytes even if the file changes before the read re
   })
   assert.throws(()=>captureReadiness(p.directory,()=>fs.readFileSync(file,'utf8')),/变化/)
 })
+
+test('readiness exclusion remains bounded after many maintenance publications', t => {
+  const p = fixture(t), file = path.join(p.directory, 'evidence/state.json')
+  const iterator = Set.prototype[Symbol.iterator]
+  const guard = t.mock.method(Set.prototype, Symbol.iterator, function () {
+    if (this.size >= 1024) throw new Error('Path exclusion must not scan accumulated temporary writes')
+    return iterator.call(this)
+  })
+  let prepared
+  try {
+    prepared = captureReadiness(p.directory, () => {
+      for (let i = 0; i < 1024; i++) {
+        const temporary = path.join(p.directory, 'publication-' + i)
+        fs.writeFileSync(temporary, '{}')
+        fs.unlinkSync(temporary)
+      }
+      const generated = path.join(p.directory, 'generated')
+      fs.mkdirSync(generated)
+      fs.writeFileSync(path.join(generated, 'result.json'), '{}')
+      fs.readFileSync(path.join(generated, 'result.json'))
+      fs.readFileSync(file)
+      fs.existsSync(path.join(p.directory, 'evidence/new-failure.json'))
+    })
+  } finally { guard.mock.restore() }
+  assert.ok(prepared.manifest.some(row => row.kind === 'file' && row.file === 'evidence/state.json'))
+  assert.ok(prepared.manifest.some(row => row.kind === 'exists' && row.file === 'evidence/new-failure.json'))
+  assert.ok(!prepared.manifest.some(row => row.file.startsWith('publication-') || row.file.startsWith('generated')))
+})

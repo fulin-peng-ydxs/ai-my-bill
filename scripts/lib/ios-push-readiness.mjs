@@ -25,9 +25,15 @@ export function captureReadiness(root, check) {
     return digest.digest('hex')
   }
   const reads = new Map(), descriptors = new Map(), created = new Set()
-  const excluded = file => !file?.startsWith(root + path.sep) || file.includes('/.git/') ||
-    /\/\.local\/ios\/maintenance\/artifacts\.json$/.test(file) ||
-    [...created].some(parent => file === parent || file.startsWith(parent + path.sep))
+  const excluded = file => {
+    if (!file?.startsWith(root + path.sep) || file.includes('/.git/') ||
+        /\/\.local\/ios\/maintenance\/artifacts\.json$/.test(file)) return true
+    // Maintenance can publish thousands of short-lived files during reconciliation.
+    // Membership depends on this path's ancestors, never on the number of writes.
+    for (let parent = file; parent.startsWith(root + path.sep); parent = path.dirname(parent))
+      if (created.has(parent)) return true
+    return false
+  }
   const record = (kind, file, value) => {
     deadline.remaining()
     if (!excluded(file)) {
