@@ -19,6 +19,7 @@ import { uiReadbackMarkers, assertUiReadback, assertUiInteractionLog } from '../
 import { automaticLocalGate, requiredLocalSuites } from '../lib/ios-local-delivery.mjs'
 import { layerInputs } from '../lib/ios-cache.mjs'
 import { equivalentCaseInputs, equivalentSuiteInputs } from '../lib/ios-equivalent-evidence.mjs'
+import { previousSuiteInput } from '../lib/ios-success-path-compat.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
 import { standaloneCompilerProofs, compilerStageRepairs } from '../lib/ios-local-gate.mjs'
@@ -1957,10 +1958,21 @@ test('四小时封装等价只读承接旧完整成功，未知策略和业务�
   proof(p,'oldceiling','scenario','merge-cycle',time)
   for (const [file, text] of current) p.write(file, text)
   const reader = fs.readFileSync, exists = fs.existsSync
+  // These readers are reached through the capacity module's imports even on App/UI.
+  // Reconstruct their real prior bytes too; a fake producer-only tree missed this edge.
+  for (const file of ['scripts/ios-release.mjs', 'scripts/lib/ios-equivalent-evidence.mjs',
+    'scripts/lib/ios-ci-plan.mjs', 'scripts/lib/ios-release-build.mjs', 'scripts/lib/ios-success-path-compat.mjs']) {
+    const expected = execFileSync('git', ['show', '31b34fca1908d41943a392aef382001726cfa97e:' + file],
+      { cwd: repository, encoding: 'utf8' })
+    assert.equal(previousSuiteInput(p.root, native, 'transitive-reader:' + file,
+      () => fs.readFileSync(path.join(p.root, file), 'utf8')), expected, file)
+  }
   for (const id of ids) assert.ok(equivalentCaseInputs(p.root, ids)[id].includes(oldInputs[id]), id)
   assert.ok(equivalentSuiteInputs(p.root,native).includes(oldNative))
   assert.equal(fs.readFileSync, reader); assert.equal(fs.existsSync, exists)
   for (const [file, text] of [[policyFile, current.get(policyFile) + '\nunknown_policy()\n'],
+    ['scripts/ios-release.mjs', current.get('scripts/ios-release.mjs') + '\nunknown_reader()\n'],
+    ['scripts/lib/ios-success-path-compat.mjs', current.get('scripts/lib/ios-success-path-compat.mjs') + '\nunknown_reader()\n'],
     ['app/src/baseline.ts', 'export const baseline = 2']]) {
     const original = fs.readFileSync(path.join(p.root, file), 'utf8')
     p.write(file, text)

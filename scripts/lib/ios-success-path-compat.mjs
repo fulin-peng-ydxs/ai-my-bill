@@ -94,6 +94,26 @@ const ceilingTransition = {
   "scripts/lib/ios-scale-run.mjs": [
     "9408d80e461c50541693a91b5ee52f1b51eb4bbf",
     "bd0ea6d1cab6689845de31c9a7cdcc4366eb97675c9c9ee1c403dfa9d9d23461"
+  ],
+  "scripts/ios-release.mjs": [
+    "cb36905e1bfebe44704ff5585f00a4a8e163b22b",
+    "9ac8631733eff57a49249f66a0bfb254ab34aa335cbf0d99a570eb05ae2ff6ba"
+  ],
+  "scripts/lib/ios-equivalent-evidence.mjs": [
+    "b7b447b48e6f531b02f203292be25b86b0fd071a",
+    "27e82ba6fa781de8d82feb48c530c8b9e8045b11867cb730460ef65828ec9a39"
+  ],
+  "scripts/lib/ios-ci-plan.mjs": [
+    "56e00bc3a6efac3ee013759e8d937ea9bd554d5e",
+    "8900378403f41ea4b8930fece987979b0cf2991bf2c6a89736c8bae417a0023d"
+  ],
+  "scripts/lib/ios-release-build.mjs": [
+    "15d06a3035ab19611c585d4318d22546b98232fa",
+    "f3679dd8145cf825d222c5304a1c434870b7b556ac8ad7bd8c9d99cc010bbd80"
+  ],
+  "scripts/lib/ios-success-path-compat.mjs": [
+    "6f8615438611c5c2f7ec9ec9bf07ef734b8e55ea",
+    "99b4ecc7fbc7fe72b790506ec220e5b87af9004bc3b9e8bc775b09fefa07923d"
   ]
 }
 const ceilingPolicy = ["scripts/lib/ios-execution-policy.mjs", "2533c6e1751504f10f58043e187c90d70726c380a5ae41daf24b1e05da09c6d7"]
@@ -102,7 +122,13 @@ function executionCeilingSources(root) {
   try {
     for (const [relative, [, expected]] of Object.entries(ceilingTransition)) {
       const file = path.join(root, relative)
-      if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile() || sha(fs.readFileSync(file)) !== expected) return
+      if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) return
+      const raw = fs.readFileSync(file)
+      // The transitive reader includes this module. Bind its entire source and contract,
+      // masking only its own expected hash to avoid a self-referential digest.
+      const guarded = relative === 'scripts/lib/ios-success-path-compat.mjs'
+        ? raw.toString('utf8').replace(/("scripts\/lib\/ios-success-path-compat\.mjs": \[\s*"[a-f0-9]{40}",\s*")[a-f0-9]{64}(")/, '$1SELF$2') : raw
+      if (sha(guarded) !== expected) return
     }
     const policy = path.join(root, ceilingPolicy[0])
     if (fs.realpathSync(policy) !== policy || !fs.lstatSync(policy).isFile() || sha(fs.readFileSync(policy)) !== ceilingPolicy[1]) return
