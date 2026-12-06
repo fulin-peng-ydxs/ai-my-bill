@@ -234,8 +234,8 @@ export function equivalentCaseInputs(root, ids) {
   const current = caseMeasurements(root, ids), output = Object.fromEntries(ids.map(id => [id,[current[id]]]))
   const semantic = semanticSwiftEvidence(root, ids, current)
   for (const id of ids) if (semantic.cases[id]) output[id].push(...semantic.cases[id])
-  const previous = previousCaseInputs(root, ids, current)
-  if (previous) for (const id of ids) if (previous[id] && previous[id] !== current[id]) output[id].push(previous[id])
+  const previous = previousCaseInputs(root, ids, current, () => equivalentCaseInputs(root, ids))
+  if (previous) for (const id of ids) if (previous[id] && previous[id] !== current[id]) output[id].push(...[previous[id]].flat())
   for (const kind of ['ui','native']) {
     const targets = ids.filter(id => (id.startsWith('NativeTests/') ? 'native' : 'ui') === kind && !interactionCase(id))
     if (!targets.length) continue
@@ -251,13 +251,14 @@ export function equivalentCaseInputs(root, ids) {
       }
     }
   }
+  for (const id of ids) output[id] = [...new Set(output[id])]
   return output
 }
 
 export function equivalentSuiteInputs(root, suite) {
   assertCapacityDelegation(root)
   const current = suiteMeasurement(root,suite)
-  const prior = previousSuiteInput(root, suite, current)
+  const prior = previousSuiteInput(root, suite, current, () => equivalentSuiteInputs(root, suite))
   if (suite.kind === 'ui') {
     const ids = selection(suite.case ? '--case' : '--scenario',suite.case ?? suite.scenario,[]).cases
     const measured = caseMeasurements(root, ids), semantic = semanticSwiftEvidence(root, ids, measured)
@@ -268,10 +269,10 @@ export function equivalentSuiteInputs(root, suite) {
       versions.push(Object.fromEntries(ids.map(id => [id, hash([1, execution.coarse, id, swiftCaseInput(text, id.split('/').at(-1))])])))
       versions.push(...projections.map(p => Object.fromEntries(ids.map(id => [id, hash([1, execution.coarse, id, p.swift[id]])]))))
     }
-    return [...new Set([current, ...(prior ? [prior] : []),
+    return [...new Set([current, ...(prior ? [prior].flat() : []),
       ...versions.map(values => hash([1, suite.case ?? suite.scenario, values]))])]
   }
   if (suite.kind !== 'environment' && !(suite.kind === 'full' && suite.mode === 'ios-smoke')) return [current]
   const execution = legacyExecutions(root,suite.kind === 'environment' ? 'environment' : 'native')
-  return execution?.scoped === current ? [...new Set([current, ...(prior ? [prior] : []),execution.coarse])] : [...new Set([current, ...(prior ? [prior] : [])])]
+  return execution?.scoped === current ? [...new Set([current, ...(prior ? [prior].flat() : []),execution.coarse])] : [...new Set([current, ...(prior ? [prior].flat() : [])])]
 }

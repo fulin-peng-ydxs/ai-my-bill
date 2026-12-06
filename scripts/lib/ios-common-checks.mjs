@@ -35,7 +35,7 @@ export function engineeringFailures(root, state = readState(root)) {
         !['running', 'failed', 'passed'].includes(row.status) ||
         !Array.isArray(row.required) || !row.required.length || new Set(row.required).size !== row.required.length ||
         row.required.some(key => typeof key !== 'string' ||
-          !requiredModePhases(row.mode).some(([, allowed]) => allowed === targetKey(key))) ||
+          ![...requiredModePhases(row.mode), ...requiredModePhases('common')].some(([, allowed]) => allowed === targetKey(key))) ||
         row.cancelled !== undefined && typeof row.cancelled !== 'boolean' ||
         row.cleanupErrors !== undefined && (!Array.isArray(row.cleanupErrors) || row.cleanupErrors.some(error => typeof error !== 'string')) ||
         row.status === 'passed' && (row.cancelled || row.cleanupErrors?.length))
@@ -281,6 +281,11 @@ export function validateCommonReuse(root, result, raw, currentInput) {
 export function commonPrecondition(root, directory, currentInput) {
   if (/^ios-check-[A-Za-z0-9]+$/.test(path.basename(directory)))
     return compilerPrecondition(root, directory, currentInput)
+  const candidate = path.resolve(root, directory)
+  if (path.dirname(candidate) === evidenceRoot(root) && /^ios-command-[A-Za-z0-9]+$/.test(path.basename(candidate))) {
+    const result = JSON.parse(plain(path.join(candidate, 'result.json')))
+    if (result.mode === 'ios-build' && !result.commonChecks) return sdkPrecondition(root, candidate, result, currentInput)
+  }
   const checked = readCommonChecks(root, directory, currentInput)
   let coverage = [...commonKeys]
   if (checked.result.mode === 'ios-build') {
@@ -291,7 +296,7 @@ export function commonPrecondition(root, directory, currentInput) {
       return plain(file).toString()
     })
     assertEngineeringFailureBarrier(root, [checked.result], currentInput)
-    coverage = requiredModePhases('ios-build').map(([, key]) => key)
+    coverage = [...new Set(checked.result.timings.flatMap(phase => phase.coverage))]
   }
   coverage = [...new Set([...coverage, ...checked.appTests.passed])]
   return {
@@ -311,4 +316,30 @@ function compilerPrecondition(root, directory, currentInput) {
   const proof = standaloneCompilerProofs(root, currentInput).find(proof => path.resolve(root, proof.run) === run)
   if (!proof) throw new Error('独立编译证明未通过输入、来源或外层收尾校验。')
   return proof.evidence
+}
+
+/** A platform-only SDK proof cannot claim Linux App tests or serve as --common-from. */
+function sdkPrecondition(root, run, result, currentInput) {
+  if (fs.realpathSync(run) !== run || result.status !== 'passed' || result.scope !== 'engineering' ||
+      result.inputHash !== currentInput || !Number.isSafeInteger(result.finishedAt) || result.finishedAt > Date.now())
+    throw new Error('SDK 前置的输入或终态无效。')
+  const raw = file => {
+    if (typeof file !== 'string' || !file.startsWith(evidenceRoot(root) + path.sep)) throw new Error('SDK 前置原件越界。')
+    return plain(file).toString()
+  }
+  assertModePhases('ios-build', result.timings, raw)
+  const scripts = result.timings.find(phase => phase.coverage?.includes('check/script-tests-macos'))
+  assertScriptReport(root, raw(scripts?.log), process.platform)
+  if (process.platform !== 'darwin' || result.timings.some(phase => !Number.isSafeInteger(phase.startedAt) ||
+      !Number.isSafeInteger(phase.finishedAt) || phase.finishedAt < phase.startedAt || phase.finishedAt > result.finishedAt))
+    throw new Error('SDK 前置的平台或阶段时间无效。')
+  const terminal = assertEvidenceTerminal(root, result, {completedAt: result.finishedAt}, 'ios-build', {requireCleanup:true})
+  if (terminal.common?.run !== path.relative(root, run) || terminal.common?.input !== currentInput)
+    throw new Error('SDK 前置的外层命令归属不符。')
+  assertEngineeringFailureBarrier(root, [result], currentInput)
+  const coverage = [...new Set(requiredModePhases('ios-build').map(([, key]) => key))]
+  for (const failure of engineeringFailures(root)) if (failure.inputHash === currentInput)
+    for (const key of failure.required.filter(key => coverage.includes(targetKey(key))))
+      if (!engineeringStageAfter(result, key, failure.completedAt)) throw new Error('SDK 前置存在更新失败：' + key)
+  return {run, repairs:[], result:{...result, coverage, completedAt:Math.min(...result.timings.map(phase => phase.finishedAt))}}
 }

@@ -19,7 +19,7 @@
     },
     "scripts-macos": {
       "kind": "check",
-      "check": "script-tests",
+      "check": "script-tests-macos",
       "runner": "macos",
       "description": "macOS 编排与隔离回归"
     },
@@ -33,7 +33,7 @@
       "kind": "engineering",
       "mode": "ios-build",
       "runner": "macos",
-      "description": "未签名 iPhone Release 构建"
+      "description": "macOS 专项工具回归与未签名 iPhone Release 构建"
     },
     "native-sqlite": {
       "kind": "full",
@@ -832,5 +832,36 @@
     "scale-10000",
     "scale-100000",
     "install-gate"
+  ],
+  "macosScriptFiles": [
+    "scripts/tests/ios-ci.test.mjs",
+    "scripts/tests/ios-manual-acceptance.test.mjs",
+    "scripts/tests/ios-measurement.test.mjs",
+    "scripts/tests/ios-signing.test.mjs",
+    "scripts/tests/ios-verification-policy.test.mjs",
+    "scripts/tests/ios-verification.test.mjs"
+  ],
+  "commonOnlyScriptFiles": [
+    "scripts/tests/ios-artifact-initialization.test.mjs",
+    "scripts/tests/ios-artifacts.test.mjs",
+    "scripts/tests/ios-cache.test.mjs",
+    "scripts/tests/ios-capacitor-template.test.mjs",
+    "scripts/tests/ios-capacity.test.mjs",
+    "scripts/tests/ios-debug.test.mjs",
+    "scripts/tests/ios-delivery.test.mjs",
+    "scripts/tests/ios-execution-policy.test.mjs",
+    "scripts/tests/ios-full-simctl.test.mjs",
+    "scripts/tests/ios-release.test.mjs",
+    "scripts/tests/ios-resources.test.mjs",
+    "scripts/tests/ios-retired-styles.test.mjs",
+    "scripts/tests/ios-retirement.test.mjs",
+    "scripts/tests/ios-scope.test.mjs",
+    "scripts/tests/ios-security.test.mjs",
+    "scripts/tests/ios-simulator-performance.test.mjs",
+    "scripts/tests/ios-swift-evidence.test.mjs",
+    "scripts/tests/ios-swift-selection.test.mjs",
+    "scripts/tests/ios-touch-checkpoints.test.mjs",
+    "scripts/tests/ios-touch-inputs.test.mjs",
+    "scripts/tests/ios-trusted-selection.test.mjs"
   ]
 }

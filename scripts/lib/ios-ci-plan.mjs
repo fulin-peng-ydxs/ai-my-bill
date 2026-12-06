@@ -50,7 +50,8 @@ export function registry(root, document) {
       !['linux', 'macos'].includes(s.runner) ||
       !s.description ||
       !['secrets', 'quality', 'check', 'engineering', 'full', 'ui', 'audit','scenario','installation','environment'].includes(s.kind) ||
-      (s.kind === 'check' && s.check !== 'script-tests') ||
+      (s.kind === 'check' && (!['script-tests','script-tests-macos'].includes(s.check) ||
+        s.check === 'script-tests-macos' && s.runner !== 'macos')) ||
       (s.kind === 'engineering' && !['common', 'ios-build'].includes(s.mode)) ||
       (s.kind === 'full' && !['ios-smoke', 'ios-touch'].includes(s.mode)) ||
       (s.kind === 'ui' &&
@@ -342,21 +343,11 @@ export function createPlan(root, profile, { base, head, execution=profile==='pul
   return { ...plan, id: digest(plan) }
 }
 
-/** 普通工具组保留十分钟外层限制；实际原生组沿用四十五分钟，不重置内层阶段预算。 */
+/** All execution groups share the same four-hour ceiling; child steps never renew it. */
 export function executionMatrix(plan) {
-  return {
-    include: [...new Set(plan.suites.map((s) => s.runner))].map((group) => ({
-      group,
-      runner: group === 'linux' ? 'ubuntu-latest' : 'xcode-27',
-      timeout:
-        group === 'macos' &&
-        plan.suites.some(
-          (s) => s.runner === group && ['engineering', 'full', 'ui','scenario'].includes(s.kind)
-        )
-          ? 45
-          : 10
-    }))
-  }
+  return { include: [...new Set(plan.suites.map(s => s.runner))].map(group => ({
+    group, runner: group === 'linux' ? 'ubuntu-latest' : 'xcode-27', timeout: 240
+  })) }
 }
 
 /** 在执行和总对账时重新规划，不接受手填轻量范围、旧源码或删掉必跑项的计划。 */

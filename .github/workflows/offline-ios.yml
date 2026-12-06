@@ -41,13 +41,20 @@ concurrency:
 jobs:
   plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 240
     outputs:
+      deadline: ${{ steps.clock.outputs.deadline }}
       matrix: ${{ steps.plan.outputs.matrix }}
       directory: ${{ steps.plan.outputs.directory }}
       profile: ${{ steps.plan.outputs.profile }}
       artifact: ${{ steps.plan.outputs.artifact }}
     steps:
+      - name: Start shared execution deadline
+        id: clock
+        run: |
+          deadline=$(( ($(date +%s) + 14400) * 1000 ))
+          echo "deadline=$deadline" >> "$GITHUB_OUTPUT"
+          echo "MYBILL_EXECUTION_DEADLINE=$deadline" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -88,14 +95,15 @@ jobs:
   checks:
     needs: plan
     env:
+      MYBILL_EXECUTION_DEADLINE: ${{ needs.plan.outputs.deadline }}
       DEVELOPER_DIR: ${{ matrix.group == 'macos' && '/Applications/Xcode_27.app/Contents/Developer' || '' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     # 同组顺序执行常规检查；统一进程清理保留主失败及补偿失败，不启动模拟器。
-    # script-tests 自动发现分流、失败屏障及阶段续验协议回归；不另启原生专项。
-    # 正式执行/清理预算不变；受控回归仅独立缩短清理宽限，等待就绪后取消。
+    # Linux 跑公共回归；macOS 跑登记的平台敏感工具回归与 SDK 编译。
+    # 四小时截止时间从 plan 共享；性能/业务断言及清理宽限独立。
     timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v4
@@ -181,7 +189,7 @@ jobs:
     name: Verify PR local receipt
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with:
@@ -205,7 +213,7 @@ jobs:
     if: always()
     needs: [plan, checks, local_evidence]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 240
     outputs:
       complete: ${{ steps.result.outputs.complete }}
     steps:

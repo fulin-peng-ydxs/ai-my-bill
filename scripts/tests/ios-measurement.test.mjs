@@ -639,7 +639,7 @@ test('导出类型 AST：基线解析依赖有界准备、拒绝私有源，安�
   prepareTrustedParser(p.root,{run,environment:{GH_TOKEN:'fixture-token',GITHUB_TOKEN:'fixture-token',PATH:'/fixture'}})
   assert.equal(calls.length,1)
   assert.deepEqual(calls[0].slice(0,2),['npm',['--prefix','app','ci','--ignore-scripts']])
-  assert.equal(calls[0][2].timeout,60000)
+  assert.equal(calls[0][2].timeout,14_390_000)
   assert.equal(calls[0][2].env.GH_TOKEN,undefined);assert.equal(calls[0][2].env.GITHUB_TOKEN,undefined)
   assert.throws(()=>prepareTrustedParser(p.root,{run:()=>{throw new Error('bounded install failure')}}),/bounded install failure/)
   p.write('app/package-lock.json',{packages:{bad:{resolved:'https://private.invalid/package.tgz'}}})
@@ -1928,4 +1928,49 @@ test('类静态块拥有独立 var 作用域：声明/表达式局部绑定不�
     p.write(file,source.replace('  const suffix',declaration+'\n  const suffix'))
     assert.throws(()=>assertCapacityDelegation(p.root),/透传边界/,declaration)
   }
+})
+
+test('四小时封装等价只读承接旧完整成功，未知策略和业务变化失效，较新失败继续拦截', t => {
+  const p = fixture(t, true)
+  fs.cpSync(path.join(repository, 'scripts/lib'), path.join(p.root, 'scripts/lib'), { recursive: true })
+  makeHashable(p)
+  const contract = fs.readFileSync(path.join(repository, 'scripts/lib/ios-success-path-compat.mjs'), 'utf8')
+  const table = JSON.parse(contract.split('const ceilingTransition = ')[1].split('\nconst ceilingPolicy')[0])
+  const policyFile = 'scripts/lib/ios-execution-policy.mjs'
+  const current = new Map()
+  for (const file of [...Object.keys(table), policyFile]) {
+    const text = fs.readFileSync(path.join(repository, file), 'utf8')
+    p.write(file, text); current.set(file, text)
+  }
+  const switchToOld = () => {
+    for (const [file, [blob]] of Object.entries(table)) {
+      const bytes = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repository, encoding: 'utf8' })
+      execFileSync('git', ['hash-object','-w','--stdin'], {cwd:p.root,input:bytes})
+      p.write(file, bytes)
+    }
+    fs.unlinkSync(path.join(p.root, policyFile))
+  }
+  switchToOld()
+  const oldInputs = caseMeasurements(p.root, ids)
+  const native = {kind:'full',mode:'ios-smoke'}, oldNative = suiteMeasurement(p.root,native)
+  const time = Date.now() - 2000
+  proof(p,'oldceiling','scenario','merge-cycle',time)
+  for (const [file, text] of current) p.write(file, text)
+  const reader = fs.readFileSync, exists = fs.existsSync
+  for (const id of ids) assert.ok(equivalentCaseInputs(p.root, ids)[id].includes(oldInputs[id]), id)
+  assert.ok(equivalentSuiteInputs(p.root,native).includes(oldNative))
+  assert.equal(fs.readFileSync, reader); assert.equal(fs.existsSync, exists)
+  for (const [file, text] of [[policyFile, current.get(policyFile) + '\nunknown_policy()\n'],
+    ['app/src/baseline.ts', 'export const baseline = 2']]) {
+    const original = fs.readFileSync(path.join(p.root, file), 'utf8')
+    p.write(file, text)
+    for (const id of ids) assert.ok(!equivalentCaseInputs(p.root,ids)[id].includes(oldInputs[id]), file)
+    p.write(file, original)
+  }
+  const latest = proof(p,'newceiling','case',ids[0],time+20)
+  const failure = {...latest.result,status:'failed',failure:{required:['case/'+ids[0]]}}
+  p.write(latest.relative+'/result.json',failure); recordLocal(p.root,latest.run,failure)
+  const snapshot = partialRuns(p.root)
+  assert.ok(partialFailureStatus(p.root,suite,environment,snapshot).failureTimes['case/'+ids[0]])
+  assert.ok(aggregatePartials(p.root,suite,environment,snapshot.rows).missingCases.includes(ids[0]))
 })

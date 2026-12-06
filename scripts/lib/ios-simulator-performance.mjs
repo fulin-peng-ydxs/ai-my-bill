@@ -81,6 +81,6 @@ export function simulatorPerformance(report, policy = simulatorPerformancePolicy
 export function requireSimulatorPerformance(report) {
   const actual = simulatorPerformance(report)
   if (!isDeepStrictEqual(report.performance, actual)) throw new Error('模拟器性能判定缺失或不符。')
-  if (actual.status === 'failed') throw new Error('1 万条模拟器性能超过已登记回归上界。')
+  if (actual.status === 'failed') throw Object.assign(new Error('1 万条模拟器性能超过已登记回归上界。'), { code: 'IOS_PERFORMANCE_FAILED' })
   return actual
 }

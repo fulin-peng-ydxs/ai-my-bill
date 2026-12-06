@@ -83,7 +83,7 @@ test('阶段脚本只影响自身及下游，未识别的段落和预算变化�
   const start = source.indexOf('    if (( TOUCH_RESUME_INDEX < 3 )); then')
   const end = source.indexOf('    checkpoint_touch touch-entry', start)
   assert.ok(start > 0 && end > start)
-  f.write(shell, source.slice(0, start) + source.slice(start, end).replace('-maximum-test-execution-time-allowance 60', '-maximum-test-execution-time-allowance 59') + source.slice(end))
+  f.write(shell, source.slice(0, start) + source.slice(start, end).replace('-maximum-test-execution-time-allowance "${MYBILL_TEST_EXECUTION_SECONDS}"', '-maximum-test-execution-time-allowance 59') + source.slice(end))
   changedFrom(before, touchStageInputs(f.root), 3)
   f.write(shell, source + '\nunknown_shared_command\n')
   changedFrom(before, touchStageInputs(f.root), 0)

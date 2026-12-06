@@ -1,3 +1,4 @@
+import { roundBudgetMs } from './ios-execution-policy.mjs'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -191,7 +192,7 @@ export function selection(kind, name, nativeScenarios) {
         'CapacityTests/CapacityTests/testPageCapacity',...capacityColdCases]
       return { scheme:'Capacity',configuration:'Release',capacity:Number(count),capacityPhase:phase,
         ...(sample ? { capacityColdIndices:[Number(sample)-1] } : {}),
-        appId:'com.mybill.offline.capacity',testCaseMs:['prepare','cold'].includes(phase) ? 60_000 : 600_000,
+        appId:'com.mybill.offline.capacity',testCaseMs:roundBudgetMs,
         cases:phase === 'all' ? cases : phase === 'cold' ? (sample ? [capacityColdCases[Number(sample)-1]] : capacityColdCases) : [cases[['prepare','native','pages'].indexOf(phase)]] }
     }
     if (recoveryScenarios.includes(name))

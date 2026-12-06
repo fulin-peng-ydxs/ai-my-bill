@@ -1,5 +1,6 @@
+import { performance } from 'node:perf_hooks'
 import { localGate } from '../lib/ios-local-gate.mjs'
-import { automaticLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef } from '../lib/ios-local-delivery.mjs'
+import { automaticLocalGate, prepareLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef } from '../lib/ios-local-delivery.mjs'
 import { manualRequirement } from '../lib/ios-manual-acceptance.mjs'
 import { registryBlock, registryDocumentation } from '../lib/ios-ci-docs.mjs'
 import { generateKeyPairSync, sign } from 'node:crypto'
@@ -979,7 +980,7 @@ test('启动归属和构建消费回归由常规 CI 自动发现，远端仍不�
     assert.ok(files.includes(file),file)
   for(const name of ['scripts','scripts-macos']) {
     assert.equal(r.suites[name].kind,'check')
-    assert.equal(r.suites[name].check,'script-tests')
+    assert.equal(r.suites[name].check, name === 'scripts-macos' ? 'script-tests-macos' : 'script-tests')
   }
   const selected=selectSuites(r,'pull-request',['scripts/lib/ios-verification.mjs','scripts/lib/ios-local-gate.mjs'])
   for(const name of ['scripts','scripts-macos'])assert.ok(selected.some(s=>s.name===name))
@@ -1052,7 +1053,7 @@ test('CI 命令超时终止子进程并保留失败，不能被空输出记为�
     started = Date.now()
   await assert.rejects(
     runCommand(p.root, process.execPath, ['-e', 'setInterval(()=>{},1000)'], log, 50),
-    /失败或取消/
+    { code: 'IOS_EXECUTION_TIMEOUT' }
   )
   assert.ok(Date.now() - started < 3000)
   assert.ok(fs.existsSync(log))
@@ -1305,7 +1306,7 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
               assert.equal(fs.existsSync(late), false, '尚未完成放行，实际工具不能执行')
               await waitForProcessState(() => !isRunningProcess(JSON.parse(fs.readFileSync(gate)).pid))
             } else {
-              assert.ok(fs.existsSync(late), '实际工具在取消后的补偿中启动')
+              assert.ok(fs.existsSync(late), '实际工具在取消后的补偿中启动：' + fs.readFileSync(path.join(p.root, 'outer.log'), 'utf8'))
               await waitForProcessState(() => !isRunningProcess(Number(fs.readFileSync(late))))
             }
             assert.ok(isRunningProcess(sentinel.pid))
@@ -1453,7 +1454,7 @@ const r=spawnSync(${JSON.stringify(executable)},process.argv.slice(2),{stdio:'in
   process.env.PATH=path.join(p.root,'bin')+path.delimiter+original
   try {
     const started=Date.now()
-    await assert.rejects(runCommand(p.root,process.execPath,['-e','setInterval(()=>{},1000)'],path.join(p.root,'slow.log'),100),/命令失败或取消/)
+    await assert.rejects(runCommand(p.root,process.execPath,['-e','setInterval(()=>{},1000)'],path.join(p.root,'slow.log'),100),{code:'IOS_EXECUTION_TIMEOUT'})
     assert.ok(Date.now()-started<3000,'慢快照不增加第二轮清理宽限')
     // 清理前置失败仍不能把命令主错误（exit=7）抹掉；分别覆盖外层和实际内层 CLI。
     p.write('bin/'+tool,'#!/bin/sh\nexit 1\n');fs.chmodSync(ps,0o755)
@@ -2563,9 +2564,11 @@ test('自动本地门禁：有效证据跨提交与文档变化复用，原报�
     assert.equal(reconcile(p.root, first.directory).status, 'passed')
     rememberLocalResult(p.root, first.directory)
     const raw = fs.readFileSync(path.join(first.directory, 'ci-result.json'))
-    assert.equal(automaticLocalGate(p.root, base, options).result.status, 'passed')
+    const prepared = prepareLocalGate(p.root, base, options)
+    assert.equal(prepared.result.status, 'passed')
     const pair = generateKeyPairSync('ed25519')
-    const envelope = sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), options)
+    assert.throws(() => sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), {...options,prepared:structuredClone(prepared)}), /深度核验能力/)
+    const envelope = sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), {...options,prepared})
     const identity = { repository: 'example/bill', head: p.git('rev-parse', 'HEAD'), base,
       tree: p.git('rev-parse', 'HEAD^{tree}'), required: requiredLocalSuites(p.root, base, p.git('rev-parse', 'HEAD')),
       signers: { 'test-mac': pair.publicKey.export({ type: 'spki', format: 'pem' }) } }
@@ -2589,8 +2592,10 @@ test('自动本地门禁：有效证据跨提交与文档变化复用，原报�
     assert.equal(automaticLocalGate(p.root, base, { readEnvironment: () => ({ ...environment, runtime: 'changed' }) }).result.status, 'incomplete')
     const originalLock = JSON.stringify({schema:2,attempts:{},history:[{mode:'ios-touch',status:'failed'}],localFailures:{},cacheRepairs:{}})
     const lock = p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', originalLock)
+    const currentPrepared = prepareLocalGate(p.root, base, options)
     const interrupted = prepare(p, 'simulator-boot', 'reuse-interrupted')
     rememberLocalResult(p.root, interrupted.directory)
+    assert.throws(() => sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), {...options,prepared:currentPrepared}), /变化|新增|丢失/)
     assert.equal(automaticLocalGate(p.root, base, options).result.status, 'incomplete', '开始后强杀仍有未完成记录')
     const second = prepare(p, 'simulator-boot', 'reuse-failed')
     await assert.rejects(executeGroup(p.root, second.directory, 'macos', { command: async () => { throw new Error('controlled boot failure') } }))
@@ -3003,4 +3008,64 @@ test('CI 完整原生入口保留多份局部修复证据、独立归档且拒�
     }}),/执行器回执未通过/)
     assert.equal(reached,false,'失败证据必须在进入完整原生流程前拒绝')
   } finally {Object.defineProperty(process,'platform',original)}
+})
+
+
+test('CI 执行耗尽后仅保留同轮关闭窗口，关闭失败追加到主超时且不启动后续套件', async t => {
+  const platform = Object.getOwnPropertyDescriptor(process,'platform')
+  const clock = Object.getOwnPropertyDescriptor(performance,'now')
+  let elapsed = 0
+  Object.defineProperty(process,'platform',{value:'darwin'})
+  Object.defineProperty(performance,'now',{configurable:true,value:()=>elapsed})
+  try {
+    for (const closeFails of [false,true]) {
+      elapsed=0
+      const p=processFixture(t), run=prepare(p,'native-sqlite','budget-close'), calls=[]
+      const command = async (_root,_program,args,_log,timeout,options) => {
+        calls.push(args)
+        if (args[2] === 'create') {elapsed=14_390_000; return 'SESSION='+path.join(p.root,'.local/owned-session')+'\n'}
+        assert.equal(args[2],'close')
+        assert.ok(timeout>0 && timeout<=10000)
+        assert.equal(options.cleanupGraceMs,0)
+        assert.equal(options.env.MYBILL_EXECUTION_STOP_AT,options.env.MYBILL_EXECUTION_DEADLINE)
+        elapsed=14_399_999
+        if(closeFails)throw new Error('CONTROLLED_CLOSE_FAILED')
+        return ''
+      }
+      await assert.rejects(executeGroup(p.root,run.directory,'macos',{command}), error => {
+        const primary=error instanceof AggregateError?error.errors[0]:error
+        assert.equal(primary.code,'IOS_EXECUTION_TIMEOUT')
+        if(closeFails)assert.match(error.errors[1].message,/CONTROLLED_CLOSE_FAILED/)
+        return true
+      })
+      assert.equal(calls.length,2)
+      const group=JSON.parse(fs.readFileSync(path.join(run.directory,'group-macos.json')))
+      assert.equal(group.status,'failed'); assert.equal(group.failureCategory.category,'execution-timeout')
+    }
+  } finally {
+    Object.defineProperty(process,'platform',platform)
+    if(clock)Object.defineProperty(performance,'now',clock)
+    else delete performance.now
+  }
+})
+
+
+test('取消后的迟到超时回调不能覆盖先发生的取消，生产执行预算保持不变', async t => {
+  const p=fixture(t),ready=path.join(p.root,'cancel-ready')
+  const controller=new AbortController(),original=setTimeout
+  let lateTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms===10000)lateTimeout=fn
+    return original(fn,ms,...args)
+  })
+  const pending=runCommand(p.root,process.execPath,['-e',
+    "process.on('SIGTERM',()=>{});require('node:fs').writeFileSync("+JSON.stringify(ready)+",'ready');setInterval(()=>{},1000)"],
+    path.join(p.root,'cancel.log'),10000,{cleanupGraceMs:500,signal:controller.signal})
+  const outcome=pending.then(()=>undefined,error=>error)
+  await waitForProcessState(()=>fs.existsSync(ready))
+  assert.equal(typeof lateTimeout,'function')
+  controller.abort()
+  lateTimeout() // Model an already queued callback, without shortening any execution timer.
+  const error=await outcome,primary=error instanceof AggregateError?error.errors[0]:error
+  assert.equal(primary.code,'IOS_CANCELLED')
 })

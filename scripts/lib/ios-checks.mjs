@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { assertScriptReport } from './ios-test-reports.mjs'
 
 /** App 工具测试同源自动发现；新增普通用例不再维护调试/完整入口两份文件清单。 */
-export function scriptTestFiles(root) {
+export function scriptTestFiles(root, scope = 'all') {
   const files = fs
     .readdirSync(path.join(root, 'scripts/tests'))
     .filter((name) => /^ios-.*\.test\.mjs$/.test(name))
@@ -20,7 +20,19 @@ export function scriptTestFiles(root) {
     )
   )
     throw new Error('工具测试为空或含链接/非普通文件。')
-  return files
+  if (scope === 'all') return files
+  if (scope !== 'macos') throw new Error('未知工具回归范围。')
+  const config = JSON.parse(fs.readFileSync(path.join(root, 'config/ios-ci.json')))
+  const selected = config.macosScriptFiles, commonOnly = config.commonOnlyScriptFiles
+  if (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
+      selected.some(file => !files.includes(file)) || !Array.isArray(commonOnly) ||
+      new Set(commonOnly).size !== commonOnly.length || commonOnly.some(file => !files.includes(file) || selected.includes(file))) throw new Error('macOS 工具回归登记无效。')
+  for (const file of files) {
+    if (/process\.platform|\bdarwin\b|\/bin\/zsh|libproc|Darwin/.test(fs.readFileSync(path.join(root, file), 'utf8')) &&
+        commonOnly.includes(file)) throw new Error('平台敏感工具测试未登记到 macOS：' + file)
+  }
+  // New/unknown files run on both platforms until explicitly reviewed as platform-independent.
+  return files.filter(file => !commonOnly.includes(file))
 }
 
 export const checkNames = [
@@ -28,6 +40,7 @@ export const checkNames = [
   'app-build',
   'probe-build',
   'script-tests',
+  'script-tests-macos',
   'resources',
   'native-build'
 ]
@@ -63,12 +76,12 @@ export function checkDefinition(root, run, name, options = {}) {
     return { program: 'npm', args, stage: 'check', coverage: ['check/app-tests'], log, report }
   }
   if (options.file || options.name) throw new Error('只有 app-tests 支持 --file / --name。')
-  if (name === 'script-tests')
+  if (name === 'script-tests' || name === 'script-tests-macos')
     return {
       program: process.execPath,
-      args: ['scripts/lib/ios-checks.mjs', 'run-script-tests'],
+      args: ['scripts/lib/ios-checks.mjs', name === 'script-tests-macos' ? 'run-macos-tests' : 'run-script-tests'],
       stage: 'check',
-      coverage: ['check/script-tests'],
+      coverage: ['check/' + name],
       log
     }
   if (name === 'resources') {
@@ -135,7 +148,7 @@ export function checkDefinition(root, run, name, options = {}) {
 
 // 完整 Shell 的叶子执行器仅运行同一工具测试集合，不另建验收调度或绕过原生证据锁。
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv.length !== 3 || process.argv[2] !== 'run-script-tests') {
+  if (process.argv.length !== 3 || !['run-script-tests', 'run-macos-tests'].includes(process.argv[2])) {
     console.error('仅支持 run-script-tests。')
     process.exitCode = 1
   } else {
@@ -145,7 +158,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     delete env.NODE_TEST_CONTEXT
     // Stream progress before completion so a timeout retains the last executed test.
     // The enclosing managed command owns the process group and unchanged time budget.
-    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...scriptTestFiles(root)], {
+    const scope = process.argv[2] === 'run-macos-tests' ? 'macos' : 'all'
+    if (scope === 'macos' && process.platform !== 'darwin') throw new Error('macOS 工具回归必须在 macOS 执行。')
+    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...scriptTestFiles(root, scope)], {
       cwd: root,
       env,
       stdio: ['ignore', 'pipe', 'pipe']

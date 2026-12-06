@@ -22,6 +22,8 @@
   | --- | --- |
   | 登记/规划 | [ios-ci.json](../../config/ios-ci.json)、[ios-ci-plan](../../scripts/lib/ios-ci-plan.mjs)：固定集合、影响路径、平台及去重，生成唯一套件清单 |
   | 执行/对账 | [ios-ci-run](../../scripts/lib/ios-ci-run.mjs)、[App 调度器](../../scripts/ios-app.mjs)：运行原检查、阶段/原件与清理核验 |
+  | 执行策略 | [ios-execution-policy](../../scripts/lib/ios-execution-policy.mjs)：整轮截止、共享剩余时间与失败分类；业务/性能判据独立维护 |
+  | 推送准备 | [ios-push-readiness](../../scripts/lib/ios-push-readiness.mjs)、[本地交付](../../scripts/lib/ios-local-delivery.mjs)：深度结果交接、签名快验及失效检查 |
   | 输入/测量 | [ios-execution-inputs](../../scripts/lib/ios-execution-inputs.mjs)、[ios-local-measurement](../../scripts/lib/ios-local-measurement.mjs)：绑定实际依赖，执行前登记，完成后封存 |
   | 本地交付 | [ios-local-delivery](../../scripts/lib/ios-local-delivery.mjs)、[ios-local-gate](../../scripts/lib/ios-local-gate.mjs)：汇总必要结果、人工反馈及签名绑定 |
   | 可信远端 | [local-evidence](../../.github/workflows/local-evidence.yml)：从受保护基线核验元数据，发布独立状态 |
@@ -58,13 +60,15 @@
 
   可信基线与候选影响策略取并集并作同样的语义归并，候选不能减少自身要求。CI common result 汇总实际常规作业；Local evidence result 核验必要本地及人工元数据，无本地必需项时明确不适用。任何必要失败、取消、未完成或非法跳过均不能聚合为成功。
 
+  平台无关回归由 Linux 承担；macOS SDK 入口仅执行登记的平台敏感工具回归、随包准备和真实 SDK/资源检查。两者分别对账实际阶段，不能以跨平台成功替代未执行的工作。执行树继承同一四小时截止时间；功能断言、性能采样及系统期限分别判断，预算改变不重写历史失败。操作、分类处置及收尾边界由[测试规范](../testing/guide.md#原生局部调试与完整验收)维护。
+
   依赖审计只读取 npm/Swift 锁定项，用 OSV querybatch 查询并保留逐项结果；受阻不等于无漏洞，不自动升级或豁免。非审计规划/执行/汇总先准备同一锁定解析器，审计请求不安装依赖；请求识别复用同一入口。
 
 - 数据、权限与状态：
 
   [hook 安装器](../../scripts/lib/ios-local-hooks.mjs)完整生成仓库私有转发层后再激活，保留原 hook 的参数、stdin、退出码和原路径语义。重装幂等，中断只复用有意图的完整一代；半写入不启用，外部改写拒绝覆盖，可能仍被进程使用的旧代不在重装时删除。
 
-  post-commit 标记待验，pre-push 只核验必要结果；签名回执经 refs/notes/ios-local-evidence 发布，绑定仓库、提交/基线/树、范围、输入、报告、环境和签发时间，正常快进保留历史。七天签发窗口到期重验签发，有效执行结果不因此重测；未发布变化远端不可见。
+  post-commit 标记待验；push:local 在建立源码推送连接前完成深度核验，pre-push 仅消费本机签名的准备材料并核对内容、目录成员与当前提交/基线/环境。任何适用原件或失败登记变化都使准备失效，不以时间戳或旧成功摘要放行；准备材料不改写测量报告，也不能解除失败锁。同轮深度结果只通过进程内能力交给签发，重新核对输入与失败登记，不能用 JSON 摘要伪造；未知或变更时重新深核验。签名回执经 refs/notes/ios-local-evidence 发布，绑定仓库、提交/基线/树、范围、输入、报告、环境和签发时间，正常快进保留历史。七天签发窗口到期重验签发，有效执行结果不因此重测；未发布变化远端不可见。
 
 - 配置与扩展：
 

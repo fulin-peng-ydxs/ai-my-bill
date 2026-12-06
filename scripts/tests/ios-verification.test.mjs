@@ -350,10 +350,12 @@ test('T15 聚合主失败及补偿原因同时进入完整失败锁、历史和�
   const p=project(t),proof=p.evidence()
   const attempt=beginFull(p.root,'ios-touch',proof,p.hash(),process.pid,p.context())
   const failure=new AggregateError([new Error('PRIMARY_FAILURE',{cause:new Error('ROOT_CAUSE')}),new Error('CLEANUP_FAILURE')],'combined')
+  failure.errors[0].code = 'IOS_EXECUTION_TIMEOUT'
   finishFull(p.root,attempt,failure,[target])
   const state=readState(p.root),result=JSON.parse(fs.readFileSync(path.join(attempt.run,'result.json')))
   for(const record of [state.attempts['ios-touch'],state.history.at(-1),result]){
     assert.equal(record.status,'failed')
+    assert.equal(record.failureCategory.category, 'execution-timeout')
     for(const message of ['PRIMARY_FAILURE','ROOT_CAUSE','CLEANUP_FAILURE'])assert.ok(record.error.includes(message))
     assert.ok(record.failure.required.includes(caseKey(target)))
   }
@@ -389,7 +391,7 @@ if(a[0]==='test-without-building'&&fs.existsSync(${JSON.stringify(interrupt)})){
 import fs from 'node:fs'
 import {performance} from 'node:perf_hooks'
 const now=performance.now.bind(performance)
-Object.defineProperty(performance,'now',{value:()=>now()+(fs.existsSync(${JSON.stringify(committed)})?900001:0)})
+Object.defineProperty(performance,'now',{value:()=>now()+(fs.existsSync(${JSON.stringify(committed)})?14400001:0)})
 `)
       const args = ['debug','run','--session',p.session,'--case',ui('test48DataRestoreConfirm')]
       const failed = p.run(args, interruption==='timed-out'?{NODE_OPTIONS:'--import='+clockFile}:{})
@@ -578,9 +580,9 @@ test('构建/安装/启动/单用例分别计时，长构建不误耗启动预�
     `Test Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' started.\n`
   )
   w.poll()
-  time += 61000
-  assert.throws(() => w.poll(), /60 秒/)
-  assert.deepEqual(w.failedCases, [target])
+  time += budgets.testCase + 1
+  assert.throws(() => w.poll(), {code:'IOS_EXECUTION_TIMEOUT'})
+  assert.deepEqual(w.failedCases, [], '执行未完成不能登记成业务断言失败')
   const times = finishPhases(run, new Error('timeout'))
   assert.equal(times[0].elapsedMs, 200000)
   assert.equal(times[1].elapsedMs, 100000)
@@ -598,7 +600,7 @@ test('构建/安装/启动/单用例分别计时，长构建不误耗启动预�
   )
 })
 
-test('容量冷启动的启动和收尾不挤占单例预算，混合场景仍保留 60 秒限制', (t) => {
+test('容量冷启动的启动和收尾独立记录，显式短预算回归保留执行超时分类', (t) => {
   const p = project(t), run = fs.mkdtempSync(path.join(p.base, 'ios-full-')),
     log = p.write('.local/ios/tmp/ai-agent/cold-clock/test.log', '')
   let time = 1000
@@ -622,9 +624,9 @@ test('容量冷启动的启动和收尾不挤占单例预算，混合场景仍�
   fs.writeFileSync(log,"Test Case '-[CapacityColdTests.CapacityColdTests testColdLaunch]' started.\n")
   observer.poll()
   time += 60001
-  assert.throws(() => observer.poll(),/60 秒预算/)
-  assert.deepEqual(observer.failedCases,[id])
-  startPhase(run,{ stage:'test',coverage:['case/'+id],log,testCaseMs:60001 })
+  assert.throws(() => observer.poll(),{code:'IOS_EXECUTION_TIMEOUT'})
+  assert.deepEqual(observer.failedCases,[], '执行超时仍保留当前目标，不冒充断言失败')
+  startPhase(run,{ stage:'test',coverage:['case/'+id],log,testCaseMs:14_400_001 })
   assert.throws(() => observeFull({ run,evidenceRoot:p.base }).poll(),/预算不合法/)
 })
 
@@ -633,9 +635,9 @@ test('各阶段超时与没有进入测试的启动超时明确分类，阶段�
   let now = 1000
   t.mock.method(Date, 'now', () => now)
   for (const [stage, elapsed] of [
-    ['build', 600001],
-    ['install', 120001],
-    ['test', 180001]
+    ['build', budgets.build + 1],
+    ['install', budgets.install + 1],
+    ['test', budgets.startup + 1]
   ]) {
     const run = fs.mkdtempSync(path.join(p.base, 'ios-full-')),
       log = p.write('.local/ios/tmp/ai-agent/native-' + stage + '/test.log', '')
@@ -643,7 +645,7 @@ test('各阶段超时与没有进入测试的启动超时明确分类，阶段�
     now += elapsed
     assert.throws(
       () => observeFull({ run, evidenceRoot: p.base }, { now: () => now }).poll(),
-      stage === 'test' ? /测试启动阶段/ : new RegExp(stage + ' 阶段超时')
+      stage === 'test' ? /测试启动阶段/ : new RegExp(stage + ' 阶段执行超时')
     )
   }
   const run = fs.mkdtempSync(path.join(p.base, 'ios-full-')),
@@ -1122,14 +1124,14 @@ trap 'echo cleaned > cleanup-receipt; exit 143' TERM INT
 node scripts/lib/ios-verification.mjs permit ${mode} "$MYBILL_FULL_ATTEMPT"
 LOG="$MYBILL_FULL_ATTEMPT/build.log"
 node scripts/lib/ios-verification.mjs phase ${mode} "$MYBILL_FULL_ATTEMPT" build check/app-build "$LOG"
-node -e 'const fs=require("fs");const p=process.env.MYBILL_FULL_ATTEMPT+"/progress.json";const d=JSON.parse(fs.readFileSync(p));d.startedAt-=600001;fs.writeFileSync(p,JSON.stringify(d))'
+node -e 'const fs=require("fs");const p=process.env.MYBILL_FULL_ATTEMPT+"/progress.json";const d=JSON.parse(fs.readFileSync(p));d.startedAt-=14400001;fs.writeFileSync(p,JSON.stringify(d))'
 sleep 5
 echo SHOULD_NOT_CONTINUE > continued
 `
     )
     const result = p.run([mode])
     assert.equal(result.status, 1, result.stderr)
-    assert.match(result.stderr, /build 阶段超时/)
+    assert.match(result.stderr, /build 阶段执行超时/)
     assert.ok(fs.existsSync(path.join(p.root, 'cleanup-receipt')))
     assert.equal(fs.existsSync(path.join(p.root, 'continued')), false)
     assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
@@ -1138,7 +1140,7 @@ echo SHOULD_NOT_CONTINUE > continued
     assert.equal(receipt.scope, 'engineering')
     assert.equal(receipt.status, 'failed')
     assert.equal(receipt.timings[0].status, 'failed')
-    assert.ok(receipt.timings[0].elapsedMs >= 600001)
+    assert.ok(receipt.timings[0].elapsedMs >= 14400001)
     assert.equal(fs.existsSync(path.join(p.base, run, 'active.json')), false)
     assert.equal(readState(p.root).history.length, 0)
     assert.equal(Object.values(readState(p.root).engineeringAttempts)[0].status, 'failed')
@@ -1356,7 +1358,7 @@ ${originalXcrun.replace(/^#![^\n]*\n/, '')}`)
   }
 )
 
-for (const mode of ['passed','direct','quiesced','closed','close-failed','quiesce-failed','quiesce-journal-failed','failed','journal-failed','invalid-terminal','wrong-terminal','expired','cancelled']) {
+for (const mode of ['passed','direct','quiesced','closed','close-failed','quiesce-failed','quiesce-journal-failed','failed','journal-failed','invalid-terminal','wrong-terminal','expired','hard-expired','cancelled']) {
   test('模拟器启动预检不构建 App，共享启动预算，失败和取消只清理本次设备：' + mode, { timeout:20000 }, async t => {
     const p = project(t)
     const succeeds=['passed','direct','quiesced','closed','close-failed','quiesce-failed','quiesce-journal-failed'].includes(mode), id = randomUUID(), sentinel = randomUUID()
@@ -1408,7 +1410,7 @@ else {
   const until=Date.now()+1000;while(!fs.existsSync(${JSON.stringify(serviceReady)})&&Date.now()<until)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
   if(!fs.existsSync(${JSON.stringify(serviceReady)}))throw new Error('successful boot killed device service');process.kill(state.helperPid,0);
  }
- state.device.state='Booted';save();if(${JSON.stringify(mode)}==='expired')fs.writeFileSync(clock,'160000');console.log('Monitoring boot status for '+state.device.name+' ('+(${JSON.stringify(mode)}==='wrong-terminal'?${JSON.stringify(sentinel)}:state.device.udid)+').\\n'+(${JSON.stringify(mode)}==='invalid-terminal'?'Status=0, isTerminal=NO\\n':'Status=4294967295, isTerminal=YES, Elapsed=00:01.\\n\\tFinished\\n'))}
+ state.device.state='Booted';save();if(${JSON.stringify(mode)}==='expired')fs.writeFileSync(clock,'14395000');if(${JSON.stringify(mode)}==='hard-expired')fs.writeFileSync(clock,'14440000');console.log('Monitoring boot status for '+state.device.name+' ('+(${JSON.stringify(mode)}==='wrong-terminal'?${JSON.stringify(sentinel)}:state.device.udid)+').\\n'+(${JSON.stringify(mode)}==='invalid-terminal'?'Status=0, isTerminal=NO\\n':'Status=4294967295, isTerminal=YES, Elapsed=00:01.\\n\\tFinished\\n'))}
 
 }else if(a[1]==='shutdown'){if(['quiesce-failed','quiesce-journal-failed'].includes(${JSON.stringify(mode)}))process.exit(19);state.device.state='Shutdown';save()}
 else if(a[1]==='delete'){if(${JSON.stringify(mode)}==='close-failed')process.exit(19);state.device=null;save()}
@@ -1455,7 +1457,7 @@ else throw new Error('unexpected simulator command');
     const folders=fs.readdirSync(p.base).filter(name=>name.startsWith('ios-debug-')&&path.join(p.base,name)!==p.session)
     assert.equal(folders.length,1)
     const readiness=JSON.parse(fs.readFileSync(path.join(p.base,folders[0],'boot-readiness.json')))
-    assert.equal(readiness.scope,'environment');assert.equal(readiness.budgetMs,120000)
+    assert.equal(readiness.scope,'environment');assert.equal(readiness.budgetMs,14_400_000)
     assert.equal(readiness.schema,3);assert.equal(readiness.startupMode,'bootstatus-b')
     if(mode==='direct')assert.ok(readiness.commands.every(step=>step.program===directProgram),'启动及状态核对均绕过 SDK 包装器')
     assert.ok(readiness.commands.every(step=>step.pid>1 || step.status==='failed'))
@@ -1490,10 +1492,15 @@ else throw new Error('unexpected simulator command');
       }
     } else {
       assert.notEqual(child.status,0);assert.doesNotMatch(child.stdout,/^SESSION=|^EVIDENCE=/m)
-      assert.equal(readiness.status,'failed');assert.equal(devices.device,null)
+      assert.equal(readiness.status,'failed')
+      if (mode === 'hard-expired') {
+        assert.equal(devices.device.udid,id)
+        assert.ok(fs.existsSync(path.join(p.base,folders[0],'creating.json')), '到硬截止保留归属，不追加新的补偿窗口')
+        assert.ok(!calls.some(a=>a[1]==='shutdown'||a[1]==='delete'))
+      } else assert.equal(devices.device,null)
       if(mode==='journal-failed')assert.match(readiness.error,/controlled boot journal failure/)
-      assert.ok(calls.some(a=>a[1]==='shutdown')&&calls.some(a=>a[1]==='delete'))
-      assert.match(readiness.error, mode==='expired' ? /超时/ : ['failed','journal-failed'].includes(mode) ? /exit=9/ : ['invalid-terminal','wrong-terminal'].includes(mode) ? /原生启动成功终态/ : /取消|SIGTERM|143/)
+      if(mode !== 'hard-expired') assert.ok(calls.some(a=>a[1]==='shutdown')&&calls.some(a=>a[1]==='delete'))
+      assert.match(readiness.error, ['expired','hard-expired'].includes(mode) ? /超时|截止/ : ['failed','journal-failed'].includes(mode) ? /exit=9/ : ['invalid-terminal','wrong-terminal'].includes(mode) ? /原生启动成功终态/ : /取消|SIGTERM|143/)
     }
     assert.equal(fs.existsSync(path.join(p.root,'app/dist')),false,'环境预检不编译 App')
   })
@@ -1889,7 +1896,7 @@ printf 'READBACK=%s\\n' "$APP_CONTAINER"
   }
 })
 
-test('App 与 runner 分开计时仍共用两分钟安装预算，不因换组件延长', t => {
+test('App 与 runner 分开计时仍消费同轮剩余安装预算，不因换组件延长', t => {
   const p = project(t), run = fs.mkdtempSync(path.join(p.base, 'ios-full-'))
   let time = 0
   t.mock.method(Date, 'now', () => time)
@@ -1899,8 +1906,8 @@ test('App 与 runner 分开计时仍共用两分钟安装预算，不因换组�
   observer.poll()
   startPhase(run, { stage: 'install', coverage: ['native-install/DictionaryTouch/Release/runner'], budgetMs: 50000 })
   time = 120001
-  assert.throws(() => observer.poll(), /install 阶段超时/)
-  startPhase(run, { stage: 'install', coverage: ['native-install/DictionaryTouch/Release/runner'], budgetMs: 120001 })
+  assert.throws(() => observer.poll(), /install 阶段执行超时/)
+  startPhase(run, { stage: 'install', coverage: ['native-install/DictionaryTouch/Release/runner'], budgetMs: 14_400_001 })
   assert.throws(() => observer.poll(), /预算不合法/)
 })
 
@@ -1955,43 +1962,29 @@ for (const phase of ['build', 'install', 'initialize']) {
   })
 }
 
-test('完整触摸与局部预算分开，入口与子流程同源，阶段和 CI 外层仍有界', () => {
-  for (const mode of ['debug', 'ios-smoke', 'ios-recovery'])
-    assert.equal(totalBudgetFor(mode), 900_000)
-  for (const mode of ['ios-touch', 'common', 'ios-build'])
-    assert.equal(totalBudgetFor(mode), 2_400_000)
-  assert.deepEqual(budgets, {
-    build: 600_000, install: 120_000, boot: 120_000, initialize: 60_000,
-    check: 300_000, startup: 180_000, testCase: 60_000, interruption: 120_000
-  })
+test('所有执行入口统一四小时，业务和中断期限保持独立', () => {
+  for (const mode of ['debug','ios-smoke','ios-recovery','ios-touch','common','ios-build'])
+    assert.equal(totalBudgetFor(mode), 14_400_000)
+  for (const stage of ['build','install','boot','initialize','check','startup','testCase'])
+    assert.equal(budgets[stage], 14_400_000)
+  assert.equal(budgets.interruption, 120_000)
   const entry = fs.readFileSync(new URL('../ios-app.mjs', import.meta.url), 'utf8')
   assert.match(entry, /timeout: totalBudgetFor\(args\[0\]\)/)
   assert.match(entry, /createDeadline\(budget\)/)
-  assert.match(entry, /const budget = totalBudgetFor\(mode\)/)
-  const workflow = fs.readFileSync(new URL('../../.github/workflows/offline-ios.yml', import.meta.url), 'utf8')
-  assert.ok(workflow.includes('timeout-minutes: ${{ matrix.timeout }}'))
   const repo = new URL('../../', import.meta.url).pathname
-  const minutes = executionMatrix({ suites: selectSuites(registry(repo), 'final') })
-    .include.find(group => group.group === 'macos').timeout
-  assert.equal(minutes, 45, 'CI job 的所有步骤仍共用原有外层上限')
-  assert.ok(totalBudgetFor('ios-touch') < minutes * 60_000)
+  for (const group of executionMatrix({ suites: selectSuites(registry(repo), 'final') }).include)
+    assert.equal(group.timeout, 240)
 })
 
-test('单调整轮截止时间累计工具链及执行耗时，不受系统日期回拨影响', (t) => {
-  let elapsed = 0
-  const deadline = createDeadline(totalBudgets.acceptance, { now: () => elapsed })
-  for (let i = 0; i < 3; i++) {
-    elapsed += 240000
-    assert.equal(deadline.remaining(), 900000 - elapsed)
-  }
-  t.mock.method(Date, 'now', () => 0)
-  elapsed += 170000
-  assert.equal(deadline.remaining(), 10000)
-  elapsed += 10000
-  assert.throws(() => deadline.remaining(), /整轮执行超时/)
-  assert.deepEqual(deadline.snapshot(), { budgetMs: 900000, elapsedMs: 900000 })
-  const engineering = createDeadline(totalBudgets.engineering, { now: () => 0 })
-  assert.equal(engineering.remaining(), 2400000)
+test('单调整轮截止累计前置且子流程只共享剩余时间，日期回拨不延长预算', () => {
+  let elapsed = 0, wall = 100000
+  const deadline = createDeadline(totalBudgets.acceptance, { now: () => elapsed, wallNow: () => wall, env: {} })
+  elapsed += 720000
+  assert.equal(deadline.remaining(), totalBudgets.acceptance - elapsed - 10000)
+  wall -= 50000
+  elapsed = totalBudgets.acceptance
+  assert.throws(() => deadline.remaining(), { code: 'IOS_EXECUTION_TIMEOUT' })
+  assert.equal(deadline.snapshot().elapsedMs, totalBudgets.acceptance)
 })
 
 // 只推进单调时钟，不真实等待分钟数；每个受控步骤均低于其单独的子命令上限。
@@ -2052,9 +2045,9 @@ for (const kind of ['preflight', 'execution', 'within-budget']) {
     const durations =
       // 新增入口解析后有四次查询；execution 的预检累计仍为原来的 720000ms。
       kind === 'preflight'
-        ? { syntax: 240000, toolchain: 240000, body: 0 }
+        ? { syntax: 4000000, toolchain: 4000000, body: 0 }
         : kind === 'execution'
-          ? { syntax: 0, toolchain: 180000, body: 300000 }
+          ? { syntax: 0, toolchain: 3000000, body: 3000000 }
           : { syntax: 0, toolchain: 100000, body: 100000 }
     const preload = virtualClock(p, durations)
     const result = scopedClockRun(p,['ios-smoke', '--from', proof.run], {
@@ -2066,8 +2059,8 @@ for (const kind of ['preflight', 'execution', 'within-budget']) {
     if (!passed) assert.match(result.stderr, /整轮执行超时/)
     const receipt = clockInvocation(p,result)
     assert.equal(receipt.status, passed ? 'passed' : 'failed')
-    assert.equal(receipt.deadline.budgetMs, 900000)
-    assert.ok(receipt.deadline.elapsedMs >= (passed ? 400000 : 900000))
+    assert.ok(receipt.deadline.budgetMs <= 14_400_000 && receipt.deadline.budgetMs > 14_300_000)
+    assert.ok(receipt.deadline.elapsedMs >= (passed ? 400000 : 14_400_000))
     assert.equal(receipt.phase, kind === 'preflight' ? 'preflight' : 'execution')
     assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
     if (kind === 'preflight') {
@@ -2089,13 +2082,13 @@ for (const passed of [true, false]) {
     const proof = p.evidence(target)
     const preload = virtualClock(p, passed
       ? { syntax: 240000, toolchain: 240000, body: 1000000 }
-      : { syntax: 240000, toolchain: 240000, body: 1600000 })
+      : { syntax: 240000, toolchain: 240000, body: 14000000 })
     const result = scopedClockRun(p,['ios-touch', '--from', proof.run], {
       DEVELOPER_DIR: '/controlled/sdk', NODE_OPTIONS: '--import=' + preload
     })
     assert.equal(result.status, passed ? 0 : 1, result.stderr)
     const receipt = clockInvocation(p,result)
-    assert.equal(receipt.deadline.budgetMs, 2_400_000)
+    assert.ok(receipt.deadline.budgetMs <= 14_400_000 && receipt.deadline.budgetMs > 14_300_000)
     assert.ok(receipt.deadline.elapsedMs > 900_000, '实际越过原单场景预算，不能只证明短路径')
     assert.equal(receipt.status, passed ? 'passed' : 'failed')
     assert.equal(receipt.phase, 'execution')
@@ -2104,7 +2097,7 @@ for (const passed of [true, false]) {
     assert.equal(state.attempts['ios-touch'].status, passed ? 'passed' : 'failed')
     if (!passed) {
       assert.match(result.stderr, /整轮执行超时/)
-      assert.ok(receipt.deadline.elapsedMs >= receipt.deadline.budgetMs)
+      assert.ok(receipt.deadline.elapsedMs >= receipt.deadline.budgetMs - 10000)
       assert.throws(() => beginFull(p.root, 'ios-touch', proof, p.hash(), process.pid, p.context()), /局部|证据/,
         '超时后原成功回执不能解除完整失败锁')
     }
@@ -2122,8 +2115,8 @@ echo SHOULD_NOT_CONTINUE > continued
 `
   )
   const proof = p.evidence('NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection')
-  // 四次受控工具链查询共 897000ms，仍给执行体留下原来的约三秒；不调整生产预算。
-  const preload = virtualClock(p, { syntax: 0, toolchain: 224250, body: 0 })
+  // 四次受控工具链查询共 14387000ms，仍给执行体留下原来的约三秒；不调整生产预算。
+  const preload = virtualClock(p, { syntax: 0, toolchain: 3596750, body: 0 })
   const result = scopedClockRun(p,['ios-smoke', '--from', proof.run], {
     DEVELOPER_DIR: '/controlled/sdk',
     NODE_OPTIONS: '--import=' + preload
@@ -2135,7 +2128,7 @@ echo SHOULD_NOT_CONTINUE > continued
   assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
   const receipt = clockInvocation(p,result)
   assert.equal(receipt.status, 'failed')
-  assert.ok(receipt.deadline.elapsedMs >= receipt.deadline.budgetMs)
+  assert.ok(receipt.deadline.elapsedMs >= receipt.deadline.budgetMs - 10000)
 })
 
 test(

@@ -1,3 +1,4 @@
+import { createExecutionDeadline } from './lib/ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,6 +26,9 @@ const guardRemote = directory => {
   const plan=assertPlan(root,JSON.parse(fs.readFileSync(path.join(directory,'ci-plan.json'),'utf8')))
   if(plan.execution!=='remote' || plan.suites.some(s=>!remoteSuite(s)))throw new Error('远端拒绝本地计划或模拟器专项。')
 }
+const executionDeadline = createExecutionDeadline()
+process.env.MYBILL_EXECUTION_DEADLINE = executionDeadline.env.MYBILL_EXECUTION_DEADLINE
+process.env.MYBILL_EXECUTION_STOP_AT = executionDeadline.env.MYBILL_EXECUTION_STOP_AT
 try {
   if (args[0] === 'docs') {
     if (args.length > 2 || (args[1] && args[1] !== '--write')) throw new Error('docs 仅接受 --write。')
