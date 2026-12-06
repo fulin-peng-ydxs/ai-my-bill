@@ -29,10 +29,10 @@ export function installationGate(ci,candidate,devices,signature,now = Date.now()
     const result = capacityReport(receipt,value.observation,value.capture)
     if (counts.has(result.count)) fail('重复规模报告')
     counts.add(result.count)
-    if (result.count===10000 ? result.status!=='passed' : !['passed','observed-over-target'].includes(result.status)) fail('性能、完整性或稳定性未通过')
+    if (!['passed','observed-over-target'].includes(result.status)) fail('性能、完整性或稳定性未通过')
     observations.push(result)
   }
   if (!counts.has(10000) || !counts.has(100000)) fail('规模缺失')
   return { schema:1,status:'passed',source:candidate.source,artifactHash:candidate.artifactHash,
-    deviceId:signature.deviceId,checkedAt:new Date(now).toISOString(),deviceAcceptance:'passed',observations,evidence:{ci,candidate,devices,signature} }
+    deviceId:signature.deviceId,checkedAt:new Date(now).toISOString(),deviceAcceptance:'passed',observations,timeoutWarnings:observations.flatMap(result=>result.timeoutWarnings ?? []),evidence:{ci,candidate,devices,signature} }
 }

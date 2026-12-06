@@ -4,25 +4,25 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { generateKeyPairSync } from 'node:crypto'
-import { roundBudgetMs, createExecutionDeadline, classifyFailure, executionTimeout } from '../lib/ios-execution-policy.mjs'
-import { captureReadiness, writeReadiness, verifyReadiness } from '../lib/ios-push-readiness.mjs'
+import { createExecutionDeadline, classifyFailure, executionTimeout, latencyWarning, timeoutSummary } from '../lib/ios-execution-policy.mjs'
+import { captureReadiness, writeReadiness, verifyReadiness, assertReadinessManifest } from '../lib/ios-push-readiness.mjs'
 import { requiredModePhases } from '../lib/ios-test-reports.mjs'
 import { scriptTestFiles } from '../lib/ios-checks.mjs'
 import { executionMatrix, registry } from '../lib/ios-ci-plan.mjs'
 
 const root = path.resolve(import.meta.dirname, '../..')
-test('one four-hour round, inherited deadline cannot renew time and preflight consumes it', () => {
+test('agent owns task duration; ordinary commands ignore retired global clocks', () => {
   let mono = 100, wall = 1000
-  const clock = { now: () => mono, wallNow: () => wall, env: {} }
-  const parent = createExecutionDeadline(roundBudgetMs, clock)
-  mono += 3600000; wall += 3600000
-  const child = createExecutionDeadline(roundBudgetMs, { ...clock, env: parent.env })
-  assert.equal(child.remaining(), roundBudgetMs - 3600000 - 10000)
-  assert.equal(parent.remaining(), child.remaining())
-  mono += roundBudgetMs; wall -= 1000
-  assert.throws(() => parent.remaining(), { code: 'IOS_EXECUTION_TIMEOUT' })
-  assert.throws(() => createExecutionDeadline(roundBudgetMs + 1, clock))
-  assert.throws(() => createExecutionDeadline(1, { ...clock, env: { MYBILL_EXECUTION_DEADLINE: 'bad' } }))
+  const clock = { now: () => mono, wallNow: () => wall,
+    env: { KEEP: 'yes', MYBILL_EXECUTION_DEADLINE: '1', MYBILL_EXECUTION_STOP_AT: 'bad' } }
+  const parent = createExecutionDeadline(undefined, clock)
+  mono += 24 * 3600000
+  assert.equal(parent.remaining(), Infinity)
+  assert.equal(parent.snapshot().budgetMs, null)
+  assert.deepEqual(parent.env, {KEEP: 'yes'})
+  const warnings = [latencyWarning('save', 501, 500), latencyWarning('save', 500, 500)].filter(Boolean)
+  assert.deepEqual(warnings, [{ category:'business-timeout',label:'save',elapsedMs:501,limitMs:500 }])
+  assert.throws(() => latencyWarning('invalid', NaN, 1))
 })
 
 test('functional, performance, execution, cancellation and cleanup remain distinguishable', () => {
@@ -91,13 +91,14 @@ test('mid-verification changes are refused, originals restored even after failur
   }), /变化/)
   assert.equal(fs.readFileSync, read)
 })
-test('Linux common and macOS SDK have distinct required actual phases; all outer groups use four hours', () => {
+test('Linux common and macOS SDK have distinct required actual phases; no program-owned task clock', () => {
   const common = requiredModePhases('common').map(([, key]) => key)
   const sdk = requiredModePhases('ios-build').map(([, key]) => key)
   assert.ok(common.includes('check/app-tests') && common.includes('check/script-tests'))
   assert.ok(sdk.includes('check/script-tests-macos') && sdk.includes('native-build/App/Release'))
   assert.ok(!sdk.includes('check/app-tests') && !sdk.includes('check/script-tests'))
-  assert.deepEqual(executionMatrix({ suites: [{ runner: 'linux' }, { runner: 'macos' }] }).include.map(row => row.timeout), [240,240])
+  assert.deepEqual(executionMatrix({ suites: [{runner:'linux'}, {runner:'macos'}, {runner:'linux',kind:'audit'}] }).include,
+    [{group:'linux',runner:'ubuntu-latest'},{group:'macos',runner:'xcode-27'},{group:'audit',runner:'ubuntu-latest'}])
   const all = scriptTestFiles(root), selected = scriptTestFiles(root, 'macos')
   assert.ok(selected.length > 0 && selected.length < all.length)
 })
@@ -114,16 +115,13 @@ test('unknown tool files default to both platforms and platform-marked files can
   assert.throws(() => scriptTestFiles(directory,'macos'),/平台敏感/)
 })
 
-test('execution stops before reserved cleanup tail and the hard deadline cannot be extended', () => {
-  let time = 0
-  const d = createExecutionDeadline(roundBudgetMs, {env:{},now:()=>time,wallNow:()=>1000+time})
-  time = roundBudgetMs - 10000
+test('explicit cleanup/system deadlines remain bounded and clock rollback cannot extend them', () => {
+  let time = 0, wall = 1000
+  const d = createExecutionDeadline(10000, { env:{}, now:()=>time, wallNow:()=>wall })
+  time = 9999; wall -= 5000
+  assert.equal(d.cleanupRemaining(),1)
+  time = 10000
   assert.throws(() => d.remaining(), {code:'IOS_EXECUTION_TIMEOUT'})
-  assert.equal(d.cleanupRemaining(),10000)
-  const child = createExecutionDeadline(roundBudgetMs,{env:d.env,now:()=>time,wallNow:()=>1000+time})
-  assert.throws(() => child.remaining(), {code:'IOS_EXECUTION_TIMEOUT'})
-  assert.equal(child.cleanupRemaining(),10000)
-  time += 10000
   assert.throws(() => d.cleanupRemaining(), {code:'IOS_EXECUTION_TIMEOUT'})
 })
 
@@ -204,4 +202,21 @@ test('readiness exclusion remains bounded after many maintenance publications', 
   assert.ok(prepared.manifest.some(row => row.kind === 'file' && row.file === 'evidence/state.json'))
   assert.ok(prepared.manifest.some(row => row.kind === 'exists' && row.file === 'evidence/new-failure.json'))
   assert.ok(!prepared.manifest.some(row => row.file.startsWith('publication-') || row.file.startsWith('generated')))
+})
+
+test('business timeout warnings are aggregated once; no failure is relabelled as a pass', () => {
+  const warning=latencyWarning('coldStart',6000,5000)
+  assert.deepEqual(timeoutSummary([{timeoutWarnings:[warning]}, {timings:[{timeoutWarnings:[warning]}]}]),[warning])
+  assert.deepEqual(timeoutSummary([{}]),[])
+  assert.equal(classifyFailure(Object.assign(new Error('wrong data'),{code:'IOS_FUNCTIONAL_FAILED'})).category,'functional')
+})
+
+test('readiness ignores unrelated diagnostic membership, but watches new registered producers', t => {
+  const p=fixture(t), directory=path.join(p.directory,'.local/ios/tmp/ai-agent')
+  fs.mkdirSync(directory,{recursive:true})
+  const captured=captureReadiness(p.directory,()=>fs.readdirSync(directory))
+  fs.mkdirSync(path.join(directory,'ios-stall-diagnostic'))
+  assert.doesNotThrow(()=>assertReadinessManifest(p.directory,captured.manifest))
+  fs.mkdirSync(path.join(directory,'ios-debug-owned'))
+  assert.throws(()=>assertReadinessManifest(p.directory,captured.manifest),/变化/)
 })

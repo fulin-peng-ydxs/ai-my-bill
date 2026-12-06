@@ -1,4 +1,3 @@
-import { createExecutionDeadline } from './ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -23,7 +22,7 @@ export function prepareTrustedParser(root, { run = execFileSync, environment = p
   delete env.GH_TOKEN
   delete env.GITHUB_TOKEN
   run('npm', ['--prefix', 'app', 'ci', '--ignore-scripts'], {
-    cwd: root, env, encoding: 'utf8', timeout: createExecutionDeadline(undefined, { env }).remaining(), maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
+    cwd: root, env, encoding: 'utf8', timeout: 0, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
   })
 }
 

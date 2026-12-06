@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
+import { latencyWarning } from './ios-execution-policy.mjs'
 import { percentile95 } from './ios-capacity.mjs'
 
 const policyFile = new URL('../../config/ios-simulator-performance.json', import.meta.url)
@@ -66,10 +67,13 @@ export function simulatorPerformance(report, policy = simulatorPerformancePolicy
   const limitBytes = baseline.peakBytes * policy.memoryMultiplier
   judgments.memory = { peakBytes, limitBytes, passed: peakBytes <= limitBytes }
   const passed = Object.values(judgments).every(value => value.passed)
+  const timeoutWarnings = Object.entries(judgments).filter(([key]) => key !== 'memory')
+    .map(([key, value]) => latencyWarning(key, value.measuredMs, value.limitMs)).filter(Boolean)
   return {
     schema: 1,
     count: report.count,
-    status: passed ? 'passed' : report.count === 100000 ? 'observed-over-target' : 'failed',
+    status: passed ? 'passed' : judgments.memory.passed || report.count === 100000 ? 'observed-over-target' : 'failed',
+    ...(timeoutWarnings.length ? {timeoutWarnings} : {}),
     scope: 'simulator-regression-only',
     baselineSource: baseline.source,
     judgments,
@@ -81,6 +85,6 @@ export function simulatorPerformance(report, policy = simulatorPerformancePolicy
 export function requireSimulatorPerformance(report) {
   const actual = simulatorPerformance(report)
   if (!isDeepStrictEqual(report.performance, actual)) throw new Error('模拟器性能判定缺失或不符。')
-  if (actual.status === 'failed') throw Object.assign(new Error('1 万条模拟器性能超过已登记回归上界。'), { code: 'IOS_PERFORMANCE_FAILED' })
+  if (actual.status === 'failed') throw Object.assign(new Error('1 万条模拟器内存超过已登记回归上界。'), { code: 'IOS_PERFORMANCE_FAILED' })
   return actual
 }

@@ -8,6 +8,12 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const host = () => [process.version, process.platform, process.arch, release(), process.env.DEVELOPER_DIR ?? ''].join('/')
 const localPath = file => typeof file === 'string' ? path.resolve(file) : file instanceof URL ? file.pathname : undefined
 const generated = name => /^ios-ci-gate-/.test(name)
+// Discovery watches authoritative producers, not unrelated diagnostics/GC directories.
+const directoryNames = (root, file, rows) => rows.map(item => typeof item === 'string' ? item : item.name)
+  .filter(name => !generated(name) && (file !== path.join(root, '.local/ios/tmp/ai-agent') ||
+    /^(?:ios-(?:debug-|check-|full-|command-|ci-local-index$|verification-state\.json$|command\.lock$))/.test(name)))
+  .sort()
+
 
 /** Capture exactly the bytes and directory membership consulted by the synchronous deep verifier.
  * The manifest is a signed acceleration record, never a replacement measurement or failure ledger.
@@ -25,6 +31,7 @@ export function captureReadiness(root, check) {
     return digest.digest('hex')
   }
   const reads = new Map(), descriptors = new Map(), created = new Set()
+  let wholeFileRead = 0
   const excluded = file => {
     if (!file?.startsWith(root + path.sep) || file.includes('/.git/') ||
         /\/\.local\/ios\/maintenance\/artifacts\.json$/.test(file)) return true
@@ -47,8 +54,7 @@ export function captureReadiness(root, check) {
     throw error
   }
   const metadata = stat => JSON.stringify(['uid','gid','mode','dev','ino'].map(key => String(stat[key])))
-  const directoryValue = rows => hash(JSON.stringify(rows.map(item => typeof item === 'string' ? item : item.name)
-    .filter(name => !generated(name)).sort()))
+  const directoryValue = (file, rows) => hash(JSON.stringify(directoryNames(root, file, rows)))
   try {
     for (const [method, kind] of [['statSync','stat'],['lstatSync','lstat']]) fs[method] = function(file, options) {
       let value
@@ -71,7 +77,10 @@ export function captureReadiness(root, check) {
     }
     fs.readFileSync = function (file, options) {
       let bytes
-      try { bytes = original.readFileSync.call(fs, file, options) } catch(error) { return missing(file,error) }
+      wholeFileRead++
+      try { bytes = original.readFileSync.call(fs, file, options) }
+      catch(error) { return missing(file,error) }
+      finally { wholeFileRead-- }
       // Bind the bytes consumed by the verifier, not a second read after a concurrent replacement.
       if (typeof file !== 'number') record('file', localPath(file), hash(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)))
       return bytes
@@ -85,8 +94,8 @@ export function captureReadiness(root, check) {
         if (!excluded(resolved)) {
           const stat = fs.fstatSync(fd)
           record('stat',resolved,metadata(stat))
-          if (stat.isFile()) record('file',resolved,descriptorHash(fd,stat.size))
-          else if (stat.isDirectory()) record('directory',resolved,directoryValue(original.readdirSync.call(fs,resolved)))
+          if (stat.isFile() && !wholeFileRead) record('file',resolved,descriptorHash(fd,stat.size))
+          else if (stat.isDirectory()) record('directory',resolved,directoryValue(resolved,original.readdirSync.call(fs,resolved)))
         }
       }
       return fd
@@ -100,7 +109,7 @@ export function captureReadiness(root, check) {
     fs.readdirSync = function (file, options) {
       let rows
       try { rows = original.readdirSync.call(fs, file, options) } catch(error) { return missing(file,error) }
-      record('directory', localPath(file), directoryValue(rows))
+      record('directory', localPath(file), directoryValue(localPath(file),rows))
       return rows
     }
     fs.mkdirSync = function (file, options) {
@@ -115,6 +124,8 @@ export function captureReadiness(root, check) {
     const result = check()
     if (result?.then) throw new Error('推送准备只支持同步深度核验。')
     const manifest = [...reads.values()].filter(row => !excluded(path.join(root, row.file)))
+    // Final verification uses real filesystem reads, not another capture/hash of the same bytes.
+    Object.assign(fs, original)
     assertReadinessManifest(root, manifest)
     return { result, manifest }
   } finally { Object.assign(fs, original) }
@@ -142,14 +153,14 @@ export function assertReadinessManifest(root, manifest) {
     if (!exists || fs.realpathSync(file) !== file) throw new Error('推送准备后输入缺失或改为链接：' + row.file)
     if (row.kind === 'file' ? !fs.lstatSync(file).isFile() : !fs.lstatSync(file).isDirectory()) throw new Error('推送快验输入类型变化：' + row.file)
     const actual = row.kind === 'file' ? hash(fs.readFileSync(file)) :
-      hash(JSON.stringify(fs.readdirSync(file).filter(name => !generated(name)).sort()))
+      hash(JSON.stringify(directoryNames(root,file,fs.readdirSync(file))))
     if (actual !== row.value) throw new Error('推送准备后证据、失败登记或输入已变化：' + row.file)
   }
 }
 
-export function writeReadiness(file, identity, manifest, privateKey, {validUntil = Date.now() + 7 * 86400000} = {}) {
+export function writeReadiness(file, identity, manifest, privateKey, {validUntil = Date.now() + 7 * 86400000, gate} = {}) {
   if (!Number.isSafeInteger(validUntil) || validUntil <= Date.now() || validUntil > Date.now() + 7 * 86400000) throw new Error('推送准备的签发期限无效。')
-  const payload = { schema: 1, identity, host: host(), issuedAt: Date.now(), validUntil, manifest }
+  const payload = { schema: 1, identity, host: host(), issuedAt: Date.now(), validUntil, manifest, ...(gate ? {gate} : {}) }
   const value = { payload, signature: sign(null, Buffer.from(JSON.stringify(payload)), privateKey).toString('base64') }
   const temporary = file + '.' + randomUUID() + '.tmp'
   fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 })

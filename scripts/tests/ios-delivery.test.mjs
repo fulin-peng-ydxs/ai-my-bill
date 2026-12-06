@@ -162,6 +162,10 @@ test('原生独立编译只修复精确 UI Release 编译键，不跨配置或�
   const result = compilerStageRepairs(failure, [proof], input)
   assert.equal(result.failureTimes[target], undefined)
   for (const key of other) assert.equal(result.failureTimes[key], 100)
+  const native=compilerStageRepairs(failure,[proof],input,{kind:'full',mode:'ios-smoke'})
+  assert.equal(native.failureTimes['native-build/App/Debug'],undefined)
+  assert.equal(native.failureTimes[target],100,'App 编译前置不能修复 UI Release')
+  for (const key of other.slice(1)) assert.equal(native.failureTimes[key],100)
 })
 
 test('已校验正式结果只共享当前全输入的类型/资源阶段，不共享安装、数据或旧成功', () => {
@@ -313,6 +317,10 @@ test('T15 安装汇总仅在工程、签名、1 万硬指标和 10 万完整观�
   p.devices[1].capture.memory.windowEnd=2000
   p.devices[1].capture.memory.samples=Array.from({length:5},(_,i)=>({...p.devices[1].capture.memory.samples[0],at:i*500}))
   assert.equal(gate(p).observations[1].status,'observed-over-target')
+  p.devices[0].capture.samples.save.fill(1000)
+  p.devices[0].capture.spans.save=Array(30).fill({start:0,end:1000})
+  assert.equal(gate(p).status,'passed')
+  assert.ok(gate(p).timeoutWarnings.some(w=>w.label==='save'))
 })
 test('T15 安装汇总拒绝缺手机/缺报告、旧候选、Debug/模拟器、少样本、失控增长、取消及 1 万超标',()=>{
   const alters=[p=>p.devices=[],p=>p.devices.pop(),p=>p.devices[0].receipt.mode='simulator',p=>p.devices[0].receipt.debugger=true,

@@ -17,6 +17,10 @@ export const digest = (value) =>
     .update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value))
     .digest('hex')
 export const registryPath = 'config/ios-ci.json'
+const deliveryMetadataInputs = ['DESIGN.md', 'AGENTS.md', 'README.md', 'agent-works/testing',
+  'agent-works/architecture/environment-configuration.md']
+export const deliveryMetadataPath = file => deliveryMetadataInputs.some(input =>
+  file === input || file.startsWith(input + '/'))
 
 /** 远端常规检查不启动模拟器，也不接管真机签名/安装。 */
 export const remoteSuite = suite => ['secrets','quality','check','engineering','audit'].includes(suite.kind)
@@ -175,11 +179,7 @@ export function sourceIdentity(root) {
     'config/ios-artifacts.json',
     'package.json',
     '.nvmrc',
-    'DESIGN.md',
-    'AGENTS.md',
-    'README.md',
-    'agent-works/testing',
-    'agent-works/architecture/environment-configuration.md'
+    ...deliveryMetadataInputs
   )
     .split('\0')
     .filter(Boolean)
@@ -343,10 +343,11 @@ export function createPlan(root, profile, { base, head, execution=profile==='pul
   return { ...plan, id: digest(plan) }
 }
 
-/** All execution groups share the same four-hour ceiling; child steps never renew it. */
+/** The network audit is an independent retry unit; it never repeats green Linux checks. */
+export const executionGroup = suite => suite.kind === 'audit' ? 'audit' : suite.runner
 export function executionMatrix(plan) {
-  return { include: [...new Set(plan.suites.map(s => s.runner))].map(group => ({
-    group, runner: group === 'linux' ? 'ubuntu-latest' : 'xcode-27', timeout: 240
+  return { include: [...new Set(plan.suites.map(executionGroup))].map(group => ({
+    group, runner: group === 'macos' ? 'xcode-27' : 'ubuntu-latest'
   })) }
 }
 

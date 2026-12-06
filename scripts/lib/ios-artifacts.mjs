@@ -830,10 +830,19 @@ export async function maintainArtifacts(root, options = {}) {
   const policy = artifactPolicy(root), state = path.join(directory(root), 'last-cleanup.json')
   const stat = fs.statfsSync(root), pressure = stat.bavail * stat.bsize < policy.lowSpaceGiB * GiB
   const dateKey = at => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at))
-  if (!options.force && fs.existsSync(state) && dateKey(plain(state).at) === dateKey(Date.now()) && !pressure) return { skipped: true }
-  const plan = planArtifactCleanup(root, { pressure })
-  const result = await applyArtifactCleanup(root, plan, options)
+  if (!options.force && fs.existsSync(state) && dateKey(plain(state).attemptedAt ?? plain(state).at) === dateKey(Date.now()) && !pressure) return { skipped: true }
   fs.mkdirSync(directory(root), { recursive: true, mode: 0o700 })
-  writeJson(state, { at: result.errors.length || result.remaining ? 0 : Date.now(), ...result, warnings: plan.warnings })
-  return { ...result, warnings: plan.warnings }
+  const attemptedAt = Date.now()
+  writeJson(state, { attemptedAt, at: 0, status: 'running' })
+  try {
+    const plan = planArtifactCleanup(root, { pressure })
+    const result = await applyArtifactCleanup(root, plan, options)
+    writeJson(state, { attemptedAt, at: result.errors.length || result.remaining ? 0 : Date.now(),
+      ...result, warnings: plan.warnings })
+    return { ...result, warnings: plan.warnings }
+  } catch (error) {
+    try { writeJson(state, { attemptedAt, at: 0, status: 'failed', errors: [error.message] }) }
+    catch (recordError) { throw new AggregateError([error, recordError], '维护失败且冷却记录未完成。') }
+    throw error
+  }
 }

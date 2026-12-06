@@ -143,8 +143,9 @@ export function partialRuns(root, { groups = [], run: requestedRun } = {}) {
   // This only seeds source relations; all original attempts and failures remain below.
   if (requestedRun && rows.has(requestedRun))
     groups = [...groups, Object.keys(rows.get(requestedRun).measurement.cases)]
-  for (const targets of groups) if (targets.length) equivalentCaseInputs(root, targets)
-  const caseInputs = equivalentCaseInputs(root,[...new Set([...rows.values()].flatMap(row=>Object.keys(row.measurement.cases)))])
+  const requestedTargets = [...new Set(groups.flat())]
+  const caseInputs = equivalentCaseInputs(root, requestedTargets.length ? requestedTargets :
+    [...new Set([...rows.values()].flatMap(row => Object.keys(row.measurement.cases)))])
   const legacy = Object.values(state.localFailures).filter(f => {
     const row = rows.get(f.run), m = row?.measurement
     if (!row?.registered || row.recordedAt !== f.completedAt ||
@@ -195,8 +196,13 @@ function checkedPartial(root, run, m, result, row) {
 export function validateLocalPartial(root, run) {
   const snapshot = partialRuns(root, { run }), row = snapshot.rows.find(row => row.run === run)
   if (!row) return validateCapacityPartial(root,run)
+  return validatePartialRow(root, row, snapshot.caseInputs)
+}
+
+/** Consume a row from the caller's real snapshot without rescanning all history. */
+export function validatePartialRow(root, row, current) {
   if (row.error) throw new Error('UI 原始登记缺失或损坏，不能只用归档报告通过。')
-  const m = row.measurement, current = snapshot.caseInputs
+  const m = row.measurement, run = row.run
   if (m.host !== measurementHost()) throw new Error('UI/原生原始封存不属于本宿主。')
   if (Object.keys(m.cases).some(id => !current[id]?.includes(m.cases[id])))
     throw new Error('UI 原始执行输入已失效。')

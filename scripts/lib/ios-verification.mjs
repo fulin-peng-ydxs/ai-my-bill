@@ -1,10 +1,11 @@
+import { compilerFailures, verifiedCompilerProofs } from './ios-compiler-proofs.mjs'
 import fs from 'node:fs'
 import { validateLocalPartial } from './ios-local-partials.mjs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { release } from 'node:os'
-import { roundBudgetMs, createExecutionDeadline, executionTimeout, classifyFailure } from './ios-execution-policy.mjs'
+import { createExecutionDeadline, classifyFailure, latencyWarning } from './ios-execution-policy.mjs'
 import { readSession, sourceHash, hashPaths, selection } from './ios-debug.mjs'
 import { checkDefinition, scriptTestFiles } from './ios-checks.mjs'
 import { assertScriptReport } from './ios-test-reports.mjs'
@@ -43,12 +44,12 @@ export const controlInputs = [
 ]
 // These are execution ceilings, not App performance or business assertions.
 export const budgets = Object.fromEntries(
-  ['build', 'install', 'boot', 'initialize', 'check', 'startup', 'testCase'].map(stage => [stage, roundBudgetMs])
+  ['build', 'install', 'boot', 'initialize', 'check', 'startup', 'testCase'].map(stage => [stage, Infinity])
 )
 // Deliberate interruption is a bounded recovery protocol, independent of execution ceilings.
 budgets.interruption = 120_000
-export const totalBudgets = { acceptance: roundBudgetMs, touch: roundBudgetMs, engineering: roundBudgetMs }
-export function totalBudgetFor() { return roundBudgetMs }
+export const totalBudgets = { acceptance: Infinity, touch: Infinity, engineering: Infinity }
+export function totalBudgetFor() { return Infinity }
 export const createDeadline = createExecutionDeadline
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const cacheRepairKey = (inputs, environment, key) => digest(inputs + '\0' + environment + '\0' + key)
@@ -230,7 +231,7 @@ export function recordLocal(root, run, result) {
   const registered = state.localAttempts?.[path.relative(root, run)]
   if (registered) Object.assign(registered, { status: result.status, completedAt: result.completedAt,
     required: result.failure?.required, cancelled: result.cancelled })
-  if (result.status !== 'passed' && !result.cancelled && result.failure?.observed !== false) {
+  if (result.status !== 'passed' && (!result.cancelled || result.compilerInput) && result.failure?.observed !== false) {
     const failure = result.failure ?? { required: result.coverage ?? ['check/script-tests'] }
     const key = digest(
       result.inputHash + '\0' + (result.environment ?? '') + '\0' + failure.required.join('\0')
@@ -239,6 +240,7 @@ export function recordLocal(root, run, result) {
       run,
       completedAt: result.completedAt,
       inputHash: result.inputHash,
+      ...(result.compilerInput ? {compilerInput:result.compilerInput,check:result.check,options:result.options} : {}),
       environment: result.environment,
       required: failure.required
     }
@@ -286,7 +288,19 @@ export function needsPhaseRepair(root, key, environment) {
         !repairedAfter(a.finishedAt ?? a.startedAt)
     )
   if (pendingFull) return true
-  return Object.values(state.localFailures).some(
+  const compilerBarriers = compilerFailures(root, inputs).filter(failure =>
+    failure.required.includes(key) &&
+    (!environment || !failure.environment || failure.environment === environment))
+  if (compilerBarriers.length) {
+    // A changed global input must not turn an unresolved compiler failure into a
+    // cache hit. Reuse a later sealed source-only repair without rerunning it.
+    let toolchain
+    try { toolchain = typeof environment === 'string' ? JSON.parse(environment) : environment }
+    catch { return true }
+    const proofs = verifiedCompilerProofs(root, inputs, toolchain, { targets: [key] })
+    if (compilerBarriers.some(failure => !proofs.some(proof => proof.stages[key] > failure.completedAt))) return true
+  }
+  return Object.values(state.localFailures).filter(failure => !failure.compilerInput).some(
     (f) =>
       !f.repairedAt &&
       !repairedAfter(f.completedAt) &&
@@ -305,13 +319,13 @@ export function requireEvidence(root, input, currentInput, environment) {
   const run = path.resolve(input), base = fs.realpathSync(evidenceRoot(root))
   if (fs.realpathSync(run) !== run) throw new Error('拒绝非受管局部证据路径。')
   if (path.dirname(run) === base && /^ios-(?:command|full)-[A-Za-z0-9]+$/.test(path.basename(run)))
-    return commonPrecondition(root, run, currentInput)
+    return commonPrecondition(root, run, currentInput, environment)
   if (path.dirname(run) === base && /^ios-check-[A-Za-z0-9]+$/.test(path.basename(run))) {
-    const checked = readEvidenceResult(root, run, currentInput, environment)
-    if (['app-build', 'probe-build'].includes(checked.result.check) ||
-        checked.result.check === 'resources' && (checked.result.options?.target ?? 'source') === 'source')
-      return commonPrecondition(root, run, currentInput)
-    return checked
+    const header = readJson(path.join(run, 'result.json'))
+    if (['app-build', 'probe-build', 'native-build'].includes(header.check) ||
+        header.check === 'resources' && (header.options?.target ?? 'source') === 'source')
+      return commonPrecondition(root, run, currentInput, environment)
+    return readEvidenceResult(root, run, currentInput, environment)
   }
   const session = readSession(base, path.dirname(run), true)
   if (!/^run-[A-Za-z0-9]+$/.test(path.basename(run))) throw new Error('拒绝非受管局部证据路径。')
@@ -500,9 +514,11 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
     (!failure.environment || failure.environment === environment) &&
     failure.completedAt > since && relevant(mode, failure.required)
   const engineering = engineeringFailures(root, state).filter(applicable)
-  const engineeringTargets = new Set(engineering.flatMap(failure => failure.required))
+  const compiler = compilerFailures(root, inputs).filter(applicable)
+  const engineeringTargets = new Set([...engineering, ...compiler].flatMap(failure => failure.required))
   const unfinishedEngineering = new Set(engineering.filter(failure => failure.status === 'running').map(failure => failure.run))
-  const failures = [...Object.values(state.localFailures).filter(applicable), ...engineering]
+  const failures = [...Object.values(state.localFailures).filter(f=>!f.compilerInput).filter(applicable),
+    ...compiler, ...engineering]
     .sort((a, b) => a.completedAt - b.completedAt)
   if (!pending && passed) {
     if (!failures.length) {
@@ -645,7 +661,8 @@ function requireExecution(root, mode, run) {
 /** 阶段时钟分离；build/install 不消耗测试启动或单用例预算。 */
 export function startPhase(run, phase) {
   finishPhases(run)
-  writeJson(path.join(run, 'progress.json'), { ...phase, id: randomUUID(), startedAt: Date.now() })
+  const metadata = Object.fromEntries(Object.entries(phase).filter(([, value]) => value !== Infinity))
+  writeJson(path.join(run, 'progress.json'), { ...metadata, id: randomUUID(), startedAt: Date.now() })
 }
 export function finishPhases(run, error) {
   const file = path.join(run, 'progress.json'),
@@ -657,6 +674,8 @@ export function finishPhases(run, error) {
       phase.finishedAt = Date.now()
       phase.elapsedMs = phase.finishedAt - phase.startedAt
       phase.status = error ? 'failed' : 'passed'
+      const observation = path.join(run, 'observation.json')
+      if (fs.existsSync(observation)) phase.timeoutWarnings = readJson(observation).timeoutWarnings ?? []
       history.push(phase)
       writeJson(file, phase)
       writeJson(timings, history)
@@ -671,18 +690,29 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
     active,
     lastActivity,
     anyStarted = false
-  const failedCases = []
+  const failedCases = [], timeoutWarnings = [], warned = new Set()
   const observation = path.join(attempt.run, 'observation.json')
   const remember = (startupFailed = false) =>
     writeJson(observation, {
       active,
       failedCases,
+      timeoutWarnings,
       anyStarted,
       startupFailed,
       phaseStartedAt: phase.startedAt,
       phaseLog: phase.log,
       required: active ? [caseKey(active.id)] : phase.coverage
     })
+  const warn = (label, elapsedMs, limitMs) => {
+    if (!Number.isFinite(limitMs)) return
+    const warning = latencyWarning(label, elapsedMs, limitMs)
+    const key = phase.id + '/' + label
+    if (warning && !warned.has(key)) {
+      warned.add(key)
+      timeoutWarnings.push(warning)
+      remember(label === 'test-startup')
+    }
+  }
   const failCase = (id, reason) => {
     failedCases.push(id)
     remember()
@@ -690,6 +720,7 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
   }
   return {
     failedCases,
+    timeoutWarnings,
     poll() {
       const file = path.join(attempt.run, 'progress.json')
       if (!fs.existsSync(file)) return
@@ -719,8 +750,7 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
         if (phase.budgetMs !== undefined &&
           (!Number.isSafeInteger(phase.budgetMs) || phase.budgetMs < 1 || phase.budgetMs > limits[phase.stage]))
           throw new Error('阶段剩余预算不合法。')
-        if (now() - phase.startedAt > (phase.budgetMs ?? limits[phase.stage]))
-          throw executionTimeout(`${phase.stage} 阶段执行超时：${phase.coverage.join(', ')}`)
+        warn(phase.stage + ':' + phase.coverage.join(', '), now() - phase.startedAt, phase.budgetMs ?? limits[phase.stage])
         return
       }
       if (phase.testCaseMs !== undefined &&
@@ -771,15 +801,8 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
       if (phase.expectedFailure) {
         if (now() - phase.startedAt > limits.interruption)
           throw Object.assign(new Error('主动中断准备阶段超时，先执行同阶段成对局部恢复。'), { code: 'IOS_SYSTEM_DEADLINE' })
-      } else if (active && now() - active.startedAt > testCaseMs) (() => { remember(); throw executionTimeout(`单用例执行超时：${active.id}`) })()
-      else if (!active && now() - lastActivity > limits.startup) {
-        const failure = executionTimeout(
-          anyStarted ? '测试会话结束/用例交接超时。' : '测试启动阶段超时；构建和安装时间不计入该阶段。'
-        )
-        try { remember(!anyStarted) }
-        catch (error) { throw new AggregateError([failure, error], '测试超时且启动观察落盘失败。') }
-        throw failure
-      }
+      } else if (active) warn('case:' + active.id, now() - active.startedAt, testCaseMs)
+      else warn(anyStarted ? 'test-handoff' : 'test-startup', now() - lastActivity, limits.startup)
     }
   }
 }

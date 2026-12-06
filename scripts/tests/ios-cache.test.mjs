@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { cachedLayer, layerInputs, installationMatches, readInstallationLease,
   inspectInstallation, recordInstallation, forgetInstallation } from '../lib/ios-cache.mjs'
 import { APP_ID, hashPaths } from '../lib/ios-debug.mjs'
+import { compilerInput } from '../lib/ios-compiler-proofs.mjs'
 
 function temporary(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-cache-test-')))
@@ -149,6 +150,49 @@ test('缓存只认成功产物：缺失/篡改/依赖变化失效，失败和混
   await assert.rejects(run({ force: true, build: async () => { input = 'C' } }), /输入变化/)
   assert.equal(fs.existsSync(path.join(root, 'layer-assets.json')), false)
   await assert.rejects(run({ outputs: ['missing'], build: async () => {} }), /不完整/)
+})
+
+test('原生目标边界同源：证明与真实缓存命中一致，其他目标变化不重编，未知目标保守保留', async t => {
+  const root = temporary(t)
+  const files = {
+    app: 'app/ios/App/App/AppDelegate.swift',
+    native: 'app/ios/App/NativeTests/NativeSqliteTests.swift',
+    shared: 'app/ios/App/NativeTests/OwnedSimulatorTestContext.swift',
+    ui: 'app/ios/App/UITests/DictionaryTouchTests.swift',
+    capacity: 'app/ios/App/CapacityTests/CapacityTests.swift',
+    probe: 'app/native-tests/probe.ts',
+    tools: 'app/vitest.config.ts',
+    project: 'app/ios/App/App.xcodeproj/project.pbxproj'
+  }
+  Object.values(files).forEach(file => write(root, file))
+  for (const scheme of ['App', 'DictionaryTouch', 'Capacity', 'Unknown']) {
+    const selected = { scheme, configuration: scheme === 'App' ? 'Debug' : 'Release' }
+    const input = () => {
+      const sources = layerInputs(root, 'same-toolchain', selected)
+      return layerInputs(root, 'same-toolchain', selected, { assets: sources.assets, probe: sources.probe }).native
+    }
+    const proof = () => compilerInput(root, 'native-build', selected)
+    const cache = '.cache-' + scheme
+    const directory = path.join(root, cache)
+    fs.mkdirSync(directory)
+    let builds = 0
+    const run = () => cachedLayer({ root, directory, name: 'native', input,
+      outputs: [cache + '/App.app'], build: async () => { builds++; write(root, cache + '/App.app', input()) } })
+    assert.equal((await run()).hit, false)
+    for (const [kind, file] of Object.entries(files)) {
+      const before = input(), oldProof = proof(), count = builds
+      write(root, file, 'changed')
+      const relevant = ['app', 'project', 'shared'].includes(kind) || kind === 'ui' && ['DictionaryTouch', 'Unknown'].includes(scheme) ||
+        kind === 'native' && ['App', 'Unknown'].includes(scheme) || kind === 'capacity' && ['Capacity', 'Unknown'].includes(scheme) ||
+        kind === 'probe' && ['App', 'Capacity'].includes(scheme)
+      assert.equal(input() !== before, relevant, scheme + '/' + kind)
+      if (['App', 'DictionaryTouch'].includes(scheme)) assert.equal(proof() !== oldProof, relevant)
+      assert.equal((await run()).hit, !relevant)
+      assert.equal(builds, count + Number(relevant))
+      write(root, file)
+      await run()
+    }
+  }
 })
 
 test('原生失败只撤销对应层，局部修复恢复命中且安装包与 runner 独立核验', async t => {

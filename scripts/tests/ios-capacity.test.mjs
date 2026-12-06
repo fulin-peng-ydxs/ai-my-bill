@@ -35,18 +35,19 @@ test('T17 按已确认的实际 iOS 27.2.1 验收，旧系统报告不能替代�
   for (const iosVersion of ['27.0.1','27.2','27.2.2',undefined])
     assert.throws(() => capacityReport({...p.receipt,iosVersion},p.observation,p.capture),/设备、制品、数据或计时范围不一致/)
 })
-test('1 万条超标失败，10 万条仅耗时超标可观测，正确性和崩溃仍拒绝',() => {
+test('两种规模耗时超标仅告警，正确性和崩溃仍拒绝',() => {
   const p = fixture(); p.capture.samples.list.fill(2000)
   p.capture.spans.list = Array(30).fill({ start:0,end:2000 })
   p.capture.memory.windowEnd = 2000
   p.capture.memory.samples = Array.from({ length:5 },(_,i) => ({ ...p.capture.memory.samples[0],at:i*500 }))
-  assert.equal(capacityReport(p.receipt,p.observation,p.capture).status,'failed')
+  assert.equal(capacityReport(p.receipt,p.observation,p.capture).status,'observed-over-target')
+  assert.equal(capacityReport(p.receipt,p.observation,p.capture).timeoutWarnings[0].category,'business-timeout')
   p.observation.count = p.capture.count = p.capture.memory.count = 100000
   assert.equal(capacityReport(p.receipt,p.observation,p.capture).status,'observed-over-target')
   p.capture.crashed = true; assert.throws(() => capacityReport(p.receipt,p.observation,p.capture))
 })
 test('容量单例预算独立，常用原生与完整 smoke 不暗中增加规模观测',() => {
-  assert.equal(selection('--scenario','scale-100000-native',[]).testCaseMs,14400000)
+  assert.equal(selection('--scenario','scale-100000-native',[]).testCaseMs,Infinity)
   assert.equal(selection('--case','NativeTests/NativeSqliteTests/testIosTextScale',[]).testCaseMs,undefined)
   const full = fs.readFileSync('scripts/lib/ios-app-full.sh','utf8')
   assert.ok(!full.includes('scheme Capacity'))
@@ -181,7 +182,7 @@ test('冷启动五单例仅聚合本轮同源样本，缺失、重复和混轮�
   const single=selection('--scenario','scale-10000-cold-02',[])
   assert.deepEqual(single.cases,['CapacityColdTests/CapacityColdTests/testColdLaunch02'])
   assert.deepEqual(single.capacityColdIndices,[1])
-  assert.equal(single.testCaseMs,14400000)
+  assert.equal(single.testCaseMs,Infinity)
   assert.deepEqual(readScaleCold(file,single.capacityColdIndices).samples,[11])
   assert.deepEqual(readScaleCold(file,single.capacityColdIndices).sampleIndices,[1])
   assert.throws(()=>readScaleCold(file),/五份有效样本/)

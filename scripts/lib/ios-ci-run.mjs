@@ -1,9 +1,9 @@
-import { createExecutionDeadline, roundBudgetMs, classifyFailure, executionTimeout } from './ios-execution-policy.mjs'
+import { createExecutionDeadline, classifyFailure } from './ios-execution-policy.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { assertPlan, assertMeasuredPlan, digest, executionMatrix } from './ios-ci-plan.mjs'
+import { assertPlan, assertMeasuredPlan, digest, executionMatrix, executionGroup } from './ios-ci-plan.mjs'
 import { measurementHost } from './ios-evidence-inputs.mjs'
 import { audit, auditDependencies } from './ios-audit.mjs'
 import { inputHash, requireEvidence, writeJson, vitestTargets } from './ios-verification.mjs'
@@ -134,14 +134,14 @@ function collectEvidence(root, directory, proof, role) {
 export async function executeGroup(root, directory, group, { command = runCommand,session:borrowedSession, evidence = [] } = {}) {
   const groupStarted = performance.now()
   const plan = assertPlan(root, read(path.join(directory, 'ci-plan.json')))
-  if (!['linux', 'macos'].includes(group)) throw new Error('未知 CI 执行组。')
-  const suites = plan.suites.filter((s) => s.runner === group)
+  if (!['linux', 'macos', 'audit'].includes(group)) throw new Error('未知 CI 执行组。')
+  const suites = plan.suites.filter((s) => executionGroup(s) === group)
   if (!suites.length) throw new Error('计划没有该执行组。')
   if (!Array.isArray(evidence) || evidence.length > 31 || new Set(evidence.map(p => path.resolve(root, p))).size !== evidence.length ||
       (evidence.length && (group !== 'macos' || !suites.some(s => s.kind === 'full'))))
     throw new Error('额外局部修复证据只用于本机完整原生入口，最多 31 份且不能重复。')
-  const deadline = createExecutionDeadline(roundBudgetMs)
-  const budgetMs = deadline.snapshot().budgetMs
+  const deadline = createExecutionDeadline(Infinity)
+  const budgetMs = deadline.remaining()
   const remaining = () => deadline.remaining()
   const execute = (root, program, args, log, timeout, options) =>
     command(root, program, args, log, Math.min(timeout ?? remaining(), remaining()), { ...options, env: deadline.env })
@@ -166,7 +166,7 @@ export async function executeGroup(root, directory, group, { command = runComman
     const receipt = read(receiptFile)
     if (receipt.platform !== process.platform || receipt.node !== process.version) continue
     try {
-      const completed = read(path.join(directory, `group-${suite.runner}.json`))
+      const completed = read(path.join(directory, `group-${executionGroup(suite)}.json`))
       if (receipt.plan !== plan.id || receipt.definition !== digest(suite) || receipt.status !== 'passed' ||
           receipt.exit !== 0 || completed.plan !== plan.id || completed.status !== 'passed') continue
       validateReports(root, path.join(directory, suite.name), suite, receipt, plan)
@@ -181,12 +181,12 @@ export async function executeGroup(root, directory, group, { command = runComman
   const closeSession = async () => {
     if(!session || closeAttempted)return
     closeAttempted=true
-    // Only lifecycle cleanup may consume the reserved tail; it cannot start another test.
+    // Lifecycle cleanup has its own system protocol; it cannot start another test.
     const left = Math.min(120_000, deadline.cleanupRemaining())
     await command(root,'bash',
       ['scripts/ios-app.sh','debug',borrowedSession?'suspend':'close','--session',session],
       path.join(directory,'close-session.log'), left,
-      {cleanupGraceMs:0, env:{...deadline.env,MYBILL_EXECUTION_STOP_AT:deadline.env.MYBILL_EXECUTION_DEADLINE}})
+      {cleanupGraceMs:0, env:deadline.env})
     session=undefined
   }
   const ensureSession = async () => {
@@ -371,7 +371,6 @@ export async function executeGroup(root, directory, group, { command = runComman
     if (session && !closeAttempted) {
       try { await closeSession() } catch (e) { error = error ? new AggregateError([error,e],'执行失败且会话收尾失败。') : e }
     }
-    if (performance.now() - groupStarted > budgetMs) error ??= executionTimeout('CI 执行组整轮超时。')
     writeJson(groupFile, {
       schema: 1,
       plan: plan.id,
@@ -434,13 +433,13 @@ function validateReports(root, directory, suite, receipt,plan) {
     const {source,readiness:r,lifecycle:life} = read(path.join(directory,'environment.json'))
     const environment = JSON.parse(r?.environment ?? 'null')
     const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
-    if (!isDeepStrictEqual(source,receipt.source) || r?.schema!==3 || r.startupMode!=='bootstatus-b' || r?.scope!=='environment' || r.status!=='passed' ||
+    if (!isDeepStrictEqual(source,receipt.source) || ![3,4].includes(r?.schema) || r.startupMode!=='bootstatus-b' || r?.scope!=='environment' || r.status!=='passed' ||
       r.deviceState!=='Booted' || r.initialDevice?.udid!==r.simulatorId ||
       r.initialDevice?.state!=='Shutdown' || r.initialDevice?.name!=='我的账单调试-'+r.runId ||
       r.initialDevice?.deviceTypeIdentifier!==DEVICE_TYPE || r.initialDevice?.isAvailable!==true || !uuid.test(r.simulatorId??'') || !uuid.test(r.runId??'') ||
-      r.budgetMs!==120000 || !Number.isFinite(r.startedAt) || !Number.isFinite(r.completedAt) ||
+      (r.schema === 4 ? r.budgetMs !== null : ![120000,14400000].includes(r.budgetMs)) || !Number.isFinite(r.startedAt) || !Number.isFinite(r.completedAt) ||
       r.completedAt<=r.startedAt || r.completedAt>(receipt.completedAt??Date.now()) ||
-      !/^27\./.test(environment?.sdk??'') || !/^Xcode 27\./.test(environment?.xcode??'') || !environment?.runtime || r.elapsedMs!==r.completedAt-r.startedAt || r.elapsedMs>r.budgetMs ||
+      !/^27\./.test(environment?.sdk??'') || !/^Xcode 27\./.test(environment?.xcode??'') || !environment?.runtime || r.elapsedMs!==r.completedAt-r.startedAt || r.schema === 3 && r.elapsedMs>r.budgetMs ||
       !receipt.reports.some(x=>x.path==='boot-status.log') ||
       typeof r.tool?.program!=='string' || !['sdk-wrapper','sdk-binary','installed-binary'].includes(r.tool?.mode) ||
       !Array.isArray(r.commands) || r.commands.length!==2 ||
@@ -669,7 +668,7 @@ export function validateSuiteEvidence(root, directory, plan, suite, { reuse = fa
   if (reuse && receipt.measurementHost !== measurementHost()) throw new Error('历史证据的宿主/Node 环境失效。')
   if (receipt.status !== 'passed' || receipt.exit !== 0)
     throw new Error(receipt.error ?? '套件未完成或取消。')
-  const group = read(path.join(directory, `group-${suite.runner}.json`))
+  const group = read(path.join(directory, `group-${executionGroup(suite)}.json`))
   if (group.plan !== plan.id || group.status !== 'passed')
     throw new Error('执行组未完成或清理失败。')
   if (receipt.aggregation) return validateAggregatedSuite(root, directory, plan, suite, receipt)
@@ -689,7 +688,7 @@ export function aggregateSuiteReference(root, directory, plan, suite, sourceDire
   const original = read(path.join(source, suite.name, 'receipt.json'))
   if (original.aggregation || original.platform !== process.platform || original.node !== process.version ||
       original.measurementHost !== measurementHost()) throw new Error('只汇总原本机完整专项，不接受嵌套或跨平台汇总。')
-  const group = read(path.join(source, `group-${suite.runner}.json`))
+  const group = read(path.join(source, `group-${executionGroup(suite)}.json`))
   const aggregation = { schema: 1, directory: path.relative(root, source),
     planHash: digest(originalPlan), receiptHash: digest(original), groupHash: digest(group) }
   const target = path.join(directory, suite.name)
@@ -713,7 +712,7 @@ function validateAggregatedSuite(root, directory, plan, suite, receipt) {
   if (source === directory) throw new Error('最终汇总不能引用自身。')
   const originalPlan = read(path.join(source, 'ci-plan.json'))
   const original = read(path.join(source, suite.name, 'receipt.json'))
-  const group = read(path.join(source, `group-${suite.runner}.json`))
+  const group = read(path.join(source, `group-${executionGroup(suite)}.json`))
   if (original.aggregation || digest(originalPlan) !== binding.planHash || digest(original) !== binding.receiptHash ||
       digest(group) !== binding.groupHash || original.platform !== process.platform ||
       original.node !== process.version || original.measurementHost !== measurementHost())
@@ -756,7 +755,7 @@ export function assembleFinalResult(root, directory, inputs) {
     selected.push({ suite, source })
   }
   for (const { suite, source } of selected) aggregateSuiteReference(root, directory, plan, suite, source)
-  for (const runner of new Set(plan.suites.map(suite => suite.runner)))
+  for (const runner of new Set(plan.suites.map(executionGroup)))
     fs.writeFileSync(path.join(directory, `group-${runner}.json`), JSON.stringify({ schema: 1, plan: plan.id,
       status: 'passed', kind: 'validated-complete-suite-aggregation', completedAt: Date.now() }), { flag: 'wx', mode: 0o600 })
   fs.writeFileSync(path.join(directory, 'ci-plan.json'), JSON.stringify(plan, null, 2), { flag: 'wx', mode: 0o600 })
@@ -831,7 +830,7 @@ export function reconcile(root, directory, jobsStatus, planStatus, { reuse = fal
 
 /** 各 attempt 独立归档；重跑失败组不会覆盖旧现场，计划组可以来自不同合法 attempt。 */
 export function archiveGroup(root, directory, group, attempt) {
-  if (!['linux', 'macos'].includes(group) || !/^[1-9]\d*$/.test(String(attempt)))
+  if (!['linux', 'macos', 'audit'].includes(group) || !/^[1-9]\d*$/.test(String(attempt)))
     throw new Error('归档组或 attempt 无效。')
   const base = path.join(root, '.local/ios/tmp/ai-agent/ios-ci-archives')
   if (!fs.existsSync(base)) resultsDirectory(root, base, true)
@@ -856,7 +855,7 @@ export function mergeArchives(root, directory) {
   const plan = assertPlan(root, read(path.join(directory, 'ci-plan.json'))),
     latest = new Map()
   for (const name of fs.readdirSync(archives)) {
-    const match = /^(linux|macos)-([1-9]\d*)$/.exec(name)
+    const match = /^(linux|macos|audit)-([1-9]\d*)$/.exec(name)
     if (!match) throw new Error('未知归档目录：' + name)
     const dir = path.join(archives, name),
       meta = read(path.join(dir, 'attempt.json'))
@@ -870,7 +869,7 @@ export function mergeArchives(root, directory) {
       latest.set(meta.group, { ...meta, dir })
   }
   const selection = {}
-  for (const group of new Set(plan.suites.map((s) => s.runner))) {
+  for (const group of new Set(plan.suites.map(executionGroup))) {
     const selected = latest.get(group)
     if (!selected) throw new Error('缺少执行组归档：' + group)
     const archivedPlan = read(path.join(selected.dir, 'ci-plan.json'))
@@ -885,7 +884,7 @@ export function mergeArchives(root, directory) {
     return
   }
   for (const [group, selected] of latest) {
-    const names = plan.suites.filter((s) => s.runner === group).map((s) => s.name)
+    const names = plan.suites.filter((s) => executionGroup(s) === group).map((s) => s.name)
     if (!names.length) throw new Error('出现计划外执行组。')
     for (const name of fs.readdirSync(selected.dir)) {
       const source = path.join(selected.dir, name)

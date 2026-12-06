@@ -10,6 +10,19 @@ export const generated = p => p.includes('/CapApp-SPM') || p.includes('/App/publ
   path.basename(p) === '.DS_Store'
 const specs = p => p.endsWith('.spec.ts') || p.includes('/__tests__/')
 
+/** Shared target boundary for real native builds and their source-only proofs.
+ * Keep the project/scheme definitions and shared guard bound; unknown schemes
+ * retain every source rather than assuming the current test-target layout.
+ */
+export function nativeSourceExcluded(selected, file) {
+  if (generated(file)) return true
+  if (!['App', 'DictionaryTouch', 'Capacity'].includes(selected.scheme)) return false
+  if (selected.scheme !== 'DictionaryTouch' && file.startsWith('app/ios/App/UITests/')) return true
+  if (selected.scheme !== 'App' && file.startsWith('app/ios/App/NativeTests/') &&
+      !file.endsWith('/OwnedSimulatorTestContext.swift')) return true
+  return selected.scheme !== 'Capacity' && file.startsWith('app/ios/App/CapacityTests/')
+}
+
 /** 缺失也参与摘要，新增/删除可选输入不能悄悄命中旧缓存。 */
 export function contentHash(root, inputs, exclude = () => false) {
   return digest(inputs.map(p => fs.existsSync(path.join(root, p))
@@ -30,7 +43,8 @@ export function layerInputs(root, toolchain, selected, outputs = {}) {
     'app/vite.config.ts', 'app/capacitor.config.ts', 'scripts/normalize-capacitor-spm.mjs'], specs)
   const probe = contentHash(root, [...shared, 'app/tsconfig.json'], specs)
   const native = contentHash(root, ['app/ios/App',
-    ...(selected.scheme === 'DictionaryTouch' ? ['app/test-support/reportTouchFixture.json'] : [])], generated)
+    ...(selected.scheme === 'DictionaryTouch' ? ['app/test-support/reportTouchFixture.json'] : [])],
+    file => nativeSourceExcluded(selected, file))
   return {
     types: digest(types + '\0' + toolchain),
     assets: digest(assets + '\0' + toolchain),

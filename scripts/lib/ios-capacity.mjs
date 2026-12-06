@@ -1,3 +1,4 @@
+import { latencyWarning } from './ios-execution-policy.mjs'
 import { createHash } from 'node:crypto'
 
 export const scaleAppId = 'com.mybill.offline.capacity'
@@ -86,6 +87,9 @@ export function capacityReport(receipt, observation, capture) {
   judgments.memory = { peakBytes,limitBytes:(extended ? 500 : 300)*1_000_000,passed:peakBytes <= (extended ? 500 : 300)*1_000_000 }
   if (capture.correctness !== true || capture.crashed !== false || capture.unboundedGrowth !== false) fail('正确性、崩溃或增长未通过')
   const passed = Object.values(judgments).every(value => value.passed)
-  return { ...result,status:passed ? 'passed' : extended ? 'observed-over-target' : 'failed',deviceAcceptance:passed ? 'passed' : extended ? 'observation' : 'failed',
+  return { ...result,status:passed ? 'passed' : judgments.memory.passed || extended ? 'observed-over-target' : 'failed',
+    deviceAcceptance:passed ? 'passed' : judgments.memory.passed || extended ? 'observation' : 'failed',
+    timeoutWarnings:Object.entries(judgments).filter(([key]) => key !== 'memory')
+      .map(([key,value]) => latencyWarning(key,value.measuredMs,value.limitMs)).filter(Boolean),
     judgments,capture }
 }

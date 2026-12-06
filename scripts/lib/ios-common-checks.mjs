@@ -7,7 +7,7 @@ import { assetOutputs, contentHash } from './ios-cache.mjs'
 import { requiredModePhases, assertModePhases, assertScriptReport } from './ios-test-reports.mjs'
 import { coverageReport } from './ios-coverage.mjs'
 import { assertEvidenceTerminal, assertTerminalRecord } from './ios-evidence-terminal.mjs'
-import { standaloneCompilerProofs } from './ios-compiler-proofs.mjs'
+import { standaloneCompilerProofs, verifiedCompilerProofs, compilerFailures } from './ios-compiler-proofs.mjs'
 import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -103,7 +103,7 @@ export function assertCommonFailureBarrier(root, result, currentInput = inputHas
   const repairs = []
   let compilers
   const failures = [...engineeringFailures(root, state),
-    ...Object.values(state.localFailures), ...state.history
+    ...Object.values(state.localFailures).filter(f=>!f.compilerInput), ...compilerFailures(root,currentInput), ...state.history
     .filter(attempt => attempt.status !== 'passed' && attempt.failure?.required?.length)
     .map(attempt => ({
       inputHash: attempt.inputHash, completedAt: attempt.finishedAt ?? attempt.startedAt,
@@ -128,7 +128,11 @@ export function assertCommonFailureBarrier(root, result, currentInput = inputHas
       // rerunning native business. It cannot repair App tests, coverage or device stages.
       if (/^check\/(?:app-build|probe-build|resources\/source)$/.test(key) &&
           Number.isSafeInteger(failure.completedAt) && failure.completedAt > 0) {
-        compilers ??= standaloneCompilerProofs(root, currentInput)
+        compilers ??= verifiedCompilerProofs(root, currentInput, undefined, {
+          targets: ['check/app-build', 'check/probe-build', 'check/resources/source'],
+          after: Math.min(...failures.filter(item => Number.isSafeInteger(item.completedAt) && item.completedAt > 0)
+            .map(item => item.completedAt))
+        })
         const proof = compilers.filter(proof => proof.stages[key] > failure.completedAt)
           .sort((left, right) => right.stages[key] - left.stages[key])[0]
         if (proof) {
@@ -278,9 +282,9 @@ export function validateCommonReuse(root, result, raw, currentInput) {
 }
 
 /** Engineering preflight proves only its measured common/compiler targets, never device/business success. */
-export function commonPrecondition(root, directory, currentInput) {
+export function commonPrecondition(root, directory, currentInput, environment) {
   if (/^ios-check-[A-Za-z0-9]+$/.test(path.basename(directory)))
-    return compilerPrecondition(root, directory, currentInput)
+    return compilerPrecondition(root, directory, currentInput, environment)
   const candidate = path.resolve(root, directory)
   if (path.dirname(candidate) === evidenceRoot(root) && /^ios-command-[A-Za-z0-9]+$/.test(path.basename(candidate))) {
     const result = JSON.parse(plain(path.join(candidate, 'result.json')))
@@ -311,11 +315,18 @@ export function commonPrecondition(root, directory, currentInput) {
 }
 
 /** All full-retry inputs use the same compiler/outer-cleanup protocol as local gates and promotion. */
-function compilerPrecondition(root, directory, currentInput) {
+function compilerPrecondition(root, directory, currentInput, environment) {
   const run = path.resolve(root, directory)
-  const proof = standaloneCompilerProofs(root, currentInput).find(proof => path.resolve(root, proof.run) === run)
+  const toolchain = typeof environment === 'string' ? JSON.parse(environment) : environment
+  const proofs = /^ios-check-[A-Za-z0-9]+$/.test(path.basename(run))
+    ? standaloneCompilerProofs(root, currentInput, toolchain)
+    : verifiedCompilerProofs(root, currentInput, toolchain, { run,
+      targets: ['check/app-build', 'check/probe-build', 'check/resources/source',
+        'native-build/App/Debug', 'native-build/DictionaryTouch/Release'] })
+  const proof = proofs
+    .find(proof => path.resolve(root, proof.run) === run)
   if (!proof) throw new Error('独立编译证明未通过输入、来源或外层收尾校验。')
-  return proof.evidence
+  return { run: proof.evidence.run, result: { ...proof.evidence.result, coverage: Object.keys(proof.stages) } }
 }
 
 /** A platform-only SDK proof cannot claim Linux App tests or serve as --common-from. */

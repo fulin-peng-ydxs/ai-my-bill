@@ -634,13 +634,13 @@ test('统一失败拦截：篡改覆盖或阶段不能把缓存命中伪装成�
 })
 
 
-test('导出类型 AST：基线解析依赖有界准备、拒绝私有源，安装脚本与发布令牌不传给子进程',t=>{
+test('导出类型 AST：基线解析依赖不继承 Agent 计时、拒绝私有源，安装脚本与发布令牌不传给子进程',t=>{
   const p=fixture(t,true),calls=[]
   const run=(...args)=>calls.push(args)
   prepareTrustedParser(p.root,{run,environment:{GH_TOKEN:'fixture-token',GITHUB_TOKEN:'fixture-token',PATH:'/fixture'}})
   assert.equal(calls.length,1)
   assert.deepEqual(calls[0].slice(0,2),['npm',['--prefix','app','ci','--ignore-scripts']])
-  assert.equal(calls[0][2].timeout,14_390_000)
+  assert.equal(calls[0][2].timeout,0)
   assert.equal(calls[0][2].env.GH_TOKEN,undefined);assert.equal(calls[0][2].env.GITHUB_TOKEN,undefined)
   assert.throws(()=>prepareTrustedParser(p.root,{run:()=>{throw new Error('bounded install failure')}}),/bounded install failure/)
   p.write('app/package-lock.json',{packages:{bad:{resolved:'https://private.invalid/package.tgz'}}})
@@ -1286,7 +1286,7 @@ test('完整入口的修复证明复用原封存：消费者变化可重读，�
     scope:'partial',status:'passed',inputHash:'a'.repeat(64),check:'resources',options:{target:'source'},
     completedAt:Date.now(),coverage:['check/resources/source'],command:{exit:0,program:path.basename(process.execPath),args:['scripts/verify-ios-resources.mjs']}
   })
-  assert.throws(()=>requireEvidence(p.root,path.dirname(unsealed),current),/版本不符/)
+  assert.throws(()=>requireEvidence(p.root,path.dirname(unsealed),current),/独立编译证明未通过输入、来源或外层收尾校验/)
   assert.deepEqual(fs.readFileSync(path.join(item.run,'result.json')),bytes)
   assert.throws(()=>requireEvidence(p.root,item.run,current,JSON.stringify({sdk:'other'})),/环境/)
   assert.throws(()=>requireEvidence(p.root,item.run,'b'.repeat(64),JSON.stringify(environment)),/版本/,'任意旧指纹不能请求复用')
@@ -1938,9 +1938,11 @@ test('四小时封装等价只读承接旧完整成功，未知策略和业务�
   const contract = fs.readFileSync(path.join(repository, 'scripts/lib/ios-success-path-compat.mjs'), 'utf8')
   const table = JSON.parse(contract.split('const ceilingTransition = ')[1].split('\nconst ceilingPolicy')[0])
   const policyFile = 'scripts/lib/ios-execution-policy.mjs'
+  // Test the immutable, previously reviewed transition, not whatever the working tree becomes.
+  const historicalRevision='0d6dcd1b396cf941b6fe1a3a10eb55da42e0c4fa'
   const current = new Map()
   for (const file of [...Object.keys(table), policyFile]) {
-    const text = fs.readFileSync(path.join(repository, file), 'utf8')
+    const text = execFileSync('git',['show',historicalRevision+':'+file],{cwd:repository,encoding:'utf8'})
     p.write(file, text); current.set(file, text)
   }
   const switchToOld = () => {
@@ -1981,6 +1983,9 @@ test('四小时封装等价只读承接旧完整成功，未知策略和业务�
     for (const id of ids) assert.ok(!equivalentCaseInputs(p.root,ids)[id].includes(oldInputs[id]), file)
     p.write(file, original)
   }
+  p.write(policyFile,fs.readFileSync(path.join(repository,policyFile),'utf8'))
+  for(const id of ids) assert.ok(!equivalentCaseInputs(p.root,ids)[id].includes(oldInputs[id]),'当前策略不改写冻结的历史兼容表')
+  p.write(policyFile,current.get(policyFile))
   const latest = proof(p,'newceiling','case',ids[0],time+20)
   const failure = {...latest.result,status:'failed',failure:{required:['case/'+ids[0]]}}
   p.write(latest.relative+'/result.json',failure); recordLocal(p.root,latest.run,failure)

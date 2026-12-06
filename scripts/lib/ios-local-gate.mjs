@@ -6,11 +6,11 @@ import { assertPlan, remoteSuite, digest } from './ios-ci-plan.mjs'
 import { resultsDirectory, validateSuiteEvidence } from './ios-ci-run.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { writeJson, inputHash } from './ios-verification.mjs'
-import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-proofs.mjs'
+import { standaloneCompilerProofs, verifiedCompilerProofs, compilerStageRepairs, withCompilerFailures, compilerFailures } from './ios-compiler-proofs.mjs'
 export { standaloneCompilerProofs, compilerStageRepairs }
 import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import { aggregatePartials, partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
-import { selection } from './ios-debug.mjs'
+import { selection, nativeCases } from './ios-debug.mjs'
 import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs, formalUiPreparation, formalUiInstallations } from './ios-ui-preparation-proofs.mjs'
 
 /** Only call after validateSuiteEvidence has checked the sealed original and its actual stage logs.
@@ -52,15 +52,19 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     const directories = paths.map(p => resultsDirectory(root, p))
     const groups = required.filter(suite => suite.kind === 'ui').map(suite =>
       selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases)
-    const snapshot = reuse && required.length ? partialRuns(root, { groups }) : { rows: [], errors: [], legacyFailures: [] }
+    if (required.some(s => s.kind === 'full' && s.mode === 'ios-smoke'))
+      groups.push(nativeCases.map(name => 'NativeTests/NativeSqliteTests/' + name))
+    const needsPartials = required.some(s => s.kind === 'ui' || s.kind === 'full' && s.mode === 'ios-smoke')
+    const needsCompiler = needsPartials || required.some(s => s.kind === 'full' && s.mode === 'ios-touch')
+    const snapshot = reuse && needsPartials ? partialRuns(root, { groups }) : { rows: [], errors: [], legacyFailures: [] }
     const partials = snapshot.rows
     if (snapshot.errors.length) report.isolatedEvidence = snapshot.errors
     const environment = reuse && required.length && (directories.length || partials.length || snapshot.legacyFailures.length) ? readEnvironment() : undefined
     if (new Set(directories).size !== directories.length || directories.includes(directory)) throw new Error('本地证据目录重复或引用自身。')
     const definitions = new Map(), compilerProofs = [], suiteOwners = new Map(), originals = new Map(), preparationCache = new Map()
     let currentInputs
-    try { currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
-    if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs, environment))
+    try { if (needsCompiler) currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
+    if (reuse && needsCompiler) compilerProofs.push(...verifiedCompilerProofs(root, currentInputs, environment, { snapshot }))
     for (const evidence of directories) {
       try {
         const candidate = read(path.join(evidence, 'ci-plan.json'))
@@ -110,6 +114,7 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
         report.errors.push({ evidence: path.relative(root, evidence), error: errorMessage(error) })
       }
     }
+    const compilerNegatives = needsCompiler ? compilerFailures(root,currentInputs) : []
     for (const suite of required) {
       const { reasons, ...definition } = suite
       const actual = definitions.get(suite.name)
@@ -136,10 +141,10 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
         Object.assign(stageProofs, installed.stages)
         formalPreparation.push(...installed.repairs)
       }
-      const failure = uiPreparationRepairs(compilerStageRepairs(
-        partialFailureStatus(root, suite, environment ?? { unverified: true },
+      const partialFailure = partialFailureStatus(root, suite, environment ?? { unverified: true },
           environment ? { ...snapshot, ...(suite.kind === 'ui' && owners.size ? { preparationOwners: owners } : {}) }
-            : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
+            : { rows: [], legacyFailures: [] })
+      const failure = uiPreparationRepairs(compilerStageRepairs(withCompilerFailures(root,partialFailure,suite,currentInputs,compilerNegatives), compilerProofs, currentInputs, suite),
         suite.kind === 'ui' ? preparationProofs.proofs : [], currentInputs,
         suite.kind === 'ui' ? preparationProofs.barriers : {},
         suite.kind === 'ui' ? preparationProofs.failures : {})
@@ -151,8 +156,8 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
           !target.startsWith('case/') || partial.proofs.some(proof => target === 'case/' + proof.id && proof.startedAt <= time))
         if (blocked.length) {
           partial.status = 'not-verified'
-          partial.missingCases = [...new Set(blocked.flatMap(([target]) => target.startsWith('case/')
-            ? [target.slice(5)] : partial.proofs.map(proof => proof.id)))]
+          partial.missingCases = [...new Set(blocked.filter(([target]) => target.startsWith('case/')).map(([target]) => target.slice(5)))]
+          partial.missingPreparation = blocked.filter(([target]) => !target.startsWith('case/')).map(([target]) => target)
         }
       }
       const repairs = [...failure.repairs, ...formalPreparation]

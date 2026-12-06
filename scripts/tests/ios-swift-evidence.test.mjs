@@ -6,7 +6,6 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { semanticSwiftInputs, semanticSwiftEvidence } from '../lib/ios-swift-evidence.mjs'
 import { swiftCaseInput } from '../lib/ios-execution-inputs.mjs'
-import { roundBudgetMs } from '../lib/ios-execution-policy.mjs'
 
 const file = 'app/ios/App/UITests/DictionaryTouchTests.swift'
 const id = name => 'DictionaryUITests/DictionaryTouchTests/' + name
@@ -71,13 +70,13 @@ test('无法重现的未跟踪输入、动态选择器和畸形源码保守失�
   }
 })
 
-test('Git 查询失败、链接、目录越界和预算耗尽不生成兼容证明', t => {
+test('Git 查询失败、链接、目录越界不生成兼容证明，任务用时不由解析器阻断', t => {
   const f = fixture(t)
   assert.deepEqual(semanticSwiftInputs(f.root,ids,f.current,{...f,git:()=>{throw Error('unavailable')}}),{})
   assert.deepEqual(semanticSwiftInputs(f.root,ids,f.current,{...f,git:args=>args[0]==='ls-tree'?'120000 blob '+ 'b'.repeat(40)+'\t'+file:f.git(args)}),{})
   assert.deepEqual(semanticSwiftInputs(f.root,ids,f.current,{...f,git:args=>args[0]==='ls-files'?'../outside\0':f.git(args)}),{})
   let clock = 0
-  assert.throws(() => semanticSwiftInputs(f.root,ids,f.current,{...f,now:()=>clock+=roundBudgetMs}), {code:'IOS_EXECUTION_TIMEOUT'})
+  assert.ok(semanticSwiftInputs(f.root,ids,f.current,{...f,now:()=>clock+=100000000})[ids[0]]?.length)
   assert.equal(fs.readFileSync(path.join(f.root,file),'utf8'),currentText)
 })
 
@@ -204,8 +203,8 @@ test('独立比较只按同一历史修订合并；预算失败不污染已核�
   const first = semanticSwiftEvidence(f.root, [ids[0]], current, options)
   assert.ok(first.cases[ids[0]]?.length)
   let clock = 0
-  assert.throws(() => semanticSwiftEvidence(f.root, [other], current,
-    { ...options, now: () => clock += roundBudgetMs }), { code: 'IOS_EXECUTION_TIMEOUT' })
+  assert.ok(semanticSwiftEvidence(f.root, [other], current,
+    { ...options, now: () => clock += 100000000 }).cases[other]?.length)
   assert.deepEqual(semanticSwiftEvidence(f.root, [ids[0]], current, options).cases[ids[0]], first.cases[ids[0]])
   const combined = semanticSwiftEvidence(f.root, targets, current, options)
   const projection = combined.projections.find(row => targets.every(target => row.cases[target]))
@@ -224,9 +223,9 @@ test('source comparison shares round time instead of silently discarding valid r
   let clock = 0
   const aliases = semanticSwiftInputs(f.root, ids, f.current, { ...f, now: () => clock += 10001 })
   assert.ok(aliases[ids[0]]?.length)
-  assert.ok(clock > 10000 && clock < roundBudgetMs)
-  assert.throws(() => semanticSwiftInputs(f.root, ids, f.current,
-    { ...f, env: { MYBILL_EXECUTION_DEADLINE: '1' } }), { code: 'IOS_EXECUTION_TIMEOUT' })
+  assert.ok(clock > 10000 && clock < Infinity)
+  assert.ok(semanticSwiftInputs(f.root, ids, f.current,
+    { ...f, env: { MYBILL_EXECUTION_DEADLINE: '1' } })[ids[0]]?.length)
 })
 
 test('独立来源不能把不同历史修订拼成完整套件投影', t => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { spawnSync, spawn } from 'node:child_process'
 import { registerArtifact } from '../lib/ios-artifacts.mjs'
 import { selection, APP_ID, RUNTIME, DEVICE_TYPE, uiCases, uiScenarios } from '../lib/ios-debug.mjs'
@@ -39,6 +39,8 @@ import { assertCommonFailureBarrier, registerEngineering } from '../lib/ios-comm
 import { partialMeasurement, partialSeal } from '../lib/ios-local-measurement.mjs'
 import { uiReadbackMarkers } from '../lib/ios-ui-readback.mjs'
 import { commandScope } from '../lib/ios-process-scope.mjs'
+import { compilerInput, compilerFailures, registerCompilerAttempt, withCompilerFailures } from '../lib/ios-compiler-proofs.mjs'
+import { synchronizeVersion } from '../lib/ios-release.mjs'
 import { standaloneCompilerProofs } from '../lib/ios-local-gate.mjs'
 const environment = JSON.stringify({
   sdk: '27.0',
@@ -364,6 +366,7 @@ test('T15 聚合主失败及补偿原因同时进入完整失败锁、历史和�
   }
 })
 
+// The timed-out label is a stable Linux skip identity; the agent stops it via cancellation.
 for (const interruption of ['cancelled', 'timed-out']) {
   test(`T12 真实 CLI 换库后 ${interruption} 保留意图且停止续发，下轮先恢复再准备`,
     { timeout: 30000, skip: process.platform !== 'darwin' }, t => {
@@ -387,23 +390,17 @@ if(mode==='wait-initialized'){
       fs.appendFileSync(xcode, `
 if(a[0]==='test-without-building'&&fs.existsSync(${JSON.stringify(interrupt)})){
  fs.writeFileSync(${JSON.stringify(committed)},'controlled switch committed')
- ${interruption==='cancelled' ? "process.kill(process.ppid,'SIGTERM')" : ''}
+ process.kill(process.ppid,'SIGTERM')
 }
 `)
-      const clockFile = p.write('.local/ios/data-deadline.mjs', `
-import fs from 'node:fs'
-import {performance} from 'node:perf_hooks'
-const now=performance.now.bind(performance)
-Object.defineProperty(performance,'now',{value:()=>now()+(fs.existsSync(${JSON.stringify(committed)})?14400001:0)})
-`)
       const args = ['debug','run','--session',p.session,'--case',ui('test48DataRestoreConfirm')]
-      const failed = p.run(args, interruption==='timed-out'?{NODE_OPTIONS:'--import='+clockFile}:{})
+      const failed = p.run(args)
       assert.notEqual(failed.status,0,failed.stderr)
-      assert.equal(fs.existsSync(committed),true,'只有模拟换库提交就绪后才取消或推进截止时钟')
+      assert.equal(fs.existsSync(committed),true,'只有模拟换库提交就绪后才Agent 发起停止信号')
       assert.equal(fs.existsSync(intent),true)
       const first = JSON.parse(fs.readFileSync(trace))
       assert.ok(first.includes('arm-data'))
-      assert.ok(!first.includes('settle-data'),'取消/整轮超时不能在旧执行中追加文件终态登记')
+      assert.ok(!first.includes('settle-data'),'取消/Agent 停止后不能在旧执行中追加文件终态登记')
       fs.unlinkSync(interrupt)
       fs.unlinkSync(committed)
       const resumed = p.run(args)
@@ -568,7 +565,7 @@ test('构建/安装/启动/单用例分别计时，长构建不误耗启动预�
     log = p.write('.local/ios/tmp/ai-agent/native-clock/test.log', '')
   let time = 1000
   t.mock.method(Date, 'now', () => time)
-  const w = observeFull({ run, root: p.root, evidenceRoot: p.base }, { now: () => time })
+  const w = observeFull({ run, root: p.root, evidenceRoot: p.base }, { now: () => time, limits: {...budgets,testCase:60000} })
   startPhase(run, { stage: 'build', coverage: ['native-build/App/Debug'], log })
   time += 200000
   w.poll()
@@ -583,8 +580,9 @@ test('构建/安装/启动/单用例分别计时，长构建不误耗启动预�
     `Test Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' started.\n`
   )
   w.poll()
-  time += budgets.testCase + 1
-  assert.throws(() => w.poll(), {code:'IOS_EXECUTION_TIMEOUT'})
+  time += 60001
+  assert.doesNotThrow(() => w.poll())
+  assert.equal(w.timeoutWarnings.length, 1)
   assert.deepEqual(w.failedCases, [], '执行未完成不能登记成业务断言失败')
   const times = finishPhases(run, new Error('timeout'))
   assert.equal(times[0].elapsedMs, 200000)
@@ -627,9 +625,10 @@ test('容量冷启动的启动和收尾独立记录，显式短预算回归保�
   fs.writeFileSync(log,"Test Case '-[CapacityColdTests.CapacityColdTests testColdLaunch]' started.\n")
   observer.poll()
   time += 60001
-  assert.throws(() => observer.poll(),{code:'IOS_EXECUTION_TIMEOUT'})
+  assert.doesNotThrow(() => observer.poll())
+  assert.equal(observer.timeoutWarnings.length, 1)
   assert.deepEqual(observer.failedCases,[], '执行超时仍保留当前目标，不冒充断言失败')
-  startPhase(run,{ stage:'test',coverage:['case/'+id],log,testCaseMs:14_400_001 })
+  startPhase(run,{ stage:'test',coverage:['case/'+id],log,testCaseMs:-1 })
   assert.throws(() => observeFull({ run,evidenceRoot:p.base }).poll(),/预算不合法/)
 })
 
@@ -638,18 +637,18 @@ test('各阶段超时与没有进入测试的启动超时明确分类，阶段�
   let now = 1000
   t.mock.method(Date, 'now', () => now)
   for (const [stage, elapsed] of [
-    ['build', budgets.build + 1],
-    ['install', budgets.install + 1],
-    ['test', budgets.startup + 1]
+    ['build', 1001],
+    ['install', 1001],
+    ['test', 1001]
   ]) {
     const run = fs.mkdtempSync(path.join(p.base, 'ios-full-')),
       log = p.write('.local/ios/tmp/ai-agent/native-' + stage + '/test.log', '')
     startPhase(run, { stage, coverage: ['native-startup/App/Debug'], log })
     now += elapsed
-    assert.throws(
-      () => observeFull({ run, evidenceRoot: p.base }, { now: () => now }).poll(),
-      stage === 'test' ? /测试启动阶段/ : new RegExp(stage + ' 阶段执行超时')
-    )
+    const observer = observeFull({run,evidenceRoot:p.base}, {now:()=>now,limits:{...budgets,build:1000,install:1000,startup:1000}})
+    assert.doesNotThrow(() => observer.poll())
+    observer.poll()
+    assert.equal(observer.timeoutWarnings.length,1,'相同超时不重复告警')
   }
   const run = fs.mkdtempSync(path.join(p.base, 'ios-full-')),
     log = p.write(
@@ -697,27 +696,28 @@ test('启动超时与用例交接超时分开归属，原阶段和单例预算�
   t.mock.method(Date,'now',()=>time)
   fs.writeFileSync(log,'')
   startPhase(run,{stage:'test',coverage,log})
-  const observer=observeFull({run,evidenceRoot:p.base},{now:()=>time})
-  observer.poll();time+=budgets.startup+1
-  assert.throws(()=>observer.poll(),/测试启动阶段超时/)
+  const observer=observeFull({run,evidenceRoot:p.base},{now:()=>time,limits:{...budgets,startup:1000}})
+  observer.poll();time+=1001
+  assert.doesNotThrow(()=>observer.poll())
+  assert.equal(observer.timeoutWarnings[0].label,'test-startup')
   assert.deepEqual(failureDetails({run,root:p.root}).required,['native-startup/DictionaryTouch/Release'])
   startPhase(run,{stage:'test',coverage,log})
   fs.writeFileSync(log,`Test Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' started.\nTest Case '-[DictionaryUITests.DictionaryTouchTests test02RenameProduct]' passed (1 seconds).\n`)
-  const handoff=observeFull({run,evidenceRoot:p.base},{now:()=>time})
-  handoff.poll();time+=budgets.startup+1
-  assert.throws(()=>handoff.poll(),/用例交接超时/)
+  const handoff=observeFull({run,evidenceRoot:p.base},{now:()=>time,limits:{...budgets,startup:1000}})
+  handoff.poll();time+=1001
+  assert.doesNotThrow(()=>handoff.poll())
+  assert.equal(handoff.timeoutWarnings[0].label,'test-handoff')
   assert.deepEqual(failureDetails({run,root:p.root}).required,coverage)
   startPhase(run,{stage:'test',coverage,log})
   fs.writeFileSync(log,'')
-  const diskFailure=observeFull({run,evidenceRoot:p.base},{now:()=>time})
-  diskFailure.poll();time+=budgets.startup+1
+  const diskFailure=observeFull({run,evidenceRoot:p.base},{now:()=>time,limits:{...budgets,startup:1000}})
+  diskFailure.poll();time+=1001
   const write=fs.writeFileSync
   t.mock.method(fs,'writeFileSync',function(file,...args) {
     if(String(file).includes('observation.json'))throw new Error('controlled observation write failure')
     return write.call(this,file,...args)
   })
-  assert.throws(()=>diskFailure.poll(),error=>error instanceof AggregateError &&
-    error.errors[0].message.includes('测试启动阶段超时') && error.errors[1].message.includes('controlled observation'))
+  assert.throws(()=>diskFailure.poll(),/controlled observation/)
 })
 
 test('真实 debug check 构建入口关联成功外层终态，可消费且不启动 Apple 工具', t => {
@@ -731,13 +731,170 @@ test('真实 debug check 构建入口关联成功外层终态，可消费且不�
   const result=JSON.parse(fs.readFileSync(path.join(run,'result.json')))
   assert.ok(result.invocation)
   assert.ok(result.ownerPid>1)
+  const key=compilerInput(p.root,'native-build')
+  assert.equal(key,compilerInput(p.root,'native-build',{configuration:'Debug',scheme:'App'}),'默认及参数顺序不影响相同构建目标')
   const proofs=standaloneCompilerProofs(p.root,inputHash(p.root))
   assert.equal(proofs.length,1, JSON.stringify({ result, terminal: JSON.parse(fs.readFileSync(path.join(p.root, result.invocation))) }))
   assert.equal(proofs[0].run,path.relative(p.root,run))
   assert.ok(proofs[0].stages['check/app-build']>=result.startedAt)
+  const originalReport = fs.readFileSync(path.join(run,'result.json'))
+  p.write('scripts/tests/ios-new-fixture.test.mjs','// unrelated tool fixture')
+  assert.notEqual(inputHash(p.root),result.inputHash)
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,1,'工具测试变化不失效编译证明')
+  assert.equal(requireEvidence(p.root,run,inputHash(p.root)).result.inputHash,result.inputHash,'所有入口只读消费原始来源')
+  p.write('app/native-tests/new-target.ts','export const value=1')
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,0,'typecheck 实际包含原生探针源码')
+  fs.unlinkSync(path.join(p.root,'app/native-tests/new-target.ts'))
+  p.write('app/vitest.config.ts','// actual build typecheck configuration')
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,0,'工具配置实际参与编译时必须失效')
+  fs.unlinkSync(path.join(p.root,'app/vitest.config.ts'))
+  assert.deepEqual(fs.readFileSync(path.join(run,'result.json')),originalReport,'复用不改写原报告')
+  fs.writeFileSync(path.join(run,'result.json'),JSON.stringify({...result,compilerInput:'a'.repeat(64)}))
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,0,'构建键不能脱离外层来源单独修改')
+  fs.writeFileSync(path.join(run,'result.json'),originalReport)
   const terminal=path.join(p.root,result.invocation), old=fs.readFileSync(terminal,'utf8')
   fs.writeFileSync(terminal,JSON.stringify({...JSON.parse(old),status:'failed'}))
   assert.deepEqual(standaloneCompilerProofs(p.root,inputHash(p.root)),[])
+})
+
+for (const scheme of ['App','DictionaryTouch']) {
+  test(`原生独立编译按实际工具链消费，局部/完整入口一致：${scheme}`, t => {
+    const p=project(t)
+    const executed=p.run(['debug','check','--check','native-build','--scheme',scheme])
+    assert.equal(executed.status,0,executed.stderr)
+    const run=executed.stdout.match(/^EVIDENCE=(.+)$/m)[1]
+    const result=JSON.parse(fs.readFileSync(path.join(run,'result.json')))
+    p.write('scripts/tests/ios-new-tool-fixture.test.mjs','// not a native build input')
+    const current=inputHash(p.root), toolchain=JSON.parse(result.environment)
+    assert.equal(standaloneCompilerProofs(p.root,current,toolchain).length,1)
+    assert.equal(requireEvidence(p.root,run,current,result.environment).run,run)
+    assert.throws(()=>requireEvidence(p.root,run,current,JSON.stringify({...toolchain,runtime:'other'})),/编译证明/)
+  })
+}
+
+test('编译作用域跨工具改动复用，但新的失败、取消和未完成仍拦旧成功且保留原件', t => {
+  const p=project(t), args=['debug','check','--check','app-build']
+  const first=p.run(args)
+  assert.equal(first.status,0,first.stderr)
+  const old=first.stdout.match(/^EVIDENCE=(.+)$/m)[1], original=fs.readFileSync(path.join(old,'result.json'))
+  p.write('scripts/tests/ios-tool-only.test.mjs','// unrelated test change')
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,1)
+  const npm=p.write('bin/npm','#!/bin/sh\nexit 23\n')
+  fs.chmodSync(npm,0o755)
+  const failed=p.run(args)
+  assert.equal(failed.status,1,failed.stderr)
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,0)
+  assert.throws(()=>requireEvidence(p.root,old,inputHash(p.root)),/编译证明/)
+  const blocked=withCompilerFailures(p.root,{failureTimes:{},repairs:[]},{kind:'ui'},inputHash(p.root))
+  assert.ok(blocked.failureTimes['check/app-build'])
+  const failures=Object.values(readState(p.root).localFailures)
+  assert.ok(failures.some(f=>f.compilerInput))
+  p.write('scripts/tests/ios-tool-only.test.mjs','// another unrelated change')
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,0,'跨全局摘要不能丢失败锁')
+  fs.writeFileSync(npm,'#!/bin/sh\nexit 0\n')
+  assert.equal(p.run(args).status,0)
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,1,'后来真实成功修复源编译，旧失败记录保留')
+  assert.ok(Object.values(readState(p.root).localFailures).some(f=>f.compilerInput))
+  fs.writeFileSync(npm,'#!'+process.execPath+'\nprocess.kill(process.ppid,"SIGTERM");setInterval(()=>{},1000)\n')
+  const cancelled=p.run(args)
+  assert.equal(cancelled.status,143,cancelled.stderr)
+  assert.equal(standaloneCompilerProofs(p.root,inputHash(p.root)).length,0,'取消不能用旧通过结果覆盖')
+  const pending=path.join(p.base,'ios-check-pending')
+  registerCompilerAttempt(p.root,pending,{compilerInput:compilerInput(p.root,'app-build'),check:'app-build',options:{},
+    inputHash:inputHash(p.root),coverage:['check/app-build'],startedAt:Date.now()})
+  assert.ok(compilerFailures(p.root,inputHash(p.root)).some(f=>f.run===pending&&f.status==='running'))
+  assert.deepEqual(fs.readFileSync(path.join(old,'result.json')),original)
+  const file=path.join(p.base,'ios-verification-state.json'), state=JSON.parse(fs.readFileSync(file))
+  state.localFailures['compiler:'+path.relative(p.root,pending)].compilerInput='bad'
+  fs.writeFileSync(file,JSON.stringify(state))
+  assert.throws(()=>compilerFailures(p.root,inputHash(p.root)),/编译失败登记损坏/)
+})
+
+test('原生编译按 scheme 隔离测试源码；旧键和变更后的输入不能隐去目标失败', t => {
+  const p = project(t)
+  const nativeFile = 'app/ios/App/NativeTests/NativeSqliteTests.swift'
+  const sharedFile = 'app/ios/App/NativeTests/OwnedSimulatorTestContext.swift'
+  p.write(nativeFile, '// hosted tests')
+  p.write(sharedFile, '// shared guard')
+  p.write('app/ios/App/CapacityTests/CapacityTests.swift', '// capacity tests')
+  const app = () => compilerInput(p.root, 'native-build')
+  const uiBuild = () => compilerInput(p.root, 'native-build', { scheme: 'DictionaryTouch' })
+  const appBefore = app(), uiBefore = uiBuild()
+  const run = path.join(p.base, 'ios-check-previouskey')
+  // A valid earlier issuer's broader digest is retained as a negative, never
+  // rewritten to the current key merely to make a compatibility test green.
+  registerCompilerAttempt(p.root, run, {
+    compilerInput: 'a'.repeat(64), inputHash: inputHash(p.root), check: 'native-build', options: {},
+    coverage: ['native-build/App/Debug'], startedAt: Date.now() - 100
+  })
+  const stateFile = path.join(p.base, 'ios-verification-state.json')
+  const original = fs.readFileSync(stateFile)
+  const barrier = () => withCompilerFailures(p.root, { failureTimes: {}, repairs: [] },
+    { kind: 'full', mode: 'ios-smoke' }, inputHash(p.root)).failureTimes['native-build/App/Debug']
+  assert.ok(barrier())
+  assert.equal(needsPhaseRepair(p.root, 'native-build/App/Debug', environment), true)
+  fs.appendFileSync(path.join(p.root, 'app/ios/App/UITests/DictionaryTouchTests.swift'), '\n// UI-only edit\n')
+  assert.equal(app(), appBefore)
+  assert.notEqual(uiBuild(), uiBefore)
+  assert.ok(barrier(), 'UI-only change cannot discard an old native failure key')
+  assert.equal(needsPhaseRepair(p.root, 'native-build/App/Debug', environment), true,
+    'the unresolved failure must also force a real build rather than a cache hit')
+  const uiAfter = uiBuild()
+  p.write(nativeFile, '// changed hosted tests')
+  assert.notEqual(app(), appBefore)
+  assert.equal(uiBuild(), uiAfter)
+  assert.ok(barrier(), 'changing inputs requires a real repair, not disappearance of a negative')
+  const appAfter = app()
+  p.write('app/ios/App/CapacityTests/CapacityTests.swift', '// capacity-only change')
+  assert.equal(app(), appAfter)
+  assert.equal(uiBuild(), uiAfter)
+  p.write(sharedFile, '// changed shared guard')
+  assert.notEqual(app(), appAfter)
+  assert.notEqual(uiBuild(), uiAfter)
+  assert.deepEqual(fs.readFileSync(stateFile), original)
+  const executed = p.run(['debug', 'check', '--check', 'native-build'])
+  assert.equal(executed.status, 0, executed.stderr)
+  const proofs = standaloneCompilerProofs(p.root, inputHash(p.root), JSON.parse(environment))
+  assert.equal(proofs.length, 1, 'a later real matching stage can repair the retained target barrier')
+  assert.ok(proofs[0].stages['native-build/App/Debug'] > barrier())
+  assert.equal(needsPhaseRepair(p.root, 'native-build/App/Debug', environment), false)
+  p.write('scripts/tests/ios-later-tool.test.mjs', '// unrelated tool regression')
+  assert.equal(needsPhaseRepair(p.root, 'native-build/App/Debug', environment), false,
+    'the valid scoped repair remains reusable after unrelated tool edits')
+  assert.ok(Object.values(readState(p.root).localFailures).some(row => row.run === run))
+})
+
+test('App 构建证明绑定真实版本前置与冻结定义，版本漂移或冻结材料变化拒绝旧证明', t => {
+  const p = project(t), version = '0.2.0', build = 4
+  const native = 'app/ios/App/App/Frozen.swift', originalNative = 'begin frozen algorithm end'
+  const projectFile = 'app/ios/App/App.xcodeproj/project.pbxproj'
+  const projectSource = `MARKETING_VERSION = ${version};\nCURRENT_PROJECT_VERSION = ${build};\n`.repeat(2)
+  p.write(native, originalNative)
+  p.write(projectFile, projectSource)
+  p.write('config/ios-release.json', JSON.stringify({ version, build, schemaVersion: 9,
+    backupFormatVersion: 1, bundleId: APP_ID }))
+  p.write('config/ios-release-baseline.json', JSON.stringify({ version: '0.1.0', build: 3,
+    schemaVersion: 9, files: {}, frozenSections: [{ file: native, start: 'begin', end: 'end',
+      sha256: createHash('sha256').update('begin frozen algorithm ').digest('hex') }] }))
+  p.write('app/package.json', JSON.stringify({ type: 'module', version }))
+  p.write('app/package-lock.json', JSON.stringify({ version, packages: { '': { version } } }))
+  assert.doesNotThrow(() => synchronizeVersion(p.root))
+  const executed = p.run(['debug', 'check', '--check', 'app-build'])
+  assert.equal(executed.status, 0, executed.stderr)
+  const run = executed.stdout.match(/^EVIDENCE=(.+)$/m)[1]
+  const raw = fs.readFileSync(path.join(run, 'result.json'))
+  const key = compilerInput(p.root, 'app-build')
+  p.write(projectFile, projectSource.replaceAll('CURRENT_PROJECT_VERSION = 4;', 'CURRENT_PROJECT_VERSION = 999;'))
+  assert.throws(() => synchronizeVersion(p.root), /Xcode 版本漂移/)
+  assert.notEqual(compilerInput(p.root, 'app-build'), key)
+  assert.equal(standaloneCompilerProofs(p.root, inputHash(p.root)).length, 0)
+  p.write(projectFile, projectSource)
+  assert.equal(standaloneCompilerProofs(p.root, inputHash(p.root)).length, 1)
+  p.write(native, originalNative.replace('frozen', 'changed'))
+  assert.throws(() => synchronizeVersion(p.root), /不可改写/)
+  assert.notEqual(compilerInput(p.root, 'app-build'), key)
+  assert.equal(standaloneCompilerProofs(p.root, inputHash(p.root)).length, 0)
+  assert.deepEqual(fs.readFileSync(path.join(run, 'result.json')), raw)
 })
 
 test('递增时钟下局部和工程完成时间均晚于最后阶段，独立编译证明保持可消费', t => {
@@ -1117,7 +1274,7 @@ test(
 )
 
 for (const mode of ['common', 'ios-build']) {
-  test(`真实 ${mode} 入口强制阶段许可与构建超时，停止子进程并保存失败耗时`, { timeout: 15000 }, (t) => {
+  test(`真实 ${mode} 入口保留阶段许可，耗时超标记录告警但继续执行`, { timeout: 15000 }, (t) => {
     const p = project(t)
     p.write(
       'scripts/lib/ios-app-full.sh',
@@ -1127,26 +1284,29 @@ trap 'echo cleaned > cleanup-receipt; exit 143' TERM INT
 node scripts/lib/ios-verification.mjs permit ${mode} "$MYBILL_FULL_ATTEMPT"
 LOG="$MYBILL_FULL_ATTEMPT/build.log"
 node scripts/lib/ios-verification.mjs phase ${mode} "$MYBILL_FULL_ATTEMPT" build check/app-build "$LOG"
-node -e 'const fs=require("fs");const p=process.env.MYBILL_FULL_ATTEMPT+"/progress.json";const d=JSON.parse(fs.readFileSync(p));d.startedAt-=14400001;fs.writeFileSync(p,JSON.stringify(d))'
-sleep 5
+node -e 'const fs=require("fs");const p=process.env.MYBILL_FULL_ATTEMPT+"/progress.json";const d=JSON.parse(fs.readFileSync(p));d.startedAt-=1500;d.budgetMs=1000;fs.writeFileSync(p,JSON.stringify(d))'
+sleep 0.2
 echo SHOULD_NOT_CONTINUE > continued
 `
     )
     const result = p.run([mode])
-    assert.equal(result.status, 1, result.stderr)
-    assert.match(result.stderr, /build 阶段执行超时/)
-    assert.ok(fs.existsSync(path.join(p.root, 'cleanup-receipt')))
-    assert.equal(fs.existsSync(path.join(p.root, 'continued')), false)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stderr, /本次业务耗时告警/)
+    assert.equal(fs.existsSync(path.join(p.root, 'cleanup-receipt')),false)
+    assert.equal(fs.existsSync(path.join(p.root, 'continued')), true)
     assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
     const run = fs.readdirSync(p.base).find((name) => name.startsWith('ios-command-'))
     const receipt = JSON.parse(fs.readFileSync(path.join(p.base, run, 'result.json')))
     assert.equal(receipt.scope, 'engineering')
-    assert.equal(receipt.status, 'failed')
-    assert.equal(receipt.timings[0].status, 'failed')
-    assert.ok(receipt.timings[0].elapsedMs >= 14400001)
+    assert.equal(receipt.timings[0].timeoutWarnings[0].category,'business-timeout')
+    const invocation=JSON.parse(fs.readFileSync(path.join(p.root,receipt.invocation)))
+    assert.equal(invocation.timeoutWarnings.length,1,'任务结束统一汇总，不在命令中途反复输出')
+    assert.equal(receipt.status, 'passed')
+    assert.equal(receipt.timings[0].status, 'passed')
+    assert.ok(receipt.timings[0].elapsedMs >= 1500)
     assert.equal(fs.existsSync(path.join(p.base, run, 'active.json')), false)
     assert.equal(readState(p.root).history.length, 0)
-    assert.equal(Object.values(readState(p.root).engineeringAttempts)[0].status, 'failed')
+    assert.equal(Object.values(readState(p.root).engineeringAttempts)[0].status, 'passed')
   })
 }
 
@@ -1362,9 +1522,9 @@ ${originalXcrun.replace(/^#![^\n]*\n/, '')}`)
 )
 
 for (const mode of ['passed','direct','quiesced','closed','close-failed','quiesce-failed','quiesce-journal-failed','failed','journal-failed','invalid-terminal','wrong-terminal','expired','hard-expired','cancelled']) {
-  test('模拟器启动预检不构建 App，共享启动预算，失败和取消只清理本次设备：' + mode, { timeout:20000 }, async t => {
+  test('模拟器启动预检不构建 App，无 Agent 自动倒计时，失败和取消只清理本次设备：' + mode, { timeout:20000 }, async t => {
     const p = project(t)
-    const succeeds=['passed','direct','quiesced','closed','close-failed','quiesce-failed','quiesce-journal-failed'].includes(mode), id = randomUUID(), sentinel = randomUUID()
+    const succeeds=['passed','direct','quiesced','closed','close-failed','quiesce-failed','quiesce-journal-failed','expired','hard-expired'].includes(mode), id = randomUUID(), sentinel = randomUUID()
     const state = p.write('.local/boot-state.json', JSON.stringify({ device:null }))
     const trace = p.write('.local/boot-trace.json','[]'), clockFile = p.write('.local/boot-clock','0')
     const ready = path.join(p.root,'.local/boot-waiting')
@@ -1462,8 +1622,8 @@ else throw new Error('unexpected simulator command');
     const folders=fs.readdirSync(p.base).filter(name=>name.startsWith('ios-debug-')&&path.join(p.base,name)!==p.session)
     assert.equal(folders.length,1)
     const readiness=JSON.parse(fs.readFileSync(path.join(p.base,folders[0],'boot-readiness.json')))
-    assert.equal(readiness.scope,'environment');assert.equal(readiness.budgetMs,14_400_000)
-    assert.equal(readiness.schema,3);assert.equal(readiness.startupMode,'bootstatus-b')
+    assert.equal(readiness.scope,'environment');assert.equal(readiness.budgetMs,null)
+    assert.equal(readiness.schema,4);assert.equal(readiness.startupMode,'bootstatus-b')
     if(mode==='direct')assert.ok(readiness.commands.every(step=>step.program===directProgram),'启动及状态核对均绕过 SDK 包装器')
     assert.ok(readiness.commands.every(step=>step.pid>1 || step.status==='failed'))
     if(succeeds)assert.deepEqual(readiness.commands.map(x=>[x.stage,x.status]),[['verify-device','passed'],['boot-ready','passed']])
@@ -1901,7 +2061,7 @@ printf 'READBACK=%s\\n' "$APP_CONTAINER"
   }
 })
 
-test('App 与 runner 分开计时仍消费同轮剩余安装预算，不因换组件延长', t => {
+test('App 与 runner 分开计时，明确耗时目标只告警且非法计时拒绝', t => {
   const p = project(t), run = fs.mkdtempSync(path.join(p.base, 'ios-full-'))
   let time = 0
   t.mock.method(Date, 'now', () => time)
@@ -1911,8 +2071,9 @@ test('App 与 runner 分开计时仍消费同轮剩余安装预算，不因换�
   observer.poll()
   startPhase(run, { stage: 'install', coverage: ['native-install/DictionaryTouch/Release/runner'], budgetMs: 50000 })
   time = 120001
-  assert.throws(() => observer.poll(), /install 阶段执行超时/)
-  startPhase(run, { stage: 'install', coverage: ['native-install/DictionaryTouch/Release/runner'], budgetMs: 14_400_001 })
+  assert.doesNotThrow(() => observer.poll())
+  assert.equal(observer.timeoutWarnings.length,1)
+  startPhase(run, { stage: 'install', coverage: ['native-install/DictionaryTouch/Release/runner'], budgetMs: -1 })
   assert.throws(() => observer.poll(), /预算不合法/)
 })
 
@@ -1967,29 +2128,15 @@ for (const phase of ['build', 'install', 'initialize']) {
   })
 }
 
-test('所有执行入口统一四小时，业务和中断期限保持独立', () => {
-  for (const mode of ['debug','ios-smoke','ios-recovery','ios-touch','common','ios-build'])
-    assert.equal(totalBudgetFor(mode), 14_400_000)
-  for (const stage of ['build','install','boot','initialize','check','startup','testCase'])
-    assert.equal(budgets[stage], 14_400_000)
-  assert.equal(budgets.interruption, 120_000)
-  const entry = fs.readFileSync(new URL('../ios-app.mjs', import.meta.url), 'utf8')
-  assert.match(entry, /timeout: totalBudgetFor\(args\[0\]\)/)
-  assert.match(entry, /createDeadline\(budget\)/)
-  const repo = new URL('../../', import.meta.url).pathname
-  for (const group of executionMatrix({ suites: selectSuites(registry(repo), 'final') }).include)
-    assert.equal(group.timeout, 240)
-})
-
-test('单调整轮截止累计前置且子流程只共享剩余时间，日期回拨不延长预算', () => {
-  let elapsed = 0, wall = 100000
-  const deadline = createDeadline(totalBudgets.acceptance, { now: () => elapsed, wallNow: () => wall, env: {} })
-  elapsed += 720000
-  assert.equal(deadline.remaining(), totalBudgets.acceptance - elapsed - 10000)
-  wall -= 50000
-  elapsed = totalBudgets.acceptance
-  assert.throws(() => deadline.remaining(), { code: 'IOS_EXECUTION_TIMEOUT' })
-  assert.equal(deadline.snapshot().elapsedMs, totalBudgets.acceptance)
+test('普通执行不设整轮倒计时，系统中断期限独立保留', () => {
+  for (const mode of ['debug','ios-smoke','ios-recovery','ios-touch','common','ios-build']) assert.equal(totalBudgetFor(mode), Infinity)
+  for (const stage of ['build','install','boot','initialize','check','startup','testCase']) assert.equal(budgets[stage], Infinity)
+  assert.equal(budgets.interruption,120000)
+  let elapsed = 0
+  const deadline = createDeadline(undefined, {now:()=>elapsed,env:{MYBILL_EXECUTION_DEADLINE:'1'}})
+  elapsed = 100000000
+  assert.equal(deadline.remaining(),Infinity)
+  assert.equal(deadline.snapshot().budgetMs,null)
 })
 
 // 只推进单调时钟，不真实等待分钟数；每个受控步骤均低于其单独的子命令上限。
@@ -2033,7 +2180,7 @@ function scopedClockRun(p,args,env) {
   finally { scope.finish() }
 }
 
-test('独立夹具显式传入父期限后仍继承剩余预算，不重新取得四小时', t => {
+test('旧程序整轮变量不再控制 Agent 任务，真实 CLI 保留耗时', t => {
   const p = project(t)
   p.write('scripts/lib/ios-app-full.sh', '#!/bin/bash\nexit 0\n')
   const proof = p.evidence('NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection')
@@ -2046,8 +2193,8 @@ test('独立夹具显式传入父期限后仍继承剩余预算，不重新取�
   })
   assert.equal(result.status, 0, result.stderr)
   const receipt = clockInvocation(p, result)
-  assert.equal(receipt.deadline.expiresAt, expiresAt)
-  assert.ok(receipt.deadline.budgetMs <= 3600000 && receipt.deadline.budgetMs > 3500000)
+  assert.equal(receipt.deadline.expiresAt,null)
+  assert.equal(receipt.deadline.budgetMs,null)
 })
 
 /** Evidence fixtures also contain invocations; bind observations to the CLI that actually ran. */
@@ -2059,99 +2206,21 @@ function clockInvocation(p,result) {
   return receipts[0]
 }
 
-for (const kind of ['preflight', 'execution', 'within-budget']) {
-  test(`真实 CLI 从入口累计整轮预算：${kind}，留下独立回执且不会误记通过`, { timeout: 15000 }, (t) => {
+for (const mode of ['ios-smoke','ios-touch']) {
+  test(`真实 CLI 慢前置不误记功能失败，不安装整轮自动终止器：${mode}`, {timeout:15000}, t => {
     const p = project(t)
-    p.write('scripts/lib/ios-app-full.sh', '#!/bin/bash\nexit 0\n')
-    const proof = p.evidence('NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection')
-    const durations =
-      // 新增入口解析后有四次查询；execution 的预检累计仍为原来的 720000ms。
-      kind === 'preflight'
-        ? { syntax: 4000000, toolchain: 4000000, body: 0 }
-        : kind === 'execution'
-          ? { syntax: 0, toolchain: 3000000, body: 3000000 }
-          : { syntax: 0, toolchain: 100000, body: 100000 }
-    const preload = virtualClock(p, durations)
-    const result = scopedClockRun(p,['ios-smoke', '--from', proof.run], {
-      DEVELOPER_DIR: '/controlled/sdk',
-      NODE_OPTIONS: '--import=' + preload
-    })
-    const passed = kind === 'within-budget'
-    assert.equal(result.status, passed ? 0 : 1, result.stderr)
-    if (!passed) assert.match(result.stderr, /整轮执行超时/)
+    p.write('scripts/lib/ios-app-full.sh','#!/bin/bash\nexit 0\n')
+    const proof = p.evidence(mode === 'ios-touch' ? target : 'NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection')
+    const result = scopedClockRun(p,[mode,'--from',proof.run], {DEVELOPER_DIR:'/controlled/sdk',
+      NODE_OPTIONS:'--import='+virtualClock(p,{syntax:4000000,toolchain:4000000,body:4000000})})
+    assert.equal(result.status,0,result.stderr)
     const receipt = clockInvocation(p,result)
-    assert.equal(receipt.status, passed ? 'passed' : 'failed')
-    assert.ok(receipt.deadline.budgetMs <= 14_400_000 && receipt.deadline.budgetMs > 14_300_000)
-    assert.ok(receipt.deadline.elapsedMs >= (passed ? 400000 : 14_400_000))
-    assert.equal(receipt.phase, kind === 'preflight' ? 'preflight' : 'execution')
-    assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
-    if (kind === 'preflight') {
-      assert.equal(fs.existsSync(path.join(p.base, 'ios-verification-state.json')), false)
-      assert.equal(
-        fs.readdirSync(p.base).some((name) => name.startsWith('ios-full-')),
-        false
-      )
-    } else {
-      assert.equal(readState(p.root).attempts['ios-smoke'].status, passed ? 'passed' : 'failed')
-    }
+    assert.equal(receipt.deadline.budgetMs,null)
+    assert.ok(receipt.deadline.elapsedMs > 14_400_000)
+    assert.equal(receipt.status,'passed')
+    assert.equal(fs.existsSync(path.join(p.base,'ios-command.lock')),false)
   })
 }
-
-for (const passed of [true, false]) {
-  test(`真实 CLI 完整触摸使用独立总预算，含前置累计后通过=${passed}`, { timeout: 15000 }, t => {
-    const p = project(t)
-    p.write('scripts/lib/ios-app-full.sh', '#!/bin/bash\nexit 0\n')
-    const proof = p.evidence(target)
-    const preload = virtualClock(p, passed
-      ? { syntax: 240000, toolchain: 240000, body: 1000000 }
-      : { syntax: 240000, toolchain: 240000, body: 14000000 })
-    const result = scopedClockRun(p,['ios-touch', '--from', proof.run], {
-      DEVELOPER_DIR: '/controlled/sdk', NODE_OPTIONS: '--import=' + preload
-    })
-    assert.equal(result.status, passed ? 0 : 1, result.stderr)
-    const receipt = clockInvocation(p,result)
-    assert.ok(receipt.deadline.budgetMs <= 14_400_000 && receipt.deadline.budgetMs > 14_300_000)
-    assert.ok(receipt.deadline.elapsedMs > 900_000, '实际越过原单场景预算，不能只证明短路径')
-    assert.equal(receipt.status, passed ? 'passed' : 'failed')
-    assert.equal(receipt.phase, 'execution')
-    assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
-    const state = readState(p.root)
-    assert.equal(state.attempts['ios-touch'].status, passed ? 'passed' : 'failed')
-    if (!passed) {
-      assert.match(result.stderr, /整轮执行超时/)
-      assert.ok(receipt.deadline.elapsedMs >= receipt.deadline.budgetMs - 10000)
-      assert.throws(() => beginFull(p.root, 'ios-touch', proof, p.hash(), process.pid, p.context()), /局部|证据/,
-        '超时后原成功回执不能解除完整失败锁')
-    }
-  })
-}
-
-test('前置检查消耗的预算会缩短活动子进程的剩余时间，超时立即取消并清理', { timeout: 15000 }, (t) => {
-  const p = project(t)
-  p.write(
-    'scripts/lib/ios-app-full.sh',
-    `#!/bin/bash
-trap 'echo cleaned > cleanup-receipt; exit 143' TERM INT
-sleep 5
-echo SHOULD_NOT_CONTINUE > continued
-`
-  )
-  const proof = p.evidence('NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection')
-  // 四次受控工具链查询共 14387000ms，仍给执行体留下原来的约三秒；不调整生产预算。
-  const preload = virtualClock(p, { syntax: 0, toolchain: 3596750, body: 0 })
-  const result = scopedClockRun(p,['ios-smoke', '--from', proof.run], {
-    DEVELOPER_DIR: '/controlled/sdk',
-    NODE_OPTIONS: '--import=' + preload
-  })
-  assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /整轮执行超时/)
-  assert.ok(fs.existsSync(path.join(p.root, 'cleanup-receipt')))
-  assert.equal(fs.existsSync(path.join(p.root, 'continued')), false)
-  assert.equal(fs.existsSync(path.join(p.base, 'ios-command.lock')), false)
-  const receipt = clockInvocation(p,result)
-  assert.equal(receipt.status, 'failed')
-  assert.ok(receipt.deadline.elapsedMs >= receipt.deadline.budgetMs - 10000)
-})
 
 test(
   '创建失败补偿共享 10 秒清理预算，耗尽时不再叠加一次强杀宽限',

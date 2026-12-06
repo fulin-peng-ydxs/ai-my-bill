@@ -239,7 +239,7 @@ export async function runScaleSimulator({ root,run,session,selected,toolchain,co
     const cases = Array.isArray(name) ? name : [name]
     return tracked(run,'test',cases.map(value => 'case/'+value),'xcodebuild',[
     'test-without-building','-xctestrun',manifest,'-destination',`platform=iOS Simulator,id=${sim}`,
-    '-parallel-testing-enabled','NO','-test-timeouts-enabled','YES','-maximum-test-execution-time-allowance',String(Math.max(1,Math.ceil(budgetMs/1000))),
+    '-parallel-testing-enabled','NO','-test-timeouts-enabled','NO',
     '-collect-test-diagnostics','never',...cases.map(value => '-only-testing:'+value),'-resultBundlePath',path.join(run,path.basename(log,'.log')+'.xcresult')
     ],{ log,testCaseMs:budgetMs })
   }
@@ -248,7 +248,7 @@ export async function runScaleSimulator({ root,run,session,selected,toolchain,co
     if (label === 'capacity-stop-final') {
       // 补偿复用统一进程清理，允许在执行已取消后有界结束自己创建的隔离 App。
       await runCommand(root,'xcrun',['simctl','terminate',sim,scaleAppId],log,Math.min(10_000,deadline.cleanupRemaining()),{
-        cleanupGraceMs:0,env:{...deadline.env,MYBILL_EXECUTION_STOP_AT:deadline.env.MYBILL_EXECUTION_DEADLINE},
+        cleanupGraceMs:0,env:deadline.env,
         acceptExit:(code,output) => code === 0 || (code === 3 && output.includes('found nothing to terminate'))
       })
       return
@@ -345,7 +345,7 @@ export async function runScaleSimulator({ root,run,session,selected,toolchain,co
       missingDeviceEvidence:['physical-device','full-window-combined-memory','hardware-accessibility'] }
     if (phase === 'all') report.performance = simulatorPerformance(report)
     fs.writeFileSync(path.join(run,'capacity-report.json'),JSON.stringify(report,null,2)+'\n',{ flag:'wx',mode:0o600 })
-    if (report.performance?.status === 'failed') throw new Error('1 万条模拟器性能超过已登记回归上界，保留实际报告。')
+    if (report.performance?.status === 'failed') throw Object.assign(new Error('模拟器内存指标未通过，保留实际报告。'), {code:'IOS_PERFORMANCE_FAILED'})
     return { sourceHash:build.sourceHash,cacheHit:build.cacheHit,buildLayers:build.buildLayers,capacityReport:path.join(run,'capacity-report.json') }
   } catch (error) { failure = error; throw error }
   finally {
