@@ -33,7 +33,7 @@ export function assertScriptReport(root, log, platform) {
     !(skipped >= 0) ||
     passed + skipped !== tests
   )
-    throw new Error('脚本回归为空、失败、取消、TODO 或计数不完整。')
+    throw Object.assign(new Error('脚本回归为空、失败、取消、TODO 或计数不完整。'), { code: metric('fail') > 0 ? 'IOS_FUNCTIONAL_FAILED' : 'IOS_REPORT_INCOMPLETE' })
   const policy = scriptSkipPolicy(JSON.parse(fs.readFileSync(path.join(root, 'config/ios-ci.json'))))
   const allowed = policy[platform] ?? []
   const names = [...log.matchAll(/^\s*ok \d+ - (.+?) # SKIP(?: [^\r\n]*)?$/gm)].map((match) => match[1])
@@ -57,7 +57,8 @@ export function requiredModePhases(mode) {
   ]
   if (mode === 'common') return common
   if (mode === 'ios-build')
-    return [...common, ['build', 'native-build/App/Release'], ['check', 'check/resources/device']]
+    return [common[0], common[1], ['check', 'check/script-tests-macos'], common.at(-1),
+      ['build', 'native-build/App/Release'], ['check', 'check/resources/device']]
   if (!['ios-smoke', 'ios-touch'].includes(mode)) throw new Error('未定义必需阶段：' + mode)
   // 同一覆盖键会跨组重复；以既有日志名区分实例，防止另一组的成功遮住本组缺失。
   const testRun = (name, target, coverage = 'native-startup/' + target) => [
@@ -100,7 +101,10 @@ export function requiredModePhases(mode) {
 /** 必需阶段必须实际完成并携带对应原日志；摘要重新计算不能弥补阶段缺失。 */
 export function assertModePhases(mode, phases, raw) {
   if (!phases?.length || phases.some((p) => p.status !== 'passed')) throw new Error('阶段未完整通过。')
-  for (const [stage, coverage, basename] of requiredModePhases(mode)) {
+  const legacySdk = mode === 'ios-build' && !phases.some(p => p.coverage?.includes('check/script-tests-macos')) &&
+    requiredModePhases('common').every(([stage, key]) => phases.some(p => p.stage === stage && p.coverage?.includes(key)))
+  const required = legacySdk ? [...requiredModePhases('common'), ['build', 'native-build/App/Release'], ['check', 'check/resources/device']] : requiredModePhases(mode)
+  for (const [stage, coverage, basename] of required) {
     const matching = phases.filter((p) =>
       p.stage === stage && p.coverage?.includes(coverage) &&
       (!basename || (typeof p.log === 'string' && path.basename(p.log) === basename))

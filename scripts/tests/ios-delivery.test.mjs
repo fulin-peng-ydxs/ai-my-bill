@@ -15,10 +15,70 @@ import { measuredStageProofs, compilerStageRepairs } from '../lib/ios-local-gate
 import { capacityEvidenceFixture } from '../fixtures/capacity-report.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
-import { uiPreparationStages, uiPreparationRepairs, uiPreparationProofs, formalUiPreparation } from '../lib/ios-ui-preparation-proofs.mjs'
+import { uiPreparationStages, uiPreparationRepairs, uiPreparationProofs, formalUiPreparation, formalUiInstallations } from '../lib/ios-ui-preparation-proofs.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = path.resolve(fileURLToPath(new URL('../..',import.meta.url)))
+
+test('完整 UI 安装命中只承接同设备同编译输入的真实安装，保留原时间与更新失败屏障', t => {
+  const root = temporary(t), run = path.join(root, 'installed')
+  fs.mkdirSync(run)
+  const target = 'native-install/DictionaryTouch/Release/runner'
+  const id = 'DictionaryUITests/DictionaryTouchTests/test13UnitLastPage'
+  const input = 'a'.repeat(64), sourceHash = 'b'.repeat(64), environment = { sdk: 'fixture' }
+  const original = { status: 'passed', configuration: 'Release', sourceHash, runId: 'owned', simulatorId: 'device',
+    executedCases: [id], runnerInstallationReused: true }
+  const result = { ...original, runnerInstallationReused: false, completedAt: 150, coverage: [target], timings: [
+    { stage: 'install', status: 'passed', coverage: [target], startedAt: 100, finishedAt: 120 }
+  ] }
+  const row = { run, recordedStatus: 'passed', measurement: { host: measurementHost(), runId: 'owned',
+    simulatorId: 'device', environment: JSON.stringify(environment), startedAt: 90, cases: { [id]: 'case-input' } } }
+  const file = path.join(run, 'result.json'), aliases = { [id]: ['case-input'] }
+  fs.writeFileSync(file, JSON.stringify(result))
+  const before = fs.readFileSync(file)
+  const validate = (_root, actualRun) => {
+    assert.equal(actualRun, run)
+    return { result: JSON.parse(fs.readFileSync(file, 'utf8')) }
+  }
+  const collect = (business = original, rows = [row], verify = validate, boundary = 200) =>
+    formalUiInstallations(root, input, environment, rows, aliases, business, boundary, verify)
+  const proof = collect()
+  assert.deepEqual(proof.stages, { [target]: 100 }, '不能把缓存命中时间改成新安装时间')
+  assert.equal(proof.repairs[0].run, 'installed')
+  assert.equal(proof.repairs[0].sharedInstallation, true)
+  assert.ok(proof.stages[target] > 99)
+  assert.equal(proof.stages[target] > 110, false, '新安装失败不能被旧实际安装覆盖')
+  assert.deepEqual(fs.readFileSync(file), before, '不改原报告')
+  const appTarget = 'native-install/DictionaryTouch/Release/app'
+  fs.writeFileSync(file, JSON.stringify({ ...result, installationReused: false,
+    coverage: [target, appTarget], timings: [...result.timings,
+      { ...result.timings[0], coverage: [appTarget], startedAt: 95, finishedAt: 99 }] }))
+  assert.deepEqual(collect({ ...original, installationReused: true }).stages, { [appTarget]: 95, [target]: 100 })
+  fs.writeFileSync(file, before)
+  for (const changed of [
+    { ...original, status: 'failed' }, { ...original, cancelled: true }, { ...original, failure: {} },
+    { ...original, runnerInstallationReused: false }, { ...original, sourceHash: 'c'.repeat(64) },
+    { ...original, configuration: 'Debug' }, { ...original, runId: 'other' }, { ...original, simulatorId: 'other' },
+    { ...original, executedCases: ['NativeTests/NativeSqliteTests/testProbe'] }
+  ]) assert.deepEqual(collect(changed).stages, {})
+  for (const changed of [
+    { ...row, error: 'broken seal' }, { ...row, recordedStatus: 'failed' },
+    { ...row, measurement: { ...row.measurement, host: 'other' } },
+    { ...row, measurement: { ...row.measurement, environment: '{}' } },
+    { ...row, measurement: { ...row.measurement, cases: { [id]: 'changed-input' } } }
+  ]) assert.deepEqual(collect(original, [changed]).stages, {})
+  assert.deepEqual(collect(original, [row], () => { throw new Error('invalid original seal') }).stages, {})
+  assert.deepEqual(collect(original, [row], validate, 140).stages, {}, '业务开始后的安装不能追认其缓存')
+  for (const changed of [
+    { ...result, coverage: [] }, { ...result, runnerInstallationReused: true },
+    { ...result, status: 'failed' }, { ...result, cancelled: true }, { ...result, failure: {} },
+    { ...result, timings: [{ ...result.timings[0], status: 'failed' }] },
+    { ...result, timings: [{ ...result.timings[0], finishedAt: 160 }] }
+  ]) {
+    fs.writeFileSync(file, JSON.stringify(changed))
+    assert.deepEqual(collect().stages, {})
+  }
+})
 
 test('完整业务结果只补足自身设备准备，保留真实来源且不代替业务或安装', () => {
   const initialize = 'native-initialize/DictionaryTouch/Release', startup = 'native-startup/DictionaryTouch/Release'

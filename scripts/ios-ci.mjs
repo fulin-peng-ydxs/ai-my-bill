@@ -1,9 +1,10 @@
+import { createExecutionDeadline } from './lib/ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { createPlan, registry, executionMatrix, assertPlan, remoteSuite } from './lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, registerFullResult, assembleFinalResult } from './lib/ios-ci-run.mjs'
+import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, registerFullResult, assembleFinalResult, prepareDependencies } from './lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs } from './lib/ios-ci.mjs'
 import { localGate } from './lib/ios-local-gate.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
@@ -25,6 +26,9 @@ const guardRemote = directory => {
   const plan=assertPlan(root,JSON.parse(fs.readFileSync(path.join(directory,'ci-plan.json'),'utf8')))
   if(plan.execution!=='remote' || plan.suites.some(s=>!remoteSuite(s)))throw new Error('远端拒绝本地计划或模拟器专项。')
 }
+const executionDeadline = createExecutionDeadline()
+process.env.MYBILL_EXECUTION_DEADLINE = executionDeadline.env.MYBILL_EXECUTION_DEADLINE
+process.env.MYBILL_EXECUTION_STOP_AT = executionDeadline.env.MYBILL_EXECUTION_STOP_AT
 try {
   if (args[0] === 'docs') {
     if (args.length > 2 || (args[1] && args[1] !== '--write')) throw new Error('docs 仅接受 --write。')
@@ -62,7 +66,9 @@ try {
             : []
   if (Object.keys(options).some((k) => !allowed.includes(k)))
     throw new Error('参数不适用于该 CI 命令。')
-  if (mode === 'assemble-final') {
+  if (mode === 'dependencies') {
+    console.log(await prepareDependencies(root))
+  } else if (mode === 'assemble-final') {
     if (!options['--results'] || !options['--from']?.length) throw new Error('assemble-final 需要新 --results 和完整专项 --from。')
     const directory = resultsDirectory(root, options['--results'], true)
     useArtifact(directory, true)

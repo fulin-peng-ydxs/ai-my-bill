@@ -31,7 +31,7 @@ npm run debug:ios-app -- check --check app-tests --file src/domain/money.spec.ts
 
 后三个入口已包含公共工程检查，同一轮无需再单独运行 `check:app`。完整入口的来源、失败锁与重复执行限制见[局部调试流程](agent-works/testing/guide.md#原生局部调试与完整验收)。交互、外观和容量复核的场景与预算见[专项选择](agent-works/testing/guide.md#ios-交互与容量复核)，不因一般修改自动执行完整验收。
 
-在功能分支首次运行以下命令安装本仓库 hook；`verify:local` 显式补齐缺失或失效的本地专项，`push:local` 核验证据并发布签名回执。普通提交与推送不会自行启动模拟器。
+在功能分支首次运行以下命令安装本仓库 hook；`verify:local` 显式补齐缺失或失效的本地专项，`push:local` 在 Git 推送连接前深度核验并发布签名回执；`pre-push` 仅快速核对准备材料，缺失或失效时拒绝直接推送并提示该入口。普通提交与推送不会自行启动模拟器。
 
 ```bash
 npm run setup:local -- --base codex/offline-ios-app

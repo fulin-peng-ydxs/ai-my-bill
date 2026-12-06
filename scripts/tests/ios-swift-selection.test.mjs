@@ -106,3 +106,40 @@ test('选测修正不改写执行摘要：普通文本的历史保守依赖继�
   assert.notEqual(swiftCaseInput(source, 'testIndependent'), swiftCaseInput(changedHelper(source), 'testIndependent'),
     '原执行摘要仍绑定其原有依赖；不能通过选测修正重签历史结果')
 })
+
+test('真实横竖屏用例中的局部键盘闭包不扩散其他 UI 专项', () => {
+  const root = new URL('../../', import.meta.url).pathname
+  const before = fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+  const after = before.replace('键盘缺少屏内的完成按钮', '键盘完成按钮尚未位于屏内')
+  assert.notEqual(before, after)
+  const changes = new Map([[file, { before, after }]])
+  const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })
+  assert.deepEqual(suites.filter(suite => !remoteSuite(suite)).map(suite => suite.name), ['ui-ios-interaction'])
+  assert.ok(suites.some(suite => suite.name === 'native-build'))
+  assert.ok(suites.some(suite => suite.name === 'app-common'))
+  assert.notEqual(swiftSelectionInput(before, 'test51IosKeyboardNavigation'), swiftSelectionInput(after, 'test51IosKeyboardNavigation'))
+  assert.equal(swiftSelectionInput(before, 'test00DebugKeyboardReady'), swiftSelectionInput(after, 'test00DebugKeyboardReady'))
+})
+
+test('安全输入的局部回读闭包只命中数据管理，不扩散字典或其他页面', () => {
+  const root = new URL('../../', import.meta.url).pathname
+  const before = fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+  const after = before.replace('安全输入回读超出原窗口', '安全输入回读已超出原窗口')
+  const withoutReadback = before.replace(/^        let expectLength = \{ \(expected: Int\) in\n[\s\S]*?^        \}\n/m, '')
+    .replace(/^        expectLength\([^\n]*\)\n/gm, '')
+  const changedExternalRestore = before.replace('func test50DataExternalRestore() {',
+    'func test50DataExternalRestore() {\n        print("changed external restore readiness")')
+  assert.notEqual(before, after)
+  assert.notEqual(withoutReadback, before)
+  assert.notEqual(before, changedExternalRestore)
+  for (const pair of [{ before: withoutReadback, after: before }, { before, after }, { before, after: changedExternalRestore }]) {
+    const changes = new Map([[file, pair]])
+    const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })
+    assert.deepEqual(suites.filter(suite => !remoteSuite(suite)).map(suite => suite.name), ['ui-data-management'])
+    assert.equal(swiftSelectionInput(pair.before, 'test44DataCsv'), swiftSelectionInput(pair.after, 'test44DataCsv'))
+    if (pair.after === changedExternalRestore)
+      for (const name of ['test46DataWrongPassword', 'test47DataRestorePreviewCancel', 'test48DataRestoreConfirm'])
+        assert.equal(swiftSelectionInput(pair.before, name), swiftSelectionInput(pair.after, name))
+    assert.ok(suites.some(suite => suite.name === 'native-build'))
+  }
+})

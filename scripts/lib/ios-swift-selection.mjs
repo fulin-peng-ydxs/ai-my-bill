@@ -71,7 +71,7 @@ function referenceSource(text) {
   const source = output.join('')
   // Dynamic selectors and macros may resolve methods from text at runtime.
   // Regex literals are deliberately unsupported rather than mistaken for code/comments.
-  if (/\b(?:Selector|NSSelectorFromString|performSelector)\b|\bmethod\s*\(\s*for\s*:|\bperform\s*\((?!\s*\[)/.test(source) ||
+  if (/\b(?:Selector|NSSelectorFromString|NSClassFromString|performSelector|dlsym|unsafeBitCast|(?:objc|sel|class|method)_\w+)\b|\bmethod\s*\(\s*for\s*:|\bperform\s*\((?!\s*\[)/.test(source) ||
       /#(?:\/+|[A-Za-z_]\w*)/.test(source.replace(/#(?:selector|keyPath|available|unavailable|if|elseif|else|endif|filePath|fileID|line|column|function)\b/g, ' ')))
     throw new Error('Swift dynamic or unsupported syntax')
   for (const slash of source.matchAll(/\//g)) {
@@ -85,31 +85,69 @@ function referenceSource(text) {
   return source
 }
 
-/** Routing only: immutable execution hashes and historical evidence keep their issuer.
- * Compare raw reachable bodies so assertions/literals still matter in selected code.
+/** Discover XCTest methods with the same lexical safeguards as routing. Nested,
+ * duplicated or unsupported declarations do not grant a narrower stage scope.
  */
-export function swiftSelectionInput(text, name) {
+export function swiftTestMethods(text) {
   try {
-    const source = referenceSource(text), methods = new Map(), spans = []
-    const re = /\b(?:(?:private|override|public|fileprivate|static|class)\s+)*func\s+(\w+)\s*\([^{}]*?\)\s*(?:throws\s*)?(?:->[^{}]+)?\{/g
-    let match
+    const source = referenceSource(text), names = new Set(), tests = []
+    const re = /\b(?:(?:private|override|public|fileprivate|static|class)\s+)*func\s+(\w+)\s*\(([^{}]*?)\)\s*(?:throws\s*)?(?:->[^{}]+)?\{/g
+    let match, count = 0
     while ((match = re.exec(source))) {
+      if (names.has(match[1])) return undefined
+      names.add(match[1]); count++
       let depth = 1, end = re.lastIndex
       for (; end < source.length && depth; end++) {
         if (source[end] === '{') depth++
         if (source[end] === '}') depth--
       }
-      if (depth || methods.has(match[1])) throw new Error('Unknown Swift declaration')
-      methods.set(match[1], { raw: text.slice(match.index, end), references: source.slice(match.index, end) })
-      spans.push([match.index, end]); re.lastIndex = end
+      if (depth) return undefined
+      if (match[1].startsWith('test') && !match[2].trim()) tests.push(match[1])
+      re.lastIndex = end
     }
-    if (!methods.has(name) || [...source.matchAll(/\bfunc\b/g)].length !== spans.length)
-      throw new Error('Missing or unsupported Swift method')
-    let outside = '', outsideReferences = '', previous = 0
-    for (const [start, end] of spans) {
-      outside += text.slice(previous, start); outsideReferences += source.slice(previous, start); previous = end
+    if ([...source.matchAll(/\bfunc\b/g)].length !== count) return undefined
+    return tests.length ? tests : undefined
+  } catch { return undefined }
+}
+
+/** Routing only: immutable execution hashes and historical evidence keep their issuer.
+ * Compare raw reachable bodies so assertions/literals still matter in selected code.
+ */
+const selectionCache = new Map()
+function selectionGraph(text) {
+  if (selectionCache.has(text)) return selectionCache.get(text)
+  const graph = parseSelectionGraph(text)
+  if (selectionCache.size >= 4) selectionCache.delete(selectionCache.keys().next().value)
+  selectionCache.set(text, graph)
+  return graph
+}
+function parseSelectionGraph(text) {
+  const source = referenceSource(text), methods = new Map(), spans = []
+  const re = /\b(?:(?:private|override|public|fileprivate|static|class)\s+)*func\s+(\w+)\s*\([^{}]*?\)\s*(?:throws\s*)?(?:->[^{}]+)?\{/g
+  let match
+  while ((match = re.exec(source))) {
+    let depth = 1, end = re.lastIndex
+    for (; end < source.length && depth; end++) {
+      if (source[end] === '{') depth++
+      if (source[end] === '}') depth--
     }
-    outside += text.slice(previous); outsideReferences += source.slice(previous)
+    if (depth || methods.has(match[1])) throw new Error('Unknown Swift declaration')
+    methods.set(match[1], { raw: text.slice(match.index, end), references: source.slice(match.index, end) })
+    spans.push([match.index, end]); re.lastIndex = end
+  }
+  if ([...source.matchAll(/\bfunc\b/g)].length !== spans.length)
+    throw new Error('Missing or unsupported Swift method')
+  let outside = '', outsideReferences = '', previous = 0
+  for (const [start, end] of spans) {
+    outside += text.slice(previous, start); outsideReferences += source.slice(previous, start); previous = end
+  }
+  outside += text.slice(previous); outsideReferences += source.slice(previous)
+  return { methods, outside, outsideReferences }
+}
+export function swiftSelectionInput(text, name) {
+  try {
+    const { methods, outside, outsideReferences } = selectionGraph(text)
+    if (!methods.has(name)) throw new Error('Missing Swift method')
     const reached = new Set()
     const visit = method => {
       if (reached.has(method) || !methods.has(method)) return

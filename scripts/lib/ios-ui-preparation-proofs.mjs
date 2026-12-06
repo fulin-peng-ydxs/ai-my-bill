@@ -3,6 +3,7 @@ import path from 'node:path'
 import { digest } from './ios-ci-plan.mjs'
 import { requireEvidence } from './ios-verification.mjs'
 import { measurementHost } from './ios-evidence-inputs.mjs'
+import { validateHistoricalUiInstallation } from './ios-local-partials.mjs'
 
 const initialization = 'native-initialize/DictionaryTouch/Release'
 const startup = 'native-startup/DictionaryTouch/Release'
@@ -135,6 +136,55 @@ export function formalUiPreparation(originalStages, proofs, owner) {
       repairs.push({ target, run: proof.run, startedAt, completedAt: proof.completedAt,
         reportHash: proof.reportHash, sharedPreparation: true })
     }
+  }
+  return { stages, repairs }
+}
+
+/** A checked cache hit retains the earlier real install time, never the hit time.
+ * Only a complete business result can consume this proof; no case/readback or
+ * other device is repaired, and later install failures still compare against it.
+ */
+export function formalUiInstallations(root, input, environment, rows, caseInputs, original, startedAt,
+  validate = requireEvidence, validateHistorical = validateHistoricalUiInstallation) {
+  const stages = {}, repairs = []
+  if (original?.status !== 'passed' || original.cancelled || original.failure || original.configuration !== 'Release' ||
+      !/^[a-f0-9]{64}$/.test(input ?? '') || !environment ||
+      !/^[a-f0-9]{64}$/.test(original.sourceHash ?? '') || !Number.isSafeInteger(startedAt) || startedAt <= 0 ||
+      !original.executedCases?.length || original.executedCases.some(id => !id.startsWith('DictionaryUITests/DictionaryTouchTests/')))
+    return { stages, repairs }
+  const targets = ['app', 'runner'].filter(kind =>
+    original[kind === 'app' ? 'installationReused' : 'runnerInstallationReused'] === true)
+  for (const row of [...rows].sort((a, b) => b.measurement.startedAt - a.measurement.startedAt)) {
+    if (!targets.length) break
+    const m = row.measurement
+    if (row.error || row.recordedStatus !== 'passed' || m.host !== measurementHost() ||
+        m.environment !== JSON.stringify(environment) || m.runId !== original.runId ||
+        m.simulatorId !== original.simulatorId || !Object.keys(m.cases).length ||
+        !Object.keys(m.cases).every(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/'))) continue
+    try {
+      const header = JSON.parse(fs.readFileSync(path.join(row.run, 'result.json'), 'utf8'))
+      if (header.status !== 'passed' || header.sourceHash !== original.sourceHash ||
+          header.completedAt > startedAt) continue
+      const allCurrent = Object.keys(m.cases).every(id => caseInputs?.[id]?.includes(m.cases[id]))
+      const { result } = allCurrent ? validate(root, row.run, input, JSON.stringify(environment))
+        : validateHistorical(root, row.run, original, caseInputs)
+      if (result.status !== 'passed' || result.cancelled || result.failure || result.configuration !== 'Release' ||
+          result.runId !== original.runId || result.simulatorId !== original.simulatorId ||
+          result.sourceHash !== original.sourceHash || !Number.isSafeInteger(result.completedAt) ||
+          result.completedAt > startedAt) continue
+      for (const kind of [...targets]) {
+        const target = 'native-install/DictionaryTouch/Release/' + kind
+        const reused = kind === 'app' ? 'installationReused' : 'runnerInstallationReused'
+        const phase = result.timings?.find(p => p.stage === 'install' && p.status === 'passed' &&
+          p.coverage?.includes(target) && Number.isSafeInteger(p.startedAt) && p.startedAt > 0 &&
+          Number.isSafeInteger(p.finishedAt) && p.finishedAt >= p.startedAt && p.finishedAt <= result.completedAt)
+        if (!phase || result[reused] !== false || !result.coverage?.includes(target)) continue
+        stages[target] = phase.startedAt
+        repairs.push({ target, run: path.relative(root, row.run), startedAt: phase.startedAt,
+          completedAt: result.completedAt, reportHash: digest([result, m]), sharedInstallation: true })
+        targets.splice(targets.indexOf(kind), 1)
+      }
+    } catch { /* Missing seals or an invalid original never repair installation. */ }
   }
   return { stages, repairs }
 }

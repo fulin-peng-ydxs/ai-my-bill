@@ -98,7 +98,7 @@ function prelaunchTimeout(root, row, result, required) {
   } catch { return false }
 }
 
-export function partialRuns(root) {
+export function partialRuns(root, { groups = [], run: requestedRun } = {}) {
   const base = evidenceRoot(root), rows = new Map(), errors = [], state = readState(root)
   const registered = state.localAttempts ?? {}
   const route = relative => {
@@ -139,6 +139,11 @@ export function partialRuns(root) {
   }
   for (const row of rows.values()) if (!fs.existsSync(path.join(row.run, 'local-measurement.json')))
     row.error = '已登记局部测量缺失。'
+  // Compare the consumer's actual targets before scanning unrelated history.
+  // This only seeds source relations; all original attempts and failures remain below.
+  if (requestedRun && rows.has(requestedRun))
+    groups = [...groups, Object.keys(rows.get(requestedRun).measurement.cases)]
+  for (const targets of groups) if (targets.length) equivalentCaseInputs(root, targets)
   const caseInputs = equivalentCaseInputs(root,[...new Set([...rows.values()].flatMap(row=>Object.keys(row.measurement.cases)))])
   const legacy = Object.values(state.localFailures).filter(f => {
     const row = rows.get(f.run), m = row?.measurement
@@ -188,7 +193,7 @@ function checkedPartial(root, run, m, result, row) {
 
 /** Formal CI receipts consume the same original seal, owner, baseline and terminal checks as aggregation. */
 export function validateLocalPartial(root, run) {
-  const snapshot = partialRuns(root), row = snapshot.rows.find(row => row.run === run)
+  const snapshot = partialRuns(root, { run }), row = snapshot.rows.find(row => row.run === run)
   if (!row) return validateCapacityPartial(root,run)
   if (row.error) throw new Error('UI 原始登记缺失或损坏，不能只用归档报告通过。')
   const m = row.measurement, current = snapshot.caseInputs
@@ -196,6 +201,35 @@ export function validateLocalPartial(root, run) {
   if (Object.keys(m.cases).some(id => !current[id]?.includes(m.cases[id])))
     throw new Error('UI 原始执行输入已失效。')
   return checkedPartial(root, run, m, read(path.join(run, 'result.json')), row)
+}
+
+/** Historical installation is usable only by a separately validated business
+ * result from the exact same execution input, compiled image and owned device.
+ * This does not certify any historical business case against current sources.
+ */
+export function validateHistoricalUiInstallation(root, run, original, currentCases) {
+  const attempt = readState(root).localAttempts?.[path.relative(root, run)]
+  if (!attempt || attempt.status !== 'passed' || attempt.cancelled)
+    throw new Error('历史安装缺少权威成功登记。')
+  const m = read(path.join(run, 'local-measurement.json'))
+  assertMeasurement(m)
+  const { baseline: ignored, ...body } = m
+  const { baseline: priorBaseline, ...prior } = attempt.measurement
+  const result = read(path.join(run, 'result.json'))
+  if (m.schema !== 2 || hash(body) !== hash(prior) || m.host !== measurementHost() ||
+      (m.scheme ?? 'DictionaryTouch') !== 'DictionaryTouch' ||
+      original?.status !== 'passed' || original.cancelled || original.failure ||
+      original.configuration !== 'Release' || !/^[a-f0-9]{64}$/.test(original.inputHash ?? '') ||
+      !/^[a-f0-9]{64}$/.test(original.sourceHash ?? '') ||
+      result.inputHash !== original.inputHash || result.sourceHash !== original.sourceHash ||
+      result.environment !== original.environment || m.environment !== original.environment ||
+      m.runId !== original.runId || m.simulatorId !== original.simulatorId ||
+      !Object.keys(m.cases).some(id => currentCases?.[id]?.includes(m.cases[id])))
+    throw new Error('历史安装与有效业务来源的输入、编译或归属不符。')
+  return { result: checkedPartial(root, run, m, result, {
+    registered: true, recordedStatus: attempt.status, recordedCancelled: attempt.cancelled,
+    recordedAt: attempt.completedAt
+  }) }
 }
 
 const compilerPhase = target => /^(?:check\/(?:app-build|probe-build|resources\/source)|native-build\/DictionaryTouch\/Release)$/.test(target)
@@ -237,6 +271,9 @@ function currentPreparationProofs(root, environment, snapshot) {
 export function partialFailureStatus(root, suite, environment, snapshot) {
   const ui = suite.kind === 'ui', native = suite.kind === 'full' && suite.mode === 'ios-smoke'
   if (!ui && !native) return { failureTimes: {}, repairs: [], errors: [] }
+  const owners = ui ? snapshot.preparationOwners : undefined
+  if (owners !== undefined && (!(owners instanceof Set) || !owners.size))
+    throw new Error('设备阶段隔离缺少已验证的业务归属。')
   const expected = ui ? selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases : []
   const relevant = id => ui ? expected.includes(id) : id.startsWith('NativeTests/')
   const failures = [], successes = [], errors = []
@@ -258,6 +295,12 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
           : /^(?:native-|check\/|scenario\/|recovery\/)/.test(key))) ? required : negativeIds.map(id => 'case/' + id)
       for (let target of targets) {
         if (target.startsWith('case/') && !negativeIds.includes(target.slice(5))) continue
+        // Device state belongs to its original session. Selecting a complete,
+        // validated replacement business cohort does not repair or erase the old
+        // device. Source compilation, case and data readback failures remain shared.
+        if (owners && typeof m.runId === 'string' && typeof m.simulatorId === 'string' &&
+            /^native-(?:boot$|(?:install|initialize|startup)\/DictionaryTouch\/Release(?:\/(?:app|runner))?$)/.test(target) &&
+            !owners.has(JSON.stringify([m.runId, m.simulatorId]))) continue
         const targetIds = target.startsWith('case/') ? [target.slice(5)] : negativeIds
         if (m.scenario && target === 'case/NativeTests/NativeSqliteTests/testOfflineDictionaryScenario') target = 'scenario/' + m.scenario
         failures.push({ target, time: Number.isSafeInteger(time) && time > 0 && time <= Date.now() ? time : m.startedAt,

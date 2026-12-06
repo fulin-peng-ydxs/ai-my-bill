@@ -1,3 +1,4 @@
+import { createExecutionDeadline } from './lib/ios-execution-policy.mjs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { synchronizeVersion, prepareRelease } from './lib/ios-release.mjs'
@@ -14,6 +15,9 @@ const signer = () => {
   const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: root, encoding: 'utf8', timeout: 10000 }).trim()
   return JSON.parse(fs.readFileSync(path.join(common, 'codex/local-gate.json'), 'utf8')).signer
 }
+const deadline = createExecutionDeadline()
+process.env.MYBILL_EXECUTION_DEADLINE = deadline.env.MYBILL_EXECUTION_DEADLINE
+process.env.MYBILL_EXECUTION_STOP_AT = deadline.env.MYBILL_EXECUTION_STOP_AT
 let commandLock, ownsLock = false
 const cacheLeases = []
 try {

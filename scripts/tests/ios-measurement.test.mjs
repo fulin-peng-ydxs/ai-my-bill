@@ -19,11 +19,14 @@ import { uiReadbackMarkers, assertUiReadback, assertUiInteractionLog } from '../
 import { automaticLocalGate, requiredLocalSuites } from '../lib/ios-local-delivery.mjs'
 import { layerInputs } from '../lib/ios-cache.mjs'
 import { equivalentCaseInputs, equivalentSuiteInputs } from '../lib/ios-equivalent-evidence.mjs'
+import { previousSuiteInput } from '../lib/ios-success-path-compat.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
 import { standaloneCompilerProofs, compilerStageRepairs } from '../lib/ios-local-gate.mjs'
 import { checkDefinition } from '../lib/ios-checks.mjs'
 import { caseMeasurements } from '../lib/ios-execution-inputs.mjs'
+import { validateHistoricalUiInstallation } from '../lib/ios-local-partials.mjs'
+import { formalUiInstallations } from '../lib/ios-ui-preparation-proofs.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
 const swiftFile = 'app/ios/App/UITests/DictionaryTouchTests.swift'
@@ -190,6 +193,91 @@ function proof(p, name, kind, target, time, changes = {}) {
   p.write(relative + '/result.json', result)
   return { run, measurement: m, result, relative }
 }
+
+test('历史真实安装只供同输入同编译业务消费，附带失效用例不追认为当前成功', t => {
+  const p = fixture(t, true), time = Date.now() - 2000
+  makeHashable(p)
+  const f = proof(p, 'installoriginal', 'case',
+    'DictionaryUITests/DictionaryTouchTests/test13UnitLastPage', time)
+  const target = 'native-install/DictionaryTouch/Release/runner'
+  f.result.sourceHash = 'c'.repeat(64)
+  f.result.runnerInstallationReused = false
+  f.result.coverage.push(target)
+  f.result.timings.push({ stage: 'install', status: 'passed', coverage: [target],
+    startedAt: time, finishedAt: time + 1 })
+  f.result.measurementSeal = partialSeal(f.run, f.measurement, f.result)
+  p.write(f.relative + '/result.json', f.result)
+  registerPartial(p.root, f.run, f.measurement)
+  recordLocal(p.root, f.run, f.result)
+  const current = Object.fromEntries(Object.entries(f.measurement.cases).map(([id, value]) => [id, [value]]))
+  const keyboard = Object.keys(current).find(id => id.endsWith('/test00DebugKeyboardReady'))
+  assert.ok(keyboard)
+  current[keyboard] = ['d'.repeat(64)]
+  const original = { ...f.result, runnerInstallationReused: true, completedAt: time + 10 }
+  const consume = (business = original, inputs = current) =>
+    validateHistoricalUiInstallation(p.root, f.run, business, inputs)
+  const before = fs.readFileSync(path.join(f.run, 'result.json'))
+  assert.equal(consume().result.measurementSeal, f.result.measurementSeal)
+  const rows = partialRuns(p.root).rows
+  const installation = formalUiInstallations(p.root, 'a'.repeat(64), environment, rows, current,
+    original, time + 5)
+  assert.deepEqual(installation.stages, { [target]: time })
+  assert.ok(Object.keys(installation.stages).every(key => key.startsWith('native-install/')))
+  assert.deepEqual(fs.readFileSync(path.join(f.run, 'result.json')), before)
+  assert.deepEqual(formalUiInstallations(p.root, 'a'.repeat(64), environment, rows, current,
+    original, time).stages, {}, '晚于业务开始的安装不能追认')
+  for (const change of [
+    { inputHash: 'b'.repeat(64) }, { sourceHash: 'b'.repeat(64) }, { runId: randomUUID() },
+    { simulatorId: randomUUID() }, { environment: '{}' }, { status: 'failed' }, { cancelled: true }
+  ]) assert.throws(() => consume({ ...original, ...change }))
+  assert.throws(() => consume(original, {}), /来源/)
+  p.write(f.relative + '/test.log', 'tampered')
+  assert.throws(() => consume(), /摘要/)
+  p.write(f.relative + '/result.json', { ...f.result, status: 'failed' })
+  recordLocal(p.root, f.run, { ...f.result, status: 'failed' })
+  assert.throws(() => consume(), /权威/)
+})
+
+test('设备阶段按已验证业务归属隔离，编译、用例、本设备及未知归属失败仍保留', t => {
+  const p = fixture(t, true), time = Date.now() - 2000
+  makeHashable(p)
+  const context = { ...p.session.context, runId: randomUUID(), simulatorId: randomUUID() }
+  context.name = '我的账单调试-' + context.runId
+  const base = '.local/ios/tmp/ai-agent/ios-debug-retired'
+  p.write(base + '/test-context.json', context)
+  const retired = { ...p, base, session: { directory: path.join(p.root, base), context } }
+  const stages = ['startup', 'initialize'].map(name => 'native-' + name + '/DictionaryTouch/Release')
+  stages.push('native-install/DictionaryTouch/Release/app')
+  const compiler = 'native-build/DictionaryTouch/Release'
+  const readback = 'native-readback/DictionaryTouch/Release'
+  const failed = proof(retired, 'negative', 'scenario', 'merge-cycle', time)
+  const error = { ...failed.result, status: 'failed', failure: { required: [...stages, readback, compiler, 'case/' + ids[0]] } }
+  registerPartial(p.root, failed.run, failed.measurement)
+  p.write(failed.relative + '/result.json', error); recordLocal(p.root, failed.run, error)
+  proof(p, 'currentBusiness', 'scenario', 'merge-cycle', time + 20)
+  const owners = new Set([JSON.stringify([p.session.context.runId, p.session.context.simulatorId])])
+  const inspect = extra => partialFailureStatus(p.root, suite, environment, { ...partialRuns(p.root), ...extra })
+  const before = fs.readFileSync(path.join(failed.run, 'result.json'))
+  assert.ok(stages.every(key => inspect().failureTimes[key]))
+  const isolated = inspect({ preparationOwners: owners })
+  assert.ok(stages.every(key => isolated.failureTimes[key] === undefined))
+  assert.ok(isolated.failureTimes[compiler])
+  assert.ok(isolated.failureTimes[readback], '另一设备的数据回读失败仍约束业务，不作为物理准备故障丢弃')
+  assert.ok(isolated.failureTimes['case/' + ids[0]])
+  assert.equal(isolated.repairs.some(row => row.run === failed.run), false)
+  assert.deepEqual(fs.readFileSync(path.join(failed.run, 'result.json')), before)
+  assert.ok(readState(p.root).localAttempts[failed.relative])
+  const own = proof(p, 'ownNegative', 'case', ids[0], time + 30)
+  const ownError = { ...own.result, status: 'failed', failure: { required: [stages[0]] } }
+  registerPartial(p.root, own.run, own.measurement)
+  p.write(own.relative + '/result.json', ownError); recordLocal(p.root, own.run, ownError)
+  assert.equal(inspect({ preparationOwners: owners }).failureTimes[stages[0]], time + 31)
+  const snapshot = partialRuns(p.root)
+  snapshot.legacyFailures.push({ run: '/unknown-original', completedAt: time + 40, required: [stages[1]] })
+  assert.equal(partialFailureStatus(p.root, suite, environment, { ...snapshot, preparationOwners: owners })
+    .failureTimes[stages[1]], time + 40)
+  assert.throws(() => inspect({ preparationOwners: new Set() }), /归属/)
+})
 
 test('专项粒度：Swift 叶子、共享调用、全局常量和未知语法保守失效', () => {
   const leaf = swift.replace('print("cancel")', 'print("changed")')
@@ -552,7 +640,7 @@ test('导出类型 AST：基线解析依赖有界准备、拒绝私有源，安�
   prepareTrustedParser(p.root,{run,environment:{GH_TOKEN:'fixture-token',GITHUB_TOKEN:'fixture-token',PATH:'/fixture'}})
   assert.equal(calls.length,1)
   assert.deepEqual(calls[0].slice(0,2),['npm',['--prefix','app','ci','--ignore-scripts']])
-  assert.equal(calls[0][2].timeout,60000)
+  assert.equal(calls[0][2].timeout,14_390_000)
   assert.equal(calls[0][2].env.GH_TOKEN,undefined);assert.equal(calls[0][2].env.GITHUB_TOKEN,undefined)
   assert.throws(()=>prepareTrustedParser(p.root,{run:()=>{throw new Error('bounded install failure')}}),/bounded install failure/)
   p.write('app/package-lock.json',{packages:{bad:{resolved:'https://private.invalid/package.tgz'}}})
@@ -1386,6 +1474,60 @@ function capacityProof(p) {
   return {run,relative,result,context,value,measured,invocation}
 }
 
+test('Capacity 旧输入仅复用真实执行依赖相同的完整原件，各消费入口保留源码与失败校验',async t=>{
+  const descriptor=Object.getOwnPropertyDescriptor(process,'platform')
+  Object.defineProperty(process,'platform',{value:'darwin'})
+  try {
+    const p=fixture(t,true);makeHashable(p)
+    p.session.context.state='open';p.write(p.base+'/test-context.json',p.session.context)
+    const revision=p.commit(),item=capacityProof(p)
+    item.value.report.receipt.commit=revision
+    item.value.report.receipt.workingTree=false
+    p.write(item.relative+'/capacity-report.json',item.value.report)
+    const plan=createPlan(p.root,'scale-10000'),suite=plan.suites[0]
+    const directory=resultsDirectory(p.root,'.local/ios/tmp/ai-agent/ios-ci-originalcapacity',true)
+    p.write(path.relative(p.root,path.join(directory,'ci-plan.json')),plan)
+    await executeGroup(p.root,directory,'macos',{session:p.session.directory,command:async(_root,_program,args)=>{
+      if(args[1]==='debug'&&args[2]==='run')return'EVIDENCE='+item.run+'\n'
+      if(args[1]==='debug'&&args[2]==='suspend')return''
+      throw Error('unexpected native command')
+    }})
+    const original=fs.readFileSync(path.join(item.run,'capacity-report.json'))
+    const state=JSON.stringify(readState(p.root))
+    const check=()=>{
+      requireEvidence(p.root,item.run,inputHash(p.root),JSON.stringify(environment))
+      validateSuiteEvidence(p.root,directory,plan,suite,{reuse:true})
+    }
+    p.write(swiftFile,fs.readFileSync(path.join(p.root,swiftFile),'utf8')+'\n// unrelated UI repair\n')
+    p.write('scripts/tests/unrelated.test.mjs','// unrelated tool regression\n')
+    assert.notEqual(inputHash(p.root),item.measured.inputHash)
+    assert.doesNotThrow(check)
+    assert.deepEqual(fs.readFileSync(path.join(item.run,'capacity-report.json')),original)
+    assert.equal(JSON.stringify(readState(p.root)),state,'只读复用不重签原登记或清除失败')
+    for(const [file,value]of [
+      ['app/src/baseline.ts','export const baseline = 2'],
+      ['app/ios/App/CapacityTests/CapacityTests.swift','// changed capacity executor'],
+      ['scripts/lib/ios-scale-run.mjs','// changed runtime'],
+      ['config/ios-simulator-performance.json','{"changed":true}']
+    ]) {
+      const target=path.join(p.root,file),before=fs.existsSync(target)?fs.readFileSync(target):undefined
+      p.write(file,value)
+      assert.throws(check,undefined,file)
+      if(before)fs.writeFileSync(target,before);else fs.unlinkSync(target)
+    }
+    for(const changes of [{commit:'0'.repeat(40)},{workingTree:true},{sourceHash:'f'.repeat(64)}]) {
+      p.write(item.relative+'/capacity-report.json',{
+        ...item.value.report,receipt:{...item.value.report.receipt,...changes}})
+      assert.throws(check,undefined,JSON.stringify(changes))
+      fs.writeFileSync(path.join(item.run,'capacity-report.json'),original)
+    }
+    p.write(path.relative(p.root,item.invocation.run)+'/result.json',{
+      scope:'invocation',mode:'debug run',status:'failed',startedAt:900,finishedAt:3400,
+      ownerPid:item.invocation.ownerPid,cancelled:true})
+    assert.throws(check,undefined,'新失败外层不能由旧完整容量成功覆盖')
+  } finally {Object.defineProperty(process,'platform',descriptor)}
+})
+
 test('Capacity 入口按独立执行前登记及原始完整报告验收，不接受仅改请求/通过日志或损坏阶段',t=>{
   const p=fixture(t);makeHashable(p);const item=capacityProof(p)
   const check=()=>requireEvidence(p.root,item.run,inputHash(p.root),JSON.stringify(environment))
@@ -1787,4 +1929,62 @@ test('类静态块拥有独立 var 作用域：声明/表达式局部绑定不�
     p.write(file,source.replace('  const suffix',declaration+'\n  const suffix'))
     assert.throws(()=>assertCapacityDelegation(p.root),/透传边界/,declaration)
   }
+})
+
+test('四小时封装等价只读承接旧完整成功，未知策略和业务变化失效，较新失败继续拦截', t => {
+  const p = fixture(t, true)
+  fs.cpSync(path.join(repository, 'scripts/lib'), path.join(p.root, 'scripts/lib'), { recursive: true })
+  makeHashable(p)
+  const contract = fs.readFileSync(path.join(repository, 'scripts/lib/ios-success-path-compat.mjs'), 'utf8')
+  const table = JSON.parse(contract.split('const ceilingTransition = ')[1].split('\nconst ceilingPolicy')[0])
+  const policyFile = 'scripts/lib/ios-execution-policy.mjs'
+  const current = new Map()
+  for (const file of [...Object.keys(table), policyFile]) {
+    const text = fs.readFileSync(path.join(repository, file), 'utf8')
+    p.write(file, text); current.set(file, text)
+  }
+  const switchToOld = () => {
+    for (const [file, [blob]] of Object.entries(table)) {
+      const bytes = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repository, encoding: 'utf8' })
+      execFileSync('git', ['hash-object','-w','--stdin'], {cwd:p.root,input:bytes})
+      p.write(file, bytes)
+    }
+    fs.unlinkSync(path.join(p.root, policyFile))
+  }
+  switchToOld()
+  const oldInputs = caseMeasurements(p.root, ids)
+  const native = {kind:'full',mode:'ios-smoke'}, oldNative = suiteMeasurement(p.root,native)
+  const time = Date.now() - 2000
+  proof(p,'oldceiling','scenario','merge-cycle',time)
+  for (const [file, text] of current) p.write(file, text)
+  const reader = fs.readFileSync, exists = fs.existsSync
+  // These readers are reached through the capacity module's imports even on App/UI.
+  // Reconstruct their real prior bytes too; a fake producer-only tree missed this edge.
+  for (const file of ['scripts/ios-release.mjs', 'scripts/lib/ios-equivalent-evidence.mjs',
+    'scripts/lib/ios-ci-plan.mjs', 'scripts/lib/ios-release-build.mjs', 'scripts/lib/ios-success-path-compat.mjs']) {
+    const expected = execFileSync('git', ['show', '31b34fca1908d41943a392aef382001726cfa97e:' + file],
+      { cwd: repository, encoding: 'utf8' })
+    assert.equal(previousSuiteInput(p.root, native, 'transitive-reader:' + file,
+      () => fs.readFileSync(path.join(p.root, file), 'utf8')), expected, file)
+  }
+  for (const id of ids) assert.ok(equivalentCaseInputs(p.root, ids)[id].includes(oldInputs[id]), id)
+  assert.ok(equivalentSuiteInputs(p.root,native).includes(oldNative))
+  assert.equal(fs.readFileSync, reader); assert.equal(fs.existsSync, exists)
+  for (const [file, text] of [[policyFile, current.get(policyFile) + '\nunknown_policy()\n'],
+    ['scripts/lib/ios-processes.mjs', current.get('scripts/lib/ios-processes.mjs').replace("os.type() === 'Darwin'", 'true')],
+    ['scripts/lib/ios-process-launch.mjs', current.get('scripts/lib/ios-process-launch.mjs').replace('process.ppid !== owner', 'false')],
+    ['scripts/ios-release.mjs', current.get('scripts/ios-release.mjs') + '\nunknown_reader()\n'],
+    ['scripts/lib/ios-success-path-compat.mjs', current.get('scripts/lib/ios-success-path-compat.mjs') + '\nunknown_reader()\n'],
+    ['app/src/baseline.ts', 'export const baseline = 2']]) {
+    const original = fs.readFileSync(path.join(p.root, file), 'utf8')
+    p.write(file, text)
+    for (const id of ids) assert.ok(!equivalentCaseInputs(p.root,ids)[id].includes(oldInputs[id]), file)
+    p.write(file, original)
+  }
+  const latest = proof(p,'newceiling','case',ids[0],time+20)
+  const failure = {...latest.result,status:'failed',failure:{required:['case/'+ids[0]]}}
+  p.write(latest.relative+'/result.json',failure); recordLocal(p.root,latest.run,failure)
+  const snapshot = partialRuns(p.root)
+  assert.ok(partialFailureStatus(p.root,suite,environment,snapshot).failureTimes['case/'+ids[0]])
+  assert.ok(aggregatePartials(p.root,suite,environment,snapshot.rows).missingCases.includes(ids[0]))
 })

@@ -1,3 +1,4 @@
+import { createExecutionDeadline, roundBudgetMs, classifyFailure, executionTimeout } from './ios-execution-policy.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -18,8 +19,37 @@ import { errorMessage } from './ios-errors.mjs'
 import { assertBootStatus } from './ios-boot-proof.mjs'
 import { registerArtifact } from './ios-artifacts.mjs'
 import { readCommonChecks, validateCommonChecks, validateCommonReuse, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
+import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
+
+/** Bootstrap uses the same process cleanup and inherited deadline as test execution. */
+export async function prepareDependencies(root, { env = process.env, execute = runCommand } = {}) {
+  if (env.GITHUB_ACTIONS !== 'true' || !env.RUNNER_TEMP)
+    throw new Error('依赖准备入口仅用于 CI runner。')
+  const deadline = createExecutionDeadline(undefined, { env })
+  deadline.remaining()
+  const directory = fs.mkdtempSync(path.join(fs.realpathSync(env.RUNNER_TEMP), 'ai-agent-ios-dependencies-'))
+  const log = path.join(directory, 'npm.log')
+  try {
+    return await execute(root, 'npm', ['--prefix', 'app', 'ci', '--ignore-scripts'], log,
+      deadline.remaining(), { env: deadline.env })
+  } catch (error) {
+    try {
+      if (fs.existsSync(log)) {
+        const fd = fs.openSync(log, 'r')
+        try {
+          const size = fs.fstatSync(fd).size, bytes = Buffer.alloc(Math.min(size, 65536))
+          fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length)
+          process.stderr.write(bytes)
+        } finally { fs.closeSync(fd) }
+      }
+    } catch (diagnostic) {
+      throw new AggregateError([error, diagnostic], '依赖准备失败且日志读取失败。')
+    }
+    throw error
+  }
+}
 
 /** 计划和报告始终留在本项目 iOS 私有目录；拒绝符号链接和跨工作区结果目录。 */
 export function resultsDirectory(root, input, create = false) {
@@ -110,13 +140,11 @@ export async function executeGroup(root, directory, group, { command = runComman
   if (!Array.isArray(evidence) || evidence.length > 31 || new Set(evidence.map(p => path.resolve(root, p))).size !== evidence.length ||
       (evidence.length && (group !== 'macos' || !suites.some(s => s.kind === 'full'))))
     throw new Error('额外局部修复证据只用于本机完整原生入口，最多 31 份且不能重复。')
-  const budgetMs =
-    executionMatrix(plan).include.find((item) => item.group === group).timeout * 60_000
-  const remaining = () => {
-    const left = budgetMs - (performance.now() - groupStarted)
-    if (left <= 0) throw new Error('CI 执行组整轮超时，停止后续套件。')
-    return Math.ceil(left)
-  }
+  const deadline = createExecutionDeadline(roundBudgetMs)
+  const budgetMs = deadline.snapshot().budgetMs
+  const remaining = () => deadline.remaining()
+  const execute = (root, program, args, log, timeout, options) =>
+    command(root, program, args, log, Math.min(timeout ?? remaining(), remaining()), { ...options, env: deadline.env })
   if (group === 'macos' && process.platform !== 'darwin')
     throw new Error('macOS 专项必须在 macOS 执行。')
   if (borrowedSession && group!=='macos') throw new Error('仅 macOS 原生组可复用模拟器。')
@@ -153,21 +181,23 @@ export async function executeGroup(root, directory, group, { command = runComman
   const closeSession = async () => {
     if(!session || closeAttempted)return
     closeAttempted=true
+    // Only lifecycle cleanup may consume the reserved tail; it cannot start another test.
+    const left = Math.min(120_000, deadline.cleanupRemaining())
     await command(root,'bash',
       ['scripts/ios-app.sh','debug',borrowedSession?'suspend':'close','--session',session],
-      path.join(directory,'close-session.log'),
-      Math.max(1,Math.min(120_000,budgetMs-(performance.now()-groupStarted))))
+      path.join(directory,'close-session.log'), left,
+      {cleanupGraceMs:0, env:{...deadline.env,MYBILL_EXECUTION_STOP_AT:deadline.env.MYBILL_EXECUTION_DEADLINE}})
     session=undefined
   }
   const ensureSession = async () => {
     if (!session) {
       session = marker(
-        await command(
+        await execute(
           root,
           'bash',
           ['scripts/ios-app.sh', 'debug', 'create', '--boot','--after-boot',needsSession?'suspend':'close'],
           path.join(directory, 'create-session.log'),
-          Math.min(300_000, remaining())
+          remaining()
         ),
         'SESSION'
       )
@@ -207,12 +237,12 @@ export async function executeGroup(root, directory, group, { command = runComman
       let index = 0
       const exec = async (args) => {
         const log = path.join(dest, `command-${index++}.log`)
-        return command(
+        return execute(
           root,
           'bash',
           ['scripts/ios-app.sh', ...args],
           log,
-          Math.max(1, Math.min(remaining(), 2_700_000 - (performance.now() - started)))
+          remaining()
         )
       }
       try {
@@ -228,7 +258,7 @@ export async function executeGroup(root, directory, group, { command = runComman
           for (const name of ['boot-status.log'])
             fs.writeFileSync(path.join(dest,name),plainFile(path.join(directory,name)),{flag:'wx',mode:0o600})
         } else if (suite.kind === 'installation') {
-          await command(root,process.execPath,['scripts/ios-install-gate.mjs',path.join(directory,'install-input.json'),path.join(dest,'install-report.json')],path.join(dest,'install.log'),Math.min(120000,remaining()))
+          await execute(root,process.execPath,['scripts/ios-install-gate.mjs',path.join(directory,'install-input.json'),path.join(dest,'install-report.json')],path.join(dest,'install.log'),remaining())
         } else if (suite.kind === 'audit') {
           const report = await audit(root, { budgetMs: Math.min(120_000, remaining()) })
           fs.writeFileSync(path.join(dest, 'audit.json'), JSON.stringify(report, null, 2), {
@@ -238,14 +268,14 @@ export async function executeGroup(root, directory, group, { command = runComman
           if (report.status !== 'passed')
             throw new Error(`依赖审计发现 ${report.findings.length} 项已知漏洞。`)
         } else if (suite.kind === 'quality') {
-          await command(root, 'python3', ['scripts/lib/ios-security.py', 'quality'], path.join(dest, 'quality.log'), Math.min(180000, remaining()))
+          await execute(root, 'python3', ['scripts/lib/ios-security.py', 'quality'], path.join(dest, 'quality.log'), remaining())
         } else if (suite.kind === 'secrets') {
-          await command(
+          await execute(
             root,
             'bash',
             ['scripts/check-secrets.sh', ...(suite.name === 'secrets-history' ? ['--history'] : plan.range ? ['--base', plan.range.mergeBase ?? plan.range.base] : [])],
             path.join(dest, 'secrets.log'),
-            Math.min(300_000, remaining())
+            remaining()
           )
         } else {
           let proof
@@ -307,7 +337,7 @@ export async function executeGroup(root, directory, group, { command = runComman
             hash: digest(plainFile(path.join(dest, name))),
             role: 'command'
           })
-        if (performance.now() - started > 2_700_000) throw new Error('套件整轮超时。')
+        remaining()
         assertPlan(root, plan)
         // 执行组内即拒绝不完整报告，避免在已知缺口后继续启动其他专项；汇总仍独立复核。
         validateReports(root, dest, suite, receipt,plan)
@@ -327,6 +357,7 @@ export async function executeGroup(root, directory, group, { command = runComman
         receipt.status = 'failed'
         receipt.exit = 1
         receipt.error = errorMessage(e)
+        receipt.failureCategory = classifyFailure(e)
         throw e
       } finally {
         receipt.completedAt = Date.now()
@@ -338,15 +369,16 @@ export async function executeGroup(root, directory, group, { command = runComman
     error = e
   } finally {
     if (session && !closeAttempted) {
-      try { await closeSession() } catch (e) { error ??= e }
+      try { await closeSession() } catch (e) { error = error ? new AggregateError([error,e],'执行失败且会话收尾失败。') : e }
     }
-    if (performance.now() - groupStarted > budgetMs) error ??= new Error('CI 执行组整轮超时。')
+    if (performance.now() - groupStarted > budgetMs) error ??= executionTimeout('CI 执行组整轮超时。')
     writeJson(groupFile, {
       schema: 1,
       plan: plan.id,
       startedAt: groupStartedAt,
       status: error ? 'failed' : 'passed',
       error: error ? errorMessage(error) : undefined,
+      failureCategory: classifyFailure(error),
       budgetMs,
       durationMs: performance.now() - groupStarted
     })
@@ -526,24 +558,29 @@ function validateReports(root, directory, suite, receipt,plan) {
     commonRepairs = validateCommonReuse(root, result, phaseRaw)
     if (suite.mode === 'ios-build') assertEngineeringFailureBarrier(root, [result])
     assertModePhases(suite.mode, result.timings, phaseRaw)
-    const tests = result.timings.find((p) => p.coverage?.includes('check/app-tests'))
-    const scripts = result.timings.find((p) => p.coverage?.includes('check/script-tests'))
-    const vitest = JSON.parse(phaseRaw(tests?.report))
-    if (
-      vitest.success !== true ||
-      !(vitest.numTotalTests > 0) ||
-      vitest.numPassedTests !== vitest.numTotalTests ||
-      vitest.numFailedTests !== 0 ||
-      vitest.numPendingTests !== 0 || vitestTargets(vitest, root).failed.length > 0
-    )
-      throw new Error('App 单测报告为空或执行不完整。')
-    scriptSummary(phaseRaw(scripts?.log))
-    const coverage = result.timings.find(p => p.coverage?.includes('check/app-coverage'))
-    if (!coverage?.report) throw new Error('缺少覆盖率阶段报告。')
-    const parent = path.posix.dirname(coverage.report)
-    const checked = coverageReport(root,JSON.parse(phaseRaw(parent+'/coverage-final.json')),JSON.parse(phaseRaw(parent+'/coverage-summary.json')))
-    if (JSON.stringify(checked) !== JSON.stringify(JSON.parse(phaseRaw(coverage.report))))
-      throw new Error('覆盖率原报告与回执不符。')
+    if (suite.mode === 'ios-build' && result.timings.some(p => p.coverage?.includes('check/script-tests-macos'))) {
+      const scripts = result.timings.find(p => p.coverage?.includes('check/script-tests-macos'))
+      scriptSummary(phaseRaw(scripts?.log))
+    } else {
+      const tests = result.timings.find((p) => p.coverage?.includes('check/app-tests'))
+      const scripts = result.timings.find((p) => p.coverage?.includes('check/script-tests'))
+      const vitest = JSON.parse(phaseRaw(tests?.report))
+      if (
+        vitest.success !== true ||
+        !(vitest.numTotalTests > 0) ||
+        vitest.numPassedTests !== vitest.numTotalTests ||
+        vitest.numFailedTests !== 0 ||
+        vitest.numPendingTests !== 0 || vitestTargets(vitest, root).failed.length > 0
+      )
+        throw new Error('App 单测报告为空或执行不完整。')
+      scriptSummary(phaseRaw(scripts?.log))
+      const coverage = result.timings.find(p => p.coverage?.includes('check/app-coverage'))
+      if (!coverage?.report) throw new Error('缺少覆盖率阶段报告。')
+      const parent = path.posix.dirname(coverage.report)
+      const checked = coverageReport(root,JSON.parse(phaseRaw(parent+'/coverage-final.json')),JSON.parse(phaseRaw(parent+'/coverage-summary.json')))
+      if (JSON.stringify(checked) !== JSON.stringify(JSON.parse(phaseRaw(coverage.report))))
+        throw new Error('覆盖率原报告与回执不符。')
+    }
     if (suite.mode === 'ios-smoke') {
       assertPairedRecovery(result.timings, phaseRaw)
       const native = result.timings.find((p) => p.stage === 'test' && p.log?.endsWith('/test.log'))
@@ -555,6 +592,7 @@ function validateReports(root, directory, suite, receipt,plan) {
         throw new Error('原生 SQLite 实际执行不完整。')
     }
     if (suite.mode === 'ios-touch') {
+      validateTouchReuse(root, result)
       const logs = result.timings
         .filter((p) => p.stage === 'test')
         .map((p) => phaseRaw(p.log))
@@ -571,9 +609,15 @@ function validateReports(root, directory, suite, receipt,plan) {
       if (!item) throw new Error('缺少专项原始报告：'+name)
       return path.join(directory,item.path)
     }
-    validateScenario(root,suite.scenario,result,name=>plainFile(reportFor(name)).toString(),name=>readScaleCold(reportFor(name)))
-    if (selection('--scenario',suite.scenario,[]).scheme === 'Capacity')
+    if (selection('--scenario',suite.scenario,[]).scheme === 'Capacity') {
+      if (result.requested?.kind !== 'scenario' || result.requested.name !== suite.scenario)
+        throw new Error('容量实际执行规模与计划不符。')
+      // The shared original reader verifies source projection AND every raw metric/window.
+      // Archived files must match it byte-for-byte; do not also compare unrelated current UI sources.
       assertOriginalPartial(root,directory,receipt,result)
+    } else {
+      validateScenario(root,suite.scenario,result,name=>plainFile(reportFor(name)).toString(),name=>readScaleCold(reportFor(name)))
+    }
   }
   if (suite.kind === 'ui') {
     const kind = suite.case ? 'case' : 'scenario'

@@ -554,14 +554,8 @@ export function artifactProtection(root) {
   return protectionRoots(root, index.records, obsoleteSuccesses(root, index.records))
 }
 
-export function planArtifactCleanup(root, { now = Date.now(), pressure = false } = {}) {
-  const policy = artifactPolicy(root), index = load(root), obsolete = obsoleteSuccesses(root, index.records)
-  const { references, hard } = protectionRoots(root, index.records, obsolete)
-  const rows = [], warnings = [], until = Date.now() + 5000
-  const failureFile = path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json')
-  const failures = fs.existsSync(failureFile) ? Object.values(plain(failureFile).localFailures ?? {}) : []
-  // Known legacy locations count toward budgets but are never silently adopted for deletion.
-  const known = new Set(index.records.filter(r => r.state !== 'deleted').map(r => r.path))
+// Discovery counts known legacy locations without adopting them or authorizing deletion.
+function legacyLocations(root, known) {
   const legacy = []
   for (const relative of ['.local/ios/DerivedData', '.local/ios/SourcePackages']) {
     if (!known.has(relative) && fs.existsSync(path.join(root, relative))) legacy.push({ path: relative, kind: 'cache' })
@@ -574,7 +568,17 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
     const cache = relative + '/DerivedData'
     if (!known.has(cache) && fs.existsSync(path.join(root, cache))) legacy.push({ path: cache, kind: 'cache' })
   }
-  for (const row of legacy) {
+  return legacy
+}
+
+export function planArtifactCleanup(root, { now = Date.now(), pressure = false } = {}) {
+  const policy = artifactPolicy(root), index = load(root), obsolete = obsoleteSuccesses(root, index.records)
+  const { references, hard } = protectionRoots(root, index.records, obsolete)
+  const rows = [], warnings = [], until = Date.now() + 5000
+  const failureFile = path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json')
+  const failures = fs.existsSync(failureFile) ? Object.values(plain(failureFile).localFailures ?? {}) : []
+  const known = new Set(index.records.filter(r => r.state !== 'deleted').map(r => r.path))
+  for (const row of legacyLocations(root, known)) {
     const absolute = ownedPath(root, row.path), stat = fs.lstatSync(absolute)
     index.records.push({ ...row, id: 'legacy:' + row.path, state: 'ready', usedAt: now,
       ino: stat.ino, dev: stat.dev, pinned: true, legacy: true })
@@ -781,13 +785,44 @@ export function assertArtifactSpace(root, { estimateBytes = 0, release = false, 
   if (free < Math.max(policy.minimumFreeGiB * GiB, estimateBytes + policy.reserveGiB * GiB))
     throw new Error('可用空间不足，停止新增大构建；未删除保护对象。')
   if (!release && !createSession) return
-  const plan = planArtifactCleanup(root)
-  if (release && plan.releaseBytes + estimateBytes >= policy.releaseStopGiB * GiB) throw new Error('候选及正式制品达到归档上限，请先人工迁移；旧安装包保留。')
-  if (createSession && plan.rows.filter(r => r.kind === 'session' && r.state !== 'retiring').length >= policy.session.maxCount)
+  // Admission never deletes: unrelated report graphs must not be a prerequisite.
+  // Still reject incomplete identities/measurements; never treat an unknown size as zero.
+  let sessionCount = 0, sessionBytes = 0, releaseBytes = 0
+  if (createSession) {
+    const index = load(root), until = Date.now() + 5000
+    const known = new Set(index.records.filter(r => r.state !== 'deleted').map(r => r.path))
+    const sessions = [...index.records.filter(r => r.state !== 'deleted' && r.kind === 'session'),
+      ...legacyLocations(root, known).filter(r => r.kind === 'session')]
+    for (const row of sessions) {
+      if (!validLocation(row.path, 'session') || row.state === 'retiring') throw new Error('会话归属或回收状态未完成，停止新增。')
+      const absolute = ownedPath(root, row.path), actual = fs.lstatSync(absolute)
+      if (row.ino !== undefined && (actual.ino !== row.ino || actual.dev !== row.dev)) throw new Error('会话产物身份变化，停止新增。')
+      const context = plain(path.join(absolute, 'test-context.json'))
+      if (context.kind !== 'ios-debug' || context.appId !== 'com.mybill.offline' ||
+          !['open', 'closed'].includes(context.state) || !uuid.test(context.simulatorId ?? '') ||
+          !uuid.test(context.runId ?? '') || context.name !== '我的账单调试-' + context.runId)
+        throw new Error('模拟器归属不符，停止新增。')
+      if (context.state === 'closed') continue
+      sessionCount++
+      const device = path.join(os.homedir(), 'Library/Developer/CoreSimulator/Devices', context.simulatorId)
+      if (fs.existsSync(device)) {
+        if (fs.realpathSync(device) !== device) throw new Error('模拟器数据目录含链接，停止新增。')
+        sessionBytes += size(device, until)
+      }
+    }
+  }
+  if (release) for (const kind of ['releases', 'candidates']) {
+    const directory = path.join(root, '.local/ios', kind)
+    if (!fs.existsSync(directory)) continue
+    if (fs.realpathSync(directory) !== directory) throw new Error('制品目录含链接，停止新增。')
+    releaseBytes += size(directory, Date.now() + 5000)
+  }
+  if (release && releaseBytes + estimateBytes >= policy.releaseStopGiB * GiB) throw new Error('候选及正式制品达到归档上限，请先人工迁移；旧安装包保留。')
+  if (createSession && sessionCount >= policy.session.maxCount)
     throw new Error('受管会话达到数量上限，请复用或关闭闲置会话。')
-  if (createSession && plan.rows.filter(r => r.kind === 'session').reduce((n, row) => n + row.bytes, 0) >= policy.session.limitGiB * GiB)
-    throw new Error('受管模拟器数据达到容量预算，请复用现有会话；不删除受保护设备。')
-  return plan
+  if (createSession && sessionBytes >= policy.session.limitGiB * GiB)
+    throw new Error(`受管模拟器数据达到容量预算（实际 ${(sessionBytes / GiB).toFixed(2)} GiB，上限 ${policy.session.limitGiB} GiB），请复用现有会话；不删除受保护设备。`)
+  return { sessionCount, sessionBytes, releaseBytes }
 }
 
 /** Daily maintenance is lazy, local and serialized; no background service or remote deletion. */

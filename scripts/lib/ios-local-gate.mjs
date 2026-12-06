@@ -10,7 +10,8 @@ import { standaloneCompilerProofs, compilerStageRepairs } from './ios-compiler-p
 export { standaloneCompilerProofs, compilerStageRepairs }
 import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import { aggregatePartials, partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
-import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs, formalUiPreparation } from './ios-ui-preparation-proofs.mjs'
+import { selection } from './ios-debug.mjs'
+import { uiPreparationStages, uiPreparationProofs, uiPreparationRepairs, formalUiPreparation, formalUiInstallations } from './ios-ui-preparation-proofs.mjs'
 
 /** Only call after validateSuiteEvidence has checked the sealed original and its actual stage logs.
  * Full Shell reports expose coverage on timings; partial reports additionally declare covered targets.
@@ -49,12 +50,14 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     const paths = read(path.resolve(root, input))
     if (!Array.isArray(paths) || paths.some(p => typeof p !== 'string')) throw new Error('本地证据清单必须为结果目录数组。')
     const directories = paths.map(p => resultsDirectory(root, p))
-    const snapshot = reuse && required.length ? partialRuns(root) : { rows: [], errors: [], legacyFailures: [] }
+    const groups = required.filter(suite => suite.kind === 'ui').map(suite =>
+      selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases)
+    const snapshot = reuse && required.length ? partialRuns(root, { groups }) : { rows: [], errors: [], legacyFailures: [] }
     const partials = snapshot.rows
     if (snapshot.errors.length) report.isolatedEvidence = snapshot.errors
     const environment = reuse && required.length && (directories.length || partials.length || snapshot.legacyFailures.length) ? readEnvironment() : undefined
     if (new Set(directories).size !== directories.length || directories.includes(directory)) throw new Error('本地证据目录重复或引用自身。')
-    const definitions = new Map(), compilerProofs = [], suiteOwners = new Map(), preparationCache = new Map()
+    const definitions = new Map(), compilerProofs = [], suiteOwners = new Map(), originals = new Map(), preparationCache = new Map()
     let currentInputs
     try { currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
     if (reuse && required.length) compilerProofs.push(...standaloneCompilerProofs(root, currentInputs, environment))
@@ -80,6 +83,7 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
             if (receipt.startedAt <= (barriers[suite.name] ?? 0)) throw new Error('旧成功不能覆盖后续失败。')
             const primary = receipt.reports.find(r => r.primary && r.role === 'primary')
             const original = primary && read(path.join(evidence,suite.name,primary.path))
+            originals.set(suite.name, original)
             if (suite.kind === 'ui' && original?.runId && original?.simulatorId)
               suiteOwners.set(suite.name, JSON.stringify([original.runId, original.simulatorId]))
             const stageProofs = measuredStageProofs(suite, original)
@@ -126,9 +130,16 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
       // pretending to repair an old device or transplanting its business baseline.
       const { stages: stageProofs, repairs: formalPreparation } = formalUiPreparation(
         actual?.stageProofs, preparationProofs.proofs, actual && suiteOwners.get(suite.name))
+      if (reuse && suite.kind === 'ui' && actual) {
+        const installed = formalUiInstallations(root, currentInputs, environment, partials, snapshot.caseInputs,
+          originals.get(suite.name), actual.startedAt)
+        Object.assign(stageProofs, installed.stages)
+        formalPreparation.push(...installed.repairs)
+      }
       const failure = uiPreparationRepairs(compilerStageRepairs(
         partialFailureStatus(root, suite, environment ?? { unverified: true },
-          environment ? snapshot : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
+          environment ? { ...snapshot, ...(suite.kind === 'ui' && owners.size ? { preparationOwners: owners } : {}) }
+            : { rows: [], legacyFailures: [] }), compilerProofs, currentInputs),
         suite.kind === 'ui' ? preparationProofs.proofs : [], currentInputs,
         suite.kind === 'ui' ? preparationProofs.barriers : {},
         suite.kind === 'ui' ? preparationProofs.failures : {})

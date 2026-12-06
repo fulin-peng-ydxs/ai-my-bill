@@ -1,3 +1,4 @@
+import { roundBudgetMs, executionTimeout, classifyFailure } from './lib/ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -23,6 +24,7 @@ import {
   sourceHash
 } from './lib/ios-debug.mjs'
 import {
+  readState,
   verificationHash,
   inputHash,
   requireEvidenceSet,
@@ -42,6 +44,7 @@ import {
   needsPhaseRepair,
   selectedCoverage
 } from './lib/ios-verification.mjs'
+import { readTouchResume } from './lib/ios-touch-checkpoints.mjs'
 
 import { checkNames, checkDefinition } from './lib/ios-checks.mjs'
 import { captureCommonChecks, restoreCommonChecks, hasCommonCheckStages, registerEngineering } from './lib/ios-common-checks.mjs'
@@ -97,7 +100,7 @@ async function command(
   args,
   {
     log,
-    timeout = 300_000,
+    timeout = roundBudgetMs,
     accept = [0],
     input,
     inherit = false,
@@ -107,7 +110,7 @@ async function command(
     onStarted
   } = {}
 ) {
-  if (interrupted) throw new Error(`已取消：${interrupted}`)
+  if (interrupted) throw Object.assign(new Error(`已取消：${interrupted}`), {code:'IOS_CANCELLED'})
   const simctlArgs=program==='xcrun' && args[0]==='simctl' ? args.slice(1) : undefined
   if(simctlArgs && simctlExecution) {
     program=simctlExecution.program
@@ -161,7 +164,7 @@ async function command(
       timer = setTimeout(() => {
         timedOut = true
         stop(
-          new Error(
+          executionTimeout(
             remaining <= timeout
               ? '整轮执行超时（包含工具链前置检查），停止并保留证据。'
               : `${program} 超过执行预算，停止并保留失败证据。`
@@ -201,6 +204,7 @@ async function command(
       }
     }
     if (observationError) throw observationError
+    if (interrupted) throw Object.assign(new Error(`已取消：${interrupted}`), {code:'IOS_CANCELLED'})
     // common/touch 可以在已完成门禁后正常提前 exit；仅此类成功退出允许输入端 EPIPE。
     if (interrupted || timedOut || (inputError && inputError.code !== 'EPIPE') || !accept.includes(status)) {
       throw new Error(
@@ -279,7 +283,7 @@ async function nativeToolchain() {
 async function tracked(run, stage, coverage, program, args, options = {}) {
   startPhase(run, { stage, coverage, log: options.log, report: options.report, scenario: options.scenario,
     testCaseMs: options.testCaseMs })
-  return command(program, args, { ...options, timeout: options.timeout ?? budgets[stage] ?? 900_000 })
+  return command(program, args, { ...options, timeout: options.timeout ?? budgets[stage] ?? roundBudgetMs })
 }
 
 async function runCheck(args) {
@@ -345,12 +349,14 @@ async function runCheck(args) {
     result.status = 'passed'
   } catch (error) {
     result.error = errorMessage(error)
+    result.failureCategory = classifyFailure(error)
     result.cancelled = Boolean(interrupted)
     result.failure = failureDetails({ run, root })
     if (name === 'app-tests') {
       const parsed = readVitest(selected.report, root)
       // 未命中与纯取消是执行缺口，不伪装成新出现的业务失败来解锁完整重跑。
       if (!parsed.failed.length) result.failure.observed = false
+      else { error.code ??= 'IOS_FUNCTIONAL_FAILED'; result.failureCategory = classifyFailure(error) }
     }
     throw error
   } finally {
@@ -473,7 +479,7 @@ async function runPartial(session, selected, toolchain, requested) {
     if (invocation) invocation.phase = 'execution'
     result.verificationHash = verificationHash(root, toolchain)
     phaseObserver = observeFull({ run, root, evidenceRoot: temporary },
-      { limits: { ...budgets, testCase: selected.testCaseMs ?? budgets.testCase } })
+      { limits: { ...budgets, testCase: budgets.testCase } })
     if (selected.recoveryPhases) {
       writeJson(path.join(run, 'active.json'), {
         ownerPid: process.pid,
@@ -485,7 +491,7 @@ async function runPartial(session, selected, toolchain, requested) {
       await command('bash', ['-s', '--', 'ios-recovery'], {
         input: script,
         log: path.join(run, 'test.log'),
-        timeout: 900_000,
+        timeout: roundBudgetMs,
         env: {
           ...process.env,
           MYBILL_FULL_SESSION: session.directory,
@@ -527,7 +533,7 @@ async function runPartial(session, selected, toolchain, requested) {
     if (selected.scheme === 'Capacity' && selected.capacity) {
       const { runScaleSimulator,readScaleCold } = await import('./lib/ios-scale-run.mjs')
       const scale = await runScaleSimulator({ root,run,session,selected,toolchain,command,tracked,prepareBuild })
-      if (interrupted) throw new Error(`已取消：${interrupted}`)
+      if (interrupted) throw Object.assign(new Error(`已取消：${interrupted}`), {code:'IOS_CANCELLED'})
       if (verificationHash(root, toolchain) !== result.verificationHash) throw new Error('容量执行期间输入变化。')
       // 校验与最终回执消费同一份已结束阶段；不能等 finally 才补 timings。
       const timings = finishPhases(run)
@@ -539,7 +545,7 @@ async function runPartial(session, selected, toolchain, requested) {
           name => fs.readFileSync(path.join(run,name),'utf8'),name => readScaleCold(path.join(run,name)))
       }
       // 共享对账通过后才发布成功；校验失败保持初始 failed，不留下局部绿色。
-      if (interrupted) throw new Error(`已取消：${interrupted}`)
+      if (interrupted) throw Object.assign(new Error(`已取消：${interrupted}`), {code:'IOS_CANCELLED'})
       deadline?.remaining()
       result = candidate
       console.log('容量局部观测通过；模拟器不计作真机容量验收。')
@@ -690,14 +696,14 @@ async function runPartial(session, selected, toolchain, requested) {
           '-test-timeouts-enabled',
           'YES',
           '-maximum-test-execution-time-allowance',
-          String((selected.testCaseMs ?? budgets.testCase) / 1000),
+          String((budgets.testCase) / 1000),
           '-collect-test-diagnostics',
           'never',
           ...selected.cases.map((name) => '-only-testing:' + name),
           '-resultBundlePath',
           path.join(run, 'test.xcresult')
         ],
-        { log: testLog, timeout: 900_000, scenario: selected.scenario }
+        { log: testLog, timeout: roundBudgetMs, scenario: selected.scenario }
       )
     } catch (error) { testFailure = error }
     if (selected.fixture?.startsWith('data-')) {
@@ -771,6 +777,7 @@ async function runPartial(session, selected, toolchain, requested) {
     console.log(`局部验证通过（${selected.cases.length} 项，不能替代完整验收）；保留本轮模拟器供下一次调试。`)
   } catch (error) {
     result.error = errorMessage(error)
+    result.failureCategory = classifyFailure(error)
     result.cancelled = Boolean(interrupted)
     result.failure = failureDetails({ run, root }, phaseObserver?.failedCases)
     throw error
@@ -799,7 +806,7 @@ async function main(args) {
       )
     for (let i = 1; i < args.length; i += 2) {
       if (
-        !['--session', '--from', '--common-from'].includes(args[i]) ||
+        !['--session', '--from', '--common-from', '--resume-from'].includes(args[i]) ||
         !args[i + 1] ||
         (args[i] !== '--from' && Object.hasOwn(options, args[i]))
       )
@@ -811,6 +818,8 @@ async function main(args) {
       throw new Error('完整验收前必须先通过局部验证，并用 --from RUN_DIRECTORY 指定成功证据。')
     if (!guarded && (evidencePaths.length || options['--session'])) throw new Error('工程入口不接受设备或局部过滤。')
     const session = options['--session'] ? readSession(temporary, options['--session']) : undefined
+    if (options['--resume-from'] && (args[0] !== 'ios-touch' || !session))
+      throw new Error('--resume-from 仅用于同一受管会话的完整触摸续验。')
     const scriptPath = path.join(root, 'scripts/lib/ios-app-full.sh')
     const script = fs.readFileSync(scriptPath, 'utf8')
     // Shell 会逐段读取脚本；用校验后的不可变输入，避免运行中编辑文件造成偏移/解析错误。
@@ -818,6 +827,9 @@ async function main(args) {
     const toolchain = guarded ? await nativeToolchain() : undefined
     const fingerprint = guarded ? verificationHash(root, toolchain) : undefined
     const evidence = guarded ? requireEvidenceSet(root, evidencePaths, inputHash(root), toolchain) : undefined
+    const touchResume = options['--resume-from']
+      ? readTouchResume(root, options['--resume-from'], session.directory, fingerprint, toolchain)
+      : undefined
     const attempt = guarded
       ? beginFull(root, args[0], evidence, fingerprint, process.pid, {
           inputHash: inputHash(root),
@@ -830,6 +842,14 @@ async function main(args) {
           startedAt: Date.now(),
           run: ownedTemporary(temporary, 'ios-command-')
         }
+    if (touchResume) {
+      attempt.touchResume = touchResume
+      const state = readState(root)
+      state.attempts[args[0]] = attempt
+      state.history = state.history.map(row => row.run === attempt.run ? attempt : row)
+      writeJson(path.join(temporary, 'ios-verification-state.json'), state)
+      writeJson(path.join(attempt.run, 'result.json'), attempt)
+    }
     if (guarded && retentionEnabled) {
       const relative = path.relative(root, attempt.run)
       artifactIds.push(registerArtifact(root, relative, { kind: 'log', input: artifactInput }))
@@ -878,6 +898,7 @@ async function main(args) {
     } catch (error) {
       if (guarded) finishFull(root, attempt, error, observer.failedCases)
       else attempt.error = errorMessage(error)
+      attempt.failureCategory = classifyFailure(error)
       throw error
     } finally {
       if (!guarded) {
@@ -1032,9 +1053,16 @@ async function main(args) {
       const signal = interrupted
       const validationDeadline = deadline
       const validationGraceMs = terminationGraceMs
+      let cleanupBudget
+      try { cleanupBudget = Math.min(10_000, validationDeadline?.cleanupRemaining() ?? 10_000) }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], '创建失败且整轮已截止，保留归属材料。') }
       interrupted = undefined
       // 失败补偿单独最多 10 秒，不能延长验证预算。
-      deadline = createDeadline(10_000)
+      deadline = createDeadline(cleanupBudget, { env: {} })
+      const validationEnvironment = process.env.MYBILL_EXECUTION_DEADLINE
+      const validationStop = process.env.MYBILL_EXECUTION_STOP_AT
+      process.env.MYBILL_EXECUTION_DEADLINE = deadline.env.MYBILL_EXECUTION_DEADLINE
+      process.env.MYBILL_EXECUTION_STOP_AT = deadline.env.MYBILL_EXECUTION_STOP_AT
       terminationGraceMs = 0
       try {
         const devices = Object.values((await inventory()).devices)
@@ -1050,6 +1078,10 @@ async function main(args) {
       } finally {
         interrupted = signal
         deadline = validationDeadline
+        if (validationEnvironment === undefined) delete process.env.MYBILL_EXECUTION_DEADLINE
+        else process.env.MYBILL_EXECUTION_DEADLINE = validationEnvironment
+        if (validationStop === undefined) delete process.env.MYBILL_EXECUTION_STOP_AT
+        else process.env.MYBILL_EXECUTION_STOP_AT = validationStop
         terminationGraceMs = validationGraceMs
       }
       throw error
@@ -1127,6 +1159,8 @@ try {
     if (mode !== 'debug' || args[1] !== 'list') {
       const budget = totalBudgetFor(mode)
       deadline = createDeadline(budget)
+      process.env.MYBILL_EXECUTION_DEADLINE = deadline.env.MYBILL_EXECUTION_DEADLINE
+      process.env.MYBILL_EXECUTION_STOP_AT = deadline.env.MYBILL_EXECUTION_STOP_AT
       invocation = {
         scope: 'invocation',
         ownerPid: process.pid,
@@ -1147,7 +1181,7 @@ try {
         const cacheInputs = builds ? ['.local/ios/DerivedData', '.local/ios/SourcePackages'] :
           packagedResources ? ['.local/ios/DerivedData'] : []
         artifactLeases.push(...leaseArtifactInputs(root, [...cacheInputs,
-          ...args.flatMap((argument, index) => ['--from', '--common-from'].includes(argument) && args[index + 1]
+          ...args.flatMap((argument, index) => ['--from', '--common-from', '--resume-from'].includes(argument) && args[index + 1]
             ? [path.relative(root, path.resolve(args[index + 1]))] : []),
           ...(args.includes('--session') ? [path.relative(root, path.resolve(args[args.indexOf('--session') + 1]))] : [])]))
         // Maintenance failures cannot turn an executed test into success or hide its primary failure.
@@ -1173,6 +1207,7 @@ try {
   if (invocation) {
     invocation.status = 'failed'
     invocation.error = errorMessage(error)
+    invocation.failureCategory = classifyFailure(error)
     invocation.cancelled = Boolean(interrupted)
   }
   console.error(errorMessage(error))

@@ -1,5 +1,6 @@
+import { performance } from 'node:perf_hooks'
 import { localGate } from '../lib/ios-local-gate.mjs'
-import { automaticLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef } from '../lib/ios-local-delivery.mjs'
+import { automaticLocalGate, prepareLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef } from '../lib/ios-local-delivery.mjs'
 import { manualRequirement } from '../lib/ios-manual-acceptance.mjs'
 import { registryBlock, registryDocumentation } from '../lib/ios-ci-docs.mjs'
 import { generateKeyPairSync, sign } from 'node:crypto'
@@ -15,24 +16,35 @@ import {
   createPlan,
   digest,
   assertPlan,
+  assertMeasuredPlan,
   registry,
   selectSuites,
   changedPaths
 } from '../lib/ios-ci-plan.mjs'
 import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
-  aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
+  aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence, prepareDependencies } from '../lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
 import { audit, auditDependencies, swiftLock } from '../lib/ios-audit.mjs'
 import { assertScriptReport, assertModePhases, requiredModePhases } from '../lib/ios-test-reports.mjs'
 import { checkDefinition, scriptTestFiles } from '../lib/ios-checks.mjs'
 import { requireEvidence, inputHash, controlInputs } from '../lib/ios-verification.mjs'
-import { processCleanup, finishCleanup, descendantGroups } from '../lib/ios-processes.mjs'
+import { processCleanup, finishCleanup, descendantGroups, spawnManaged } from '../lib/ios-processes.mjs'
 import { commandScope } from '../lib/ios-process-scope.mjs'
 import { resolveSimctl } from '../lib/ios-simctl.mjs'
 import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+
+test('完整触摸复用保护整个测试工程，UI 变化不使无关完整原生结果失效', t => {
+  const p = fixture(t)
+  const touch = prepare(p, 'touch', 'touch-scope'), native = prepare(p, 'native-sqlite', 'native-scope')
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, touch.plan, 'touch'))
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, native.plan, 'native-sqlite'))
+  fs.appendFileSync(path.join(p.root, 'app/ios/App/UITests/DictionaryTouchTests.swift'), '\n// Changed UI test input\n')
+  assert.throws(() => assertMeasuredPlan(p.root, touch.plan, 'touch'), /完整触摸/)
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, native.plan, 'native-sqlite'))
+})
 
 test('最终汇总复用完整专项且保留原时间、原件和终态绑定', async t => {
   const p = fixture(t), original = prepare(p, 'secrets', 'original')
@@ -968,7 +980,7 @@ test('启动归属和构建消费回归由常规 CI 自动发现，远端仍不�
     assert.ok(files.includes(file),file)
   for(const name of ['scripts','scripts-macos']) {
     assert.equal(r.suites[name].kind,'check')
-    assert.equal(r.suites[name].check,'script-tests')
+    assert.equal(r.suites[name].check, name === 'scripts-macos' ? 'script-tests-macos' : 'script-tests')
   }
   const selected=selectSuites(r,'pull-request',['scripts/lib/ios-verification.mjs','scripts/lib/ios-local-gate.mjs'])
   for(const name of ['scripts','scripts-macos'])assert.ok(selected.some(s=>s.name===name))
@@ -981,11 +993,16 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
   const planning = workflow.slice(workflow.indexOf('\n  plan:'), workflow.indexOf('\n  checks:'))
   const execution = workflow.slice(workflow.indexOf('\n  checks:'), workflow.indexOf('\n  local_evidence:'))
   const result = workflow.slice(workflow.indexOf('\n  result:'))
-  assert.match(planning, /if: steps\.request\.outputs\.profile != 'dependency-audit'\n        run: npm --prefix app ci --ignore-scripts/)
-  assert.match(execution, /if: needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm --prefix app ci --ignore-scripts/)
-  assert.match(result, /if: needs\.plan\.result == 'success' && needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm --prefix app ci --ignore-scripts/)
-  assert.ok(planning.indexOf('npm --prefix app ci --ignore-scripts') < planning.indexOf('npm run ci:ios-app -- prepare'))
-  assert.ok(result.indexOf('npm --prefix app ci --ignore-scripts') < result.indexOf('npm run ci:ios-app -- result'))
+  const receipt = workflow.slice(workflow.indexOf('\n  local_evidence:'), workflow.indexOf('\n  result:'))
+  assert.match(receipt, /needs: plan/)
+  assert.match(receipt, /MYBILL_EXECUTION_DEADLINE: \$\{\{ needs.plan.outputs.deadline \}\}/)
+  assert.match(result, /name: Inherit verification deadline\n        if: needs.plan.result == 'success'/)
+  assert.match(result, /MYBILL_EXECUTION_DEADLINE=\$IOS_EXECUTION_DEADLINE/)
+  assert.match(planning, /if: steps\.request\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.match(execution, /if: needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.match(result, /if: needs\.plan\.result == 'success' && needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.ok(planning.indexOf('npm run ci:ios-app -- dependencies') < planning.indexOf('npm run ci:ios-app -- prepare'))
+  assert.ok(result.indexOf('npm run ci:ios-app -- dependencies') < result.indexOf('npm run ci:ios-app -- result'))
   const request = planning.match(/node --input-type=module <<'NODE'\n([\s\S]*?)\n          NODE/)?.[1]
   assert.ok(request)
   p.write('scripts/lib/ios-ci.mjs', fs.readFileSync(path.join(repository, 'scripts/lib/ios-ci.mjs'), 'utf8'))
@@ -1006,6 +1023,39 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
     assert.equal(actual.status, 0, actual.stderr)
     assert.equal(fs.readFileSync(output, 'utf8'), `profile=${profile}\n`, name)
   }
+})
+
+test('CI依赖准备共享剩余时间，过期不启动，失败日志与主因保留', async t => {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-agent-ci-dependencies-test-')))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const env = { GITHUB_ACTIONS: 'true', RUNNER_TEMP: directory,
+    MYBILL_EXECUTION_DEADLINE: String(Date.now() + 30000), MYBILL_EXECUTION_STOP_AT: String(Date.now() + 20000) }
+  let called = 0
+  const output = await prepareDependencies(repository, { env, execute: async (root, program, args, log, timeout, options) => {
+    called++
+    assert.equal(root, repository)
+    assert.equal(program, 'npm')
+    assert.deepEqual(args, ['--prefix', 'app', 'ci', '--ignore-scripts'])
+    assert.ok(timeout > 0 && timeout <= 20000)
+    assert.equal(options.env.MYBILL_EXECUTION_DEADLINE, env.MYBILL_EXECUTION_DEADLINE)
+    assert.equal(options.env.MYBILL_EXECUTION_STOP_AT, env.MYBILL_EXECUTION_STOP_AT)
+    fs.writeFileSync(log, 'installed locked dependencies')
+    return 'prepared'
+  } })
+  assert.equal(output, 'prepared')
+  await assert.rejects(prepareDependencies(repository, { env: { GITHUB_ACTIONS:'true', RUNNER_TEMP:directory,
+    MYBILL_EXECUTION_DEADLINE:'1' }, execute: async () => { called++ } }), { code:'IOS_EXECUTION_TIMEOUT' })
+  assert.equal(called, 1)
+  t.mock.method(process.stderr, 'write', () => true)
+  const primary = Object.assign(new Error('bootstrap canceled'), {code:'IOS_CANCELLED'})
+  let failedLog
+  await assert.rejects(prepareDependencies(repository, { env, execute: async (_root, _program, _args, log) => {
+    failedLog = log; fs.writeFileSync(log, 'original bootstrap details'); throw primary
+  } }), error => error === primary)
+  assert.equal(fs.readFileSync(failedLog, 'utf8'), 'original bootstrap details')
+  await assert.rejects(prepareDependencies(repository, { env, execute: async (_root, _program, _args, log) => {
+    fs.mkdirSync(log); throw primary
+  } }), error => error instanceof AggregateError && error.errors[0] === primary && error.errors.length === 2)
 })
 
 test('干净检出的 AST 计划在安装解析器后必须重新生成，准备后跨进程对账一致', t => {
@@ -1041,7 +1091,7 @@ test('CI 命令超时终止子进程并保留失败，不能被空输出记为�
     started = Date.now()
   await assert.rejects(
     runCommand(p.root, process.execPath, ['-e', 'setInterval(()=>{},1000)'], log, 50),
-    /失败或取消/
+    { code: 'IOS_EXECUTION_TIMEOUT' }
   )
   assert.ok(Date.now() - started < 3000)
   assert.ok(fs.existsSync(log))
@@ -1204,28 +1254,36 @@ test('CI 取消后新补偿组仍归外层清理，登记前后中断不放行�
     const sentinelEnded = new Promise((resolve) => sentinel.once('close', resolve))
     try {
       for (const mode of ['timeout', 'SIGTERM', 'slow-preflight', 'seal-failure',
-        'before-publish', 'after-publish', 'bind-failure']) {
+        'before-publish', 'before-publish-node', 'after-publish', 'bind-failure']) {
         await t.test(mode, async (t) => {
           const p = processFixture(t), initial = path.join(p.root, 'initial.json'), late = path.join(p.root, 'late.pid')
           const gate = path.join(p.root, 'gate.json'), sealFailure = path.join(p.root, 'seal-failure.json')
           const workerResult = path.join(p.root, 'worker-result.json')
           const executionBudget = mode === 'timeout' ? 5000 : 10000
-          const xcrun = p.write('bin/xcrun', `#!${process.execPath}
-const fs=require('node:fs'),a=process.argv.slice(2);
-if(a[0]==='--find')console.log('/controlled/sdk/usr/bin/simctl');
-else if(a[0]==='--sdk'){${mode === 'slow-preflight' ? 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,650);' : ''}console.log('27.0')}
-else if(a[2]==='runtimes')console.log(JSON.stringify({runtimes:[{identifier:'com.apple.CoreSimulator.SimRuntime.iOS-27-0',isAvailable:true,buildversion:'TEST'}]}));
-else if(a[1]==='create'){fs.writeFileSync(${JSON.stringify(initial)},JSON.stringify({pid:process.pid,parent:process.ppid}));setInterval(()=>{},1000)}
-else if(a[2]==='devices'){process.on('SIGTERM',()=>{});fs.writeFileSync(${JSON.stringify(late)},String(process.pid));setInterval(()=>{},1000)}
-else process.exit(2);
+          // 受控 SDK 使用 shell 内建完成就绪登记；不把额外 Node VM 启动争用
+          // 塞进 500ms 清理窗口。执行预算、强杀宽限及所有进程存活断言保持。
+          const xcrun = p.write('bin/xcrun', `#!/bin/sh
+if [ "$1" = '--find' ]; then printf '%s\\n' '/controlled/sdk/usr/bin/simctl'
+elif [ "$1" = '--sdk' ]; then ${mode === 'slow-preflight' ? 'sleep 0.65;' : ''} printf '%s\\n' '27.0'
+elif [ "$3" = 'runtimes' ]; then printf '%s\\n' '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-0","isAvailable":true,"buildversion":"TEST"}]}'
+elif [ "$2" = 'create' ]; then
+  printf '{"pid":%s,"parent":%s}' "$$" "$PPID" > ${JSON.stringify(initial)}
+  while :; do sleep 1; done
+elif [ "$3" = 'devices' ]; then
+  trap '' TERM
+  printf '%s' "$$" > ${JSON.stringify(late)}
+  while :; do sleep 1; done
+else exit 2
+fi
 `)
           fs.chmodSync(xcrun, 0o755)
           const xcode = p.write('bin/xcodebuild', '#!/bin/sh\nprintf "Xcode 27.0\\n"\n')
           fs.chmodSync(xcode, 0o755)
           // 平台及工具链都由夹具提供；Linux 也执行相同控制器回归，不把它算作原生 SDK 验收。
-          const platform = p.write('.local/controlled-platform.mjs', "Object.defineProperty(process,'platform',{value:'darwin'});\n")
+          const platform = p.write('.local/controlled-platform.mjs', "Object.defineProperty(process,'platform',{value:'darwin'});\n" +
+            (mode === 'before-publish-node' ? "import fs from 'node:fs';const exists=fs.existsSync;fs.existsSync=(file)=>file==='/bin/zsh'?false:exists(file);\n" : ''))
           let preload
-          if (mode.endsWith('publish') || mode === 'bind-failure') {
+          if (mode.endsWith('publish') || mode === 'before-publish-node' || mode === 'bind-failure') {
             preload = p.write('.local/publish-interruption.mjs', `
 import fs from 'node:fs';const original=fs.renameSync;
 fs.renameSync=(from,to)=>{
@@ -1260,7 +1318,11 @@ const started=Date.now();
 try{await runCommand(${JSON.stringify(p.root)},'/usr/bin/env',${JSON.stringify(args)},${JSON.stringify(path.join(p.root, 'outer.log'))},${executionBudget},{cleanupGraceMs:500});process.exitCode=2}
 catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({error:errorMessage(error),elapsed:Date.now()-started}));process.exitCode=1}
 `)
-          const worker = spawn(process.execPath, [workerFile], { cwd: p.root, detached: true, stdio: 'ignore' })
+          const isolated = {...process.env}
+          // This real nested-process test retains the enclosing CI domain/deadline.
+          // Only the Node test-worker marker is unrelated to the controlled program.
+          delete isolated.NODE_TEST_CONTEXT
+          const worker = spawn(process.execPath, [workerFile], { cwd: p.root, env:isolated, detached: true, stdio: 'ignore' })
           const ended = new Promise((resolve, reject) => { worker.once('error', reject); worker.once('close', resolve) })
           const started = Date.now()
           try {
@@ -1285,9 +1347,14 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
             if (preload) {
               assert.ok(fs.existsSync(gate), '实际中断了补偿组登记')
               assert.equal(fs.existsSync(late), false, '尚未完成放行，实际工具不能执行')
-              await waitForProcessState(() => !isRunningProcess(JSON.parse(fs.readFileSync(gate)).pid))
+              try { await waitForProcessState(() => !isRunningProcess(JSON.parse(fs.readFileSync(gate)).pid)) }
+              catch (error) {
+                const pid = JSON.parse(fs.readFileSync(gate)).pid
+                const state = spawnSync('ps',['-p',String(pid),'-o','pid=,ppid=,pgid=,stat='],{encoding:'utf8'})
+                throw new Error(error.message + ' (controlled pid=' + pid + ', state=' + state.stdout.trim() + ')', {cause:error})
+              }
             } else {
-              assert.ok(fs.existsSync(late), '实际工具在取消后的补偿中启动')
+              assert.ok(fs.existsSync(late), '实际工具在取消后的补偿中启动：' + fs.readFileSync(path.join(p.root, 'outer.log'), 'utf8'))
               await waitForProcessState(() => !isRunningProcess(Number(fs.readFileSync(late))))
             }
             assert.ok(isRunningProcess(sentinel.pid))
@@ -1435,7 +1502,7 @@ const r=spawnSync(${JSON.stringify(executable)},process.argv.slice(2),{stdio:'in
   process.env.PATH=path.join(p.root,'bin')+path.delimiter+original
   try {
     const started=Date.now()
-    await assert.rejects(runCommand(p.root,process.execPath,['-e','setInterval(()=>{},1000)'],path.join(p.root,'slow.log'),100),/命令失败或取消/)
+    await assert.rejects(runCommand(p.root,process.execPath,['-e','setInterval(()=>{},1000)'],path.join(p.root,'slow.log'),100),{code:'IOS_EXECUTION_TIMEOUT'})
     assert.ok(Date.now()-started<3000,'慢快照不增加第二轮清理宽限')
     // 清理前置失败仍不能把命令主错误（exit=7）抹掉；分别覆盖外层和实际内层 CLI。
     p.write('bin/'+tool,'#!/bin/sh\nexit 1\n');fs.chmodSync(ps,0o755)
@@ -1513,11 +1580,131 @@ print('NATIVE_PROCESS_TREE_BOUNDARIES_VERIFIED')
   assert.deepEqual(fs.readdirSync(cache), [], 'importing the real tool must not produce bytecode')
 })
 
+test('CI 非 Darwin 宿主即使存在 zsh 也使用 Node 放行器，不受 SDK 平台伪装影响', async t => {
+  const p = fixture(t), parent = commandScope(p.root, {})
+  parent.bind(process.pid)
+  const originalType = os.type, originalExists = fs.existsSync
+  let managed, output = ''
+  try {
+    os.type = () => 'Linux'
+    fs.existsSync = file => file === '/bin/zsh' || originalExists(file)
+    try {
+      managed = spawnManaged(process.execPath, ['-e', "console.log('HOST_GATE_OK')"], {
+        cwd: p.root, env: parent.env, detached: true, stdio: ['ignore', 'pipe', 'pipe']
+      }, { root: p.root, graceMs: 0 })
+    } finally {
+      os.type = originalType
+      fs.existsSync = originalExists
+    }
+    const { child } = managed
+    const ended = new Promise((resolve, reject) => {
+      child.once('error', reject); child.once('close', resolve)
+    })
+    child.stdout.on('data', data => { output += data })
+    child.stderr.resume()
+    try {
+      assert.equal(child.spawnfile, process.execPath)
+      assert.equal(await ended, 0)
+      assert.equal(output, 'HOST_GATE_OK\n')
+    } finally {
+      managed.cleanup.finish()
+      await ended
+    }
+  } finally {
+    os.type = originalType
+    fs.existsSync = originalExists
+    parent.finish()
+  }
+})
+
+test('CI Node 放行器在父死亡且控制管道仍被持有时退出，不等待 EOF 或启动工具', { timeout: 10000 }, async t => {
+  const p = fixture(t), pids = path.join(p.root, 'pids.json')
+  const ready = path.join(p.root, 'keeper-ready'), marker = path.join(p.root, 'tool-started')
+  const gateReady = path.join(p.root, 'gate-ready'), exitRequested = path.join(p.root, 'gate-exit-requested')
+  const gateError = path.join(p.root, 'gate-error.log'), gateTerminal = path.join(p.root, 'gate-terminal.json')
+  const probe = p.write('exit-probe.mjs', `
+import fs from 'node:fs';
+const write=fs.writeSync;
+fs.writeSync=(fd,data,...args)=>{
+  if(fd===4&&String(data).includes(${JSON.stringify('"stage":"waiting"')}))fs.writeFileSync(${JSON.stringify(gateReady)},'ready');
+  return write(fd,data,...args);
+};
+const exit=process.exit;
+process.exit=code=>{fs.writeFileSync(${JSON.stringify(exitRequested)},JSON.stringify({code,pid:process.pid}));exit(code)};
+`)
+  const workerFile = p.write('gate-owner.mjs', `
+import fs from 'node:fs';import {spawn} from 'node:child_process';
+const ids={worker:process.pid};
+const publish=()=>{fs.writeFileSync(${JSON.stringify(pids + '.tmp')},JSON.stringify(ids));fs.renameSync(${JSON.stringify(pids + '.tmp')},${JSON.stringify(pids)})};
+const gate=spawn(process.execPath,[${JSON.stringify(path.join(repository, 'scripts/lib/ios-process-launch.mjs'))},process.execPath,'-e',${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`)}],{
+  detached:true,env:{...process.env,MYBILL_LAUNCH_OWNER:String(process.pid),NODE_OPTIONS:${JSON.stringify('--import=' + probe)}},stdio:['ignore','ignore','pipe','pipe','pipe','ipc']
+});
+gate.stderr.on('data',data=>fs.appendFileSync(${JSON.stringify(gateError)},data));gate.once('close',code=>fs.writeFileSync(${JSON.stringify(gateTerminal)},JSON.stringify({code})));
+ids.gate=gate.pid;publish();
+gate.stdio[3].on('error',()=>{});gate.stdio[4].on('error',()=>{});
+const keeper=spawn(process.execPath,['-e',${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(ready)},'ready');setInterval(()=>{},1000)`)}],{
+  detached:true,stdio:['ignore','ignore','ignore',gate.stdio[3],gate.stdio[4]]
+});
+ids.keeper=keeper.pid;publish();setInterval(()=>{},1000);
+`)
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  const worker = spawn(process.execPath, [workerFile], { cwd: p.root, env, detached: true, stdio: ['ignore','ignore','pipe'] })
+  let workerError = ''
+  worker.stderr.on('data', data => { workerError += data })
+  const ended = new Promise((resolve, reject) => { worker.once('error', reject); worker.once('close', resolve) })
+  try {
+    try { await waitForProcessState(() => fs.existsSync(ready) && fs.existsSync(gateReady) && fs.existsSync(pids) && JSON.parse(fs.readFileSync(pids)).keeper) }
+    catch (error) {
+      throw new Error(error.message + JSON.stringify({ready:fs.existsSync(ready),gateReady:fs.existsSync(gateReady),workerError,
+      gateError:fs.existsSync(gateError)?fs.readFileSync(gateError,'utf8'):undefined,terminal:fs.existsSync(gateTerminal)?fs.readFileSync(gateTerminal,'utf8'):undefined,
+      exit:fs.existsSync(exitRequested)?fs.readFileSync(exitRequested,'utf8'):undefined}),{cause:error}) }
+    const ids = JSON.parse(fs.readFileSync(pids))
+    assert.ok(isRunningProcess(ids.gate))
+    worker.kill('SIGKILL')
+    await ended
+    try { await waitForProcessState(() => !isRunningProcess(ids.gate)) }
+    catch (error) { throw new Error(error.message + ' (exit requested=' + fs.existsSync(exitRequested) + ')', { cause:error }) }
+    assert.equal(JSON.parse(fs.readFileSync(exitRequested)).code, 1)
+    assert.ok(isRunningProcess(ids.keeper), '控制管道持有者仍活着，退出不能依赖 EOF')
+    assert.equal(fs.existsSync(marker), false)
+  } finally {
+    if (fs.existsSync(pids)) for (const pid of Object.values(JSON.parse(fs.readFileSync(pids)))) killOwnedGroup(pid)
+    killOwnedGroup(worker.pid)
+    await ended
+  }
+})
+
+test('CI Node 放行器缺失、非法或不符的父身份即使取得 GO 也拒绝启动', async t => {
+  const p = fixture(t), marker = path.join(p.root, 'unexpected-tool')
+  for (const { owner, ipc } of [
+    ...[undefined, '1', 'not-a-pid', String(process.pid + 1)].map(owner => ({ owner, ipc:true })),
+    { owner:String(process.pid), ipc:false }
+  ]) {
+    const env = { ...process.env }
+    delete env.MYBILL_LAUNCH_OWNER
+    if (owner !== undefined) env.MYBILL_LAUNCH_OWNER = owner
+    const child = spawn(process.execPath, [path.join(repository, 'scripts/lib/ios-process-launch.mjs'),
+      process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},'started')`],
+    { env, detached: true, stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe', ...(ipc ? ['ipc'] : [])] })
+    let stderr = ''
+    child.stderr.on('data', data => { stderr += data })
+    const ended = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve) })
+    child.stdio[3].on('error', () => {}); child.stdio[4].on('error', () => {})
+    child.stdio[4].resume(); child.stdio[4].end(); child.stdio[3].end('GO\n')
+    try {
+      assert.equal(await ended, 1)
+      assert.equal(stderr, '')
+      assert.equal(fs.existsSync(marker), false)
+    } finally { killOwnedGroup(child.pid); await ended }
+  }
+})
+
 test('CI 放行帧不等待父流 EOF，半帧和非法帧拒绝，启动轨迹不污染命令输出', {timeout:12000}, async t => {
   for(const shellGate of fs.existsSync('/bin/zsh')?[false,true]:[false])
   for(const frame of ['GO\n','fragmented','G','','GO\nextra']) {
-    const child=spawn(shellGate?'/bin/zsh':process.execPath,[...(shellGate?['-f']:[]),path.join(repository,'scripts/lib/ios-process-launch.'+(shellGate?'sh':'mjs')),process.execPath,'-e',"console.log('CONTROLLED_GATE_TOOL '+process.pid)"],
-      {detached:true,stdio:['ignore','pipe','pipe','pipe','pipe']})
+    const child=spawn(shellGate?'/bin/zsh':process.execPath,[...(shellGate?['-f']:[]),path.join(repository,'scripts/lib/ios-process-launch.'+(shellGate?'sh':'mjs')),process.execPath,'-e',"if(process.env.MYBILL_LAUNCH_OWNER||process.send)throw Error('internal owner leaked');console.log('CONTROLLED_GATE_TOOL '+process.pid)"],
+      {detached:true,env:{...process.env,...(shellGate?{}:{MYBILL_LAUNCH_OWNER:String(process.pid)})},stdio:['ignore','pipe','pipe','pipe','pipe',...(shellGate?[]:['ipc'])]})
     let stdout='',stderr='',trace=''
     child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr+=b);child.stdio[4].on('data',b=>trace+=b)
     child.stdio[4].end()
@@ -2545,9 +2732,11 @@ test('自动本地门禁：有效证据跨提交与文档变化复用，原报�
     assert.equal(reconcile(p.root, first.directory).status, 'passed')
     rememberLocalResult(p.root, first.directory)
     const raw = fs.readFileSync(path.join(first.directory, 'ci-result.json'))
-    assert.equal(automaticLocalGate(p.root, base, options).result.status, 'passed')
+    const prepared = prepareLocalGate(p.root, base, options)
+    assert.equal(prepared.result.status, 'passed')
     const pair = generateKeyPairSync('ed25519')
-    const envelope = sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), options)
+    assert.throws(() => sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), {...options,prepared:structuredClone(prepared)}), /深度核验能力/)
+    const envelope = sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), {...options,prepared})
     const identity = { repository: 'example/bill', head: p.git('rev-parse', 'HEAD'), base,
       tree: p.git('rev-parse', 'HEAD^{tree}'), required: requiredLocalSuites(p.root, base, p.git('rev-parse', 'HEAD')),
       signers: { 'test-mac': pair.publicKey.export({ type: 'spki', format: 'pem' }) } }
@@ -2571,8 +2760,10 @@ test('自动本地门禁：有效证据跨提交与文档变化复用，原报�
     assert.equal(automaticLocalGate(p.root, base, { readEnvironment: () => ({ ...environment, runtime: 'changed' }) }).result.status, 'incomplete')
     const originalLock = JSON.stringify({schema:2,attempts:{},history:[{mode:'ios-touch',status:'failed'}],localFailures:{},cacheRepairs:{}})
     const lock = p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', originalLock)
+    const currentPrepared = prepareLocalGate(p.root, base, options)
     const interrupted = prepare(p, 'simulator-boot', 'reuse-interrupted')
     rememberLocalResult(p.root, interrupted.directory)
+    assert.throws(() => sealEvidence(p.root, base, 'example/bill', 'test-mac', pair.privateKey, Date.now(), {...options,prepared:currentPrepared}), /变化|新增|丢失/)
     assert.equal(automaticLocalGate(p.root, base, options).result.status, 'incomplete', '开始后强杀仍有未完成记录')
     const second = prepare(p, 'simulator-boot', 'reuse-failed')
     await assert.rejects(executeGroup(p.root, second.directory, 'macos', { command: async () => { throw new Error('controlled boot failure') } }))
@@ -2985,4 +3176,70 @@ test('CI 完整原生入口保留多份局部修复证据、独立归档且拒�
     }}),/执行器回执未通过/)
     assert.equal(reached,false,'失败证据必须在进入完整原生流程前拒绝')
   } finally {Object.defineProperty(process,'platform',original)}
+})
+
+
+test('CI 执行耗尽后仅保留同轮关闭窗口，关闭失败追加到主超时且不启动后续套件', async t => {
+  const platform = Object.getOwnPropertyDescriptor(process,'platform')
+  const clock = Object.getOwnPropertyDescriptor(performance,'now')
+  const inherited = Object.fromEntries(['MYBILL_EXECUTION_DEADLINE','MYBILL_EXECUTION_STOP_AT'].map(key=>[key,process.env[key]]))
+  for (const key of Object.keys(inherited)) delete process.env[key]
+  let elapsed = 0
+  Object.defineProperty(process,'platform',{value:'darwin'})
+  Object.defineProperty(performance,'now',{configurable:true,value:()=>elapsed})
+  try {
+    for (const closeFails of [false,true]) {
+      elapsed=0
+      const p=processFixture(t), run=prepare(p,'native-sqlite','budget-close'), calls=[]
+      const command = async (_root,_program,args,_log,timeout,options) => {
+        calls.push(args)
+        if (args[2] === 'create') {elapsed=14_390_000; return 'SESSION='+path.join(p.root,'.local/owned-session')+'\n'}
+        assert.equal(args[2],'close')
+        assert.ok(timeout>0 && timeout<=10000)
+        assert.equal(options.cleanupGraceMs,0)
+        assert.equal(options.env.MYBILL_EXECUTION_STOP_AT,options.env.MYBILL_EXECUTION_DEADLINE)
+        elapsed=14_399_999
+        if(closeFails)throw new Error('CONTROLLED_CLOSE_FAILED')
+        return ''
+      }
+      await assert.rejects(executeGroup(p.root,run.directory,'macos',{command}), error => {
+        const primary=error instanceof AggregateError?error.errors[0]:error
+        assert.equal(primary.code,'IOS_EXECUTION_TIMEOUT')
+        if(closeFails)assert.match(error.errors[1].message,/CONTROLLED_CLOSE_FAILED/)
+        return true
+      })
+      assert.equal(calls.length,2)
+      const group=JSON.parse(fs.readFileSync(path.join(run.directory,'group-macos.json')))
+      assert.equal(group.status,'failed'); assert.equal(group.failureCategory.category,'execution-timeout')
+    }
+  } finally {
+    for (const [key,value] of Object.entries(inherited)) {
+      if(value===undefined)delete process.env[key]
+      else process.env[key]=value
+    }
+    Object.defineProperty(process,'platform',platform)
+    if(clock)Object.defineProperty(performance,'now',clock)
+    else delete performance.now
+  }
+})
+
+
+test('取消后的迟到超时回调不能覆盖先发生的取消，生产执行预算保持不变', async t => {
+  const p=fixture(t),ready=path.join(p.root,'cancel-ready')
+  const controller=new AbortController(),original=setTimeout
+  let lateTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms===10000)lateTimeout=fn
+    return original(fn,ms,...args)
+  })
+  const pending=runCommand(p.root,process.execPath,['-e',
+    "process.on('SIGTERM',()=>{});require('node:fs').writeFileSync("+JSON.stringify(ready)+",'ready');setInterval(()=>{},1000)"],
+    path.join(p.root,'cancel.log'),10000,{cleanupGraceMs:500,signal:controller.signal})
+  const outcome=pending.then(()=>undefined,error=>error)
+  await waitForProcessState(()=>fs.existsSync(ready))
+  assert.equal(typeof lateTimeout,'function')
+  controller.abort()
+  lateTimeout() // Model an already queued callback, without shortening any execution timer.
+  const error=await outcome,primary=error instanceof AggregateError?error.errors[0]:error
+  assert.equal(primary.code,'IOS_CANCELLED')
 })

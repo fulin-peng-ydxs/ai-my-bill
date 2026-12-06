@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { release } from 'node:os'
-import { performance } from 'node:perf_hooks'
+import { roundBudgetMs, createExecutionDeadline, executionTimeout, classifyFailure } from './ios-execution-policy.mjs'
 import { readSession, sourceHash, hashPaths, selection } from './ios-debug.mjs'
 import { checkDefinition, scriptTestFiles } from './ios-checks.mjs'
 import { assertScriptReport } from './ios-test-reports.mjs'
@@ -41,37 +41,15 @@ export const controlInputs = [
   'package.json',
   '.nvmrc'
 ]
-export const budgets = {
-  build: 600_000,
-  install: 120_000,
-  boot: 120_000,
-  initialize: 60_000,
-  check: 300_000,
-  startup: 180_000,
-  testCase: 60_000,
-  interruption: 120_000
-}
-export const totalBudgets = { acceptance: 900_000, touch: 2_400_000, engineering: 2_400_000 }
-
-/** 完整触摸覆盖字典及 T6—T11，不能沿用单场景预算；阶段、单用例和失败锁仍独立生效。 */
-export function totalBudgetFor(mode) {
-  if (mode === 'ios-touch') return totalBudgets.touch
-  return ['common', 'ios-build'].includes(mode) ? totalBudgets.engineering : totalBudgets.acceptance
-}
-
-/** 单调时钟从入口累计；子命令只能消费剩余预算，不能重新获得一整轮时间。 */
-export function createDeadline(budgetMs, { now = () => performance.now() } = {}) {
-  const started = now()
-  const snapshot = () => ({ budgetMs, elapsedMs: Math.max(0, now() - started) })
-  return {
-    snapshot,
-    remaining() {
-      const remaining = budgetMs - snapshot().elapsedMs
-      if (remaining <= 0) throw new Error('整轮执行超时（包含工具链前置检查），停止并保留证据。')
-      return Math.ceil(remaining)
-    }
-  }
-}
+// These are execution ceilings, not App performance or business assertions.
+export const budgets = Object.fromEntries(
+  ['build', 'install', 'boot', 'initialize', 'check', 'startup', 'testCase'].map(stage => [stage, roundBudgetMs])
+)
+// Deliberate interruption is a bounded recovery protocol, independent of execution ceilings.
+budgets.interruption = 120_000
+export const totalBudgets = { acceptance: roundBudgetMs, touch: roundBudgetMs, engineering: roundBudgetMs }
+export function totalBudgetFor() { return roundBudgetMs }
+export const createDeadline = createExecutionDeadline
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const cacheRepairKey = (inputs, environment, key) => digest(inputs + '\0' + environment + '\0' + key)
 const cachedPhase = (key) => /^(native-build|native-install|native-initialize)\//.test(key)
@@ -584,13 +562,39 @@ export function finishFull(root, attempt, error, failedCases = []) {
   const state = readState(root)
   if (state.attempts[attempt.mode]?.run !== attempt.run) throw new Error('验收状态归属变化，拒绝覆盖。')
   const timings = finishPhases(attempt.run, error)
+  const checkpoint = state.attempts[attempt.mode].touchCheckpoint
+  let stageIncident
+  if (attempt.mode === 'ios-touch' && checkpoint) {
+    try {
+      if (!/^\.local\/ios\/tmp\/ai-agent\/native-[A-Za-z0-9]+\/touch-checkpoints\/(?:prepared|touch(?:-[a-z-]+)?)\/checkpoint.json$/.test(checkpoint.path ?? ''))
+        throw new Error('触摸阶段发布路径无效，不能重分类故障次数。')
+      const file = path.join(root, checkpoint.path), raw = fs.readFileSync(file), meta = JSON.parse(raw)
+      if (fs.realpathSync(file) !== file || digest(raw) !== checkpoint.hash ||
+          meta.attempt !== path.relative(root, attempt.run) || meta.input !== attempt.inputHash ||
+          meta.fingerprint !== attempt.fingerprint || meta.index !== checkpoint.index || meta.stage !== checkpoint.stage)
+        throw new Error('触摸阶段发布不完整，保留失败。')
+      const completed = state.history.filter(row => row.run !== attempt.run && row.mode === attempt.mode &&
+        row.fingerprint === attempt.fingerprint && row.status === 'passed' && row.finishedAt < attempt.startedAt)
+        .at(-1)?.finishedAt ?? 0
+      const incident = 'touch-stage/' + completed + '/' + checkpoint.index
+      const prior = state.history.filter(row => row.run !== attempt.run && row.mode === attempt.mode &&
+        row.fingerprint === attempt.fingerprint && row.incident === incident)
+      stageIncident = { touchCheckpoint: checkpoint, initialIncident: attempt.incident, initialRetry: attempt.retry,
+        incident, retry: Math.max(prior.length, ...prior.map(row => (row.retry ?? 0) + 1), 0) }
+    } catch (checkpointError) {
+      error = error ? new AggregateError([error, checkpointError], '验收失败且阶段发布无效') : checkpointError
+      stageIncident = { invalidTouchCheckpoint: checkpoint }
+    }
+  }
   const result = {
     ...attempt,
+    ...stageIncident,
     status: error ? 'failed' : 'passed',
     finishedAt: Date.now(),
     failedCases,
     failure: error ? failureDetails({ ...attempt, root }, failedCases) : undefined,
     error: error ? errorMessage(error) : undefined,
+    failureCategory: classifyFailure(error),
     timings
   }
   state.attempts[attempt.mode] = result
@@ -682,7 +686,7 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
   const failCase = (id, reason) => {
     failedCases.push(id)
     remember()
-    throw new Error(`正例失败，立即停止并转局部：${id}（${reason}）`)
+    throw Object.assign(new Error(`正例失败，立即停止并转局部：${id}（${reason}）`), { code: 'IOS_FUNCTIONAL_FAILED' })
   }
   return {
     failedCases,
@@ -716,7 +720,7 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
           (!Number.isSafeInteger(phase.budgetMs) || phase.budgetMs < 1 || phase.budgetMs > limits[phase.stage]))
           throw new Error('阶段剩余预算不合法。')
         if (now() - phase.startedAt > (phase.budgetMs ?? limits[phase.stage]))
-          throw new Error(`${phase.stage} 阶段超时，停止并保留对应局部目标：${phase.coverage.join(', ')}`)
+          throw executionTimeout(`${phase.stage} 阶段执行超时：${phase.coverage.join(', ')}`)
         return
       }
       if (phase.testCaseMs !== undefined &&
@@ -766,10 +770,10 @@ export function observeFull(attempt, { now = Date.now, limits = budgets } = {}) 
       }
       if (phase.expectedFailure) {
         if (now() - phase.startedAt > limits.interruption)
-          throw new Error('主动中断准备阶段超时，先执行同阶段成对局部恢复。')
-      } else if (active && now() - active.startedAt > testCaseMs) failCase(active.id, `单用例 ${testCaseMs / 1000} 秒预算`)
+          throw Object.assign(new Error('主动中断准备阶段超时，先执行同阶段成对局部恢复。'), { code: 'IOS_SYSTEM_DEADLINE' })
+      } else if (active && now() - active.startedAt > testCaseMs) (() => { remember(); throw executionTimeout(`单用例执行超时：${active.id}`) })()
       else if (!active && now() - lastActivity > limits.startup) {
-        const failure = new Error(
+        const failure = executionTimeout(
           anyStarted ? '测试会话结束/用例交接超时。' : '测试启动阶段超时；构建和安装时间不计入该阶段。'
         )
         try { remember(!anyStarted) }

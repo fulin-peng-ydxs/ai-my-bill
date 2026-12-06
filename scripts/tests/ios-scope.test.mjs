@@ -25,7 +25,7 @@ function fixture(t) {
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.writeFileSync(target, text)
   }
-  for (const file of [program, 'app/ios/App/UITests/DictionaryTouchTests.swift',
+  for (const file of [program, 'scripts/lib/ios-execution-policy.mjs', 'app/ios/App/UITests/DictionaryTouchTests.swift',
     'scripts/lib/ios-scale-run.mjs', 'scripts/lib/ios-scenario-evidence.mjs', 'scripts/lib/ios-simulator-performance.mjs'])
     write(file, fs.readFileSync(path.join(repository, file)))
   return { root, write }
@@ -93,7 +93,7 @@ test('范围修复：真实 Git 规划向启动分流提供 mjs 差异，CI 消�
   const base = git('rev-parse', 'HEAD')
   p.write(file, original.replace('局部归档结果与原始封存结果不一致。', 'changed consumer rejection'))
   assert.ok(!createPlan(p.root, 'pull-request', { base }).localRequired.some(s => s.name === 'simulator-boot'))
-  p.write(file, original.replace('const remaining = () => {', 'const remaining = () => { throw new Error("producer changed");'))
+  p.write(file, original.replace('const remaining = () => deadline.remaining()', 'const remaining = () => { throw new Error("producer changed"); }'))
   assert.ok(createPlan(p.root, 'pull-request', { base }).localRequired.some(s => s.name === 'simulator-boot'))
 })
 

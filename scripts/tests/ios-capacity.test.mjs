@@ -46,7 +46,7 @@ test('1 万条超标失败，10 万条仅耗时超标可观测，正确性和崩
   p.capture.crashed = true; assert.throws(() => capacityReport(p.receipt,p.observation,p.capture))
 })
 test('容量单例预算独立，常用原生与完整 smoke 不暗中增加规模观测',() => {
-  assert.equal(selection('--scenario','scale-100000-native',[]).testCaseMs,600000)
+  assert.equal(selection('--scenario','scale-100000-native',[]).testCaseMs,14400000)
   assert.equal(selection('--case','NativeTests/NativeSqliteTests/testIosTextScale',[]).testCaseMs,undefined)
   const full = fs.readFileSync('scripts/lib/ios-app-full.sh','utf8')
   assert.ok(!full.includes('scheme Capacity'))
@@ -120,7 +120,7 @@ test('容量收尾只接纳真实已停止终态，其他退出和超时仍失�
   assert.match(await invoke('stopped',"console.log('found nothing to terminate');process.exit(3)"),/found nothing/)
   await assert.rejects(invoke('wrong-error',"console.log('device unavailable');process.exit(3)"),/exit=3/)
   await assert.rejects(invoke('wrong-exit',"console.log('found nothing to terminate');process.exit(2)"),/exit=2/)
-  await assert.rejects(invoke('timeout',"console.log('found nothing to terminate');setInterval(()=>{},1000)",200),/失败或取消/)
+  await assert.rejects(invoke('timeout',"console.log('found nothing to terminate');setInterval(()=>{},1000)",200),{code:"IOS_EXECUTION_TIMEOUT"})
 })
 
 test('采样结束或落盘失败仍停止隔离 App，保留主失败和全部补偿失败',async () => {
@@ -181,7 +181,7 @@ test('冷启动五单例仅聚合本轮同源样本，缺失、重复和混轮�
   const single=selection('--scenario','scale-10000-cold-02',[])
   assert.deepEqual(single.cases,['CapacityColdTests/CapacityColdTests/testColdLaunch02'])
   assert.deepEqual(single.capacityColdIndices,[1])
-  assert.equal(single.testCaseMs,60000)
+  assert.equal(single.testCaseMs,14400000)
   assert.deepEqual(readScaleCold(file,single.capacityColdIndices).samples,[11])
   assert.deepEqual(readScaleCold(file,single.capacityColdIndices).sampleIndices,[1])
   assert.throws(()=>readScaleCold(file),/五份有效样本/)

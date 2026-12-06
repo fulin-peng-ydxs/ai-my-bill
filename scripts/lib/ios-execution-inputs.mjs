@@ -162,6 +162,7 @@ const common = ['.nvmrc', 'app/package.json', 'app/package-lock.json', 'app/capa
   'scripts/lib/ios-cache.mjs', 'scripts/lib/ios-debug.mjs', 'scripts/lib/ios-verification.mjs',
   'scripts/lib/ios-local-partials.mjs', 'scripts/lib/ios-checks.mjs', 'scripts/lib/ios-errors.mjs', 'scripts/lib/ios-boot-proof.mjs',
   'scripts/lib/ios-test-reports.mjs',
+  'scripts/lib/ios-execution-policy.mjs',
   'scripts/lib/ios-processes.mjs', 'scripts/lib/ios-process-scope.mjs', 'scripts/lib/ios-host-diagnostics.py',
   'scripts/lib/ios-process-launch.mjs', 'scripts/lib/ios-process-launch.sh', 'scripts/lib/ios-capacity.mjs', 'scripts/lib/ios-scale-run.mjs',
   'scripts/lib/ios-scenario-evidence.mjs', 'scripts/lib/ios-coverage.mjs',
@@ -211,10 +212,16 @@ function filesInput(root, inputs, omit = () => false, interaction = false, capac
     }
     else throw new Error('测量输入不是普通文件：' + relative)
   }
-  const selected = projection ? inputs : [...inputs.filter(file => !consumerAliases.includes(file)), ...producerPaths, compatibilityPath, scopedPolicyPath,
+  let selected = projection ? inputs : [...inputs.filter(file => !consumerAliases.includes(file)), ...producerPaths, compatibilityPath, scopedPolicyPath,
     ...(ui ? ['scripts/lib/ios-ui-dependencies.mjs'] : []),
     ...(projectDependencies ? ['scripts/lib/ios-dependency-inputs.mjs', 'scripts/lib/ios-dependency-usage.mjs', 'scripts/lib/ios-dependency-loaders.mjs'] : []),
     'scripts/lib/ios-capacity-scope.mjs', 'scripts/lib/ios-boot-scope.mjs']
+  const executionPolicy = 'scripts/lib/ios-execution-policy.mjs'
+  if (selected.includes(executionPolicy) && !fs.existsSync(path.join(root, executionPolicy))) {
+    if (fs.existsSync(path.join(root, 'scripts/ios-app.mjs')) && fs.readFileSync(path.join(root, 'scripts/ios-app.mjs'), 'utf8').includes('ios-execution-policy'))
+      throw new Error('执行策略依赖缺失。')
+    selected = selected.filter(file => file !== executionPolicy)
+  }
   ;[...new Set(selected)].sort().forEach(visit)
   return projection ? hash(rows) : hash([2, rows])
 }
@@ -262,6 +269,8 @@ export function suiteMeasurement(root, suite) {
   const capacity = suite.kind === 'scenario' && /^scale-\d+$/.test(suite.scenario)
   if (capacity)
     inputs.push('config/ios-simulator-performance.json', 'scripts/lib/ios-simulator-performance.mjs')
+  if (suite.kind === 'full' && suite.mode === 'ios-touch')
+    inputs.push('scripts/lib/ios-touch-checkpoints.mjs')
   return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'), false, capacity, boot,
     undefined, false, suite.kind === 'full' && suite.mode === 'ios-smoke')
 }

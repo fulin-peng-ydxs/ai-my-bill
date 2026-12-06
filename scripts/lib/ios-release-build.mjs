@@ -1,3 +1,4 @@
+import { createExecutionDeadline } from './ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -20,7 +21,7 @@ const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null
 /** 本机候选出包；不启动设备、不购买签名、不把工程检查等同于最终真机交付。 */
 export async function buildRelease(root, options, { command = runCommand, readCommand = (program, args) =>
   execFileSync(program, args, { cwd: root, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim() } = {}) {
-  const until = Date.now() + 20 * 60_000
+  const deadline = createExecutionDeadline()
   const { team, device, signing } = options
   const stage = options.stage ?? 'candidate'
   if (stage !== 'candidate' || process.platform !== 'darwin' || !/^[A-Z0-9]{10}$/.test(team ?? '') ||
@@ -42,11 +43,10 @@ export async function buildRelease(root, options, { command = runCommand, readCo
   const controller = new AbortController(), stop = () => controller.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
-  const run = async (program, args, log, budget) => {
+  const run = async (program, args, log) => {
     if (controller.signal.aborted) throw new Error('出包已取消。')
-    const remaining = Math.min(budget, until - Date.now())
-    if (remaining <= 0) throw new Error('候选出包超过整轮 20 分钟上限。')
-    await command(root, program, args, path.join(pending, log), remaining, { signal: controller.signal })
+    const remaining = deadline.remaining()
+    await command(root, program, args, path.join(pending, log), remaining, { signal: controller.signal, env: deadline.env })
   }
   try {
     // Xcode 的选择仅作用于本轮，不改全局 xcode-select。
@@ -54,20 +54,20 @@ export async function buildRelease(root, options, { command = runCommand, readCo
       process.env.DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer'
     const toolchain = { xcode: readCommand('xcodebuild', ['-version']), sdk: readCommand('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version']), node: process.version }
     if (!/^Xcode 27\./.test(toolchain.xcode) || !/^27\./.test(toolchain.sdk)) throw new Error('出包工具链必须支持 iOS 27。')
-    await run('npm', ['--prefix', 'app', 'run', 'native:sync'], 'resources.log', 180_000)
+    await run('npm', ['--prefix', 'app', 'run', 'native:sync'], 'resources.log')
     const archive = path.join(pending, 'App.xcarchive')
     await run('xcodebuild', ['archive', '-project', 'app/ios/App/App.xcodeproj', '-scheme', 'App', '-configuration', 'Release',
       '-destination', 'generic/platform=iOS', '-archivePath', archive, '-derivedDataPath', '.local/ios/DerivedData',
       '-clonedSourcePackagesDirPath', '.local/ios/SourcePackages', '-disableAutomaticPackageResolution',
-      '-allowProvisioningUpdates', 'DEVELOPMENT_TEAM=' + team, 'CODE_SIGN_STYLE=Automatic'], 'archive.log', 600_000)
+      '-allowProvisioningUpdates', 'DEVELOPMENT_TEAM=' + team, 'CODE_SIGN_STYLE=Automatic'], 'archive.log')
     let app = path.join(archive, 'Products/Applications/App.app')
     if (signing !== 'personal') {
       const plist = path.join(pending, 'export-options.plist')
       fs.writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>method</key><string>${signing === 'ad-hoc' ? 'release-testing' : 'debugging'}</string><key>teamID</key><string>${team}</string><key>signingStyle</key><string>automatic</string></dict></plist>`, { flag: 'wx', mode: 0o600 })
-      await run('xcodebuild', ['-exportArchive', '-archivePath', archive, '-exportPath', path.join(pending, 'Export'), '-exportOptionsPlist', plist, '-allowProvisioningUpdates'], 'export.log', 300_000)
+      await run('xcodebuild', ['-exportArchive', '-archivePath', archive, '-exportPath', path.join(pending, 'Export'), '-exportOptionsPlist', plist, '-allowProvisioningUpdates'], 'export.log')
       const ipas = fs.readdirSync(path.join(pending, 'Export')).filter(name => name.endsWith('.ipa'))
       if (ipas.length !== 1) throw new Error('导出没有唯一 IPA。')
-      await run('ditto', ['-x', '-k', path.join(pending, 'Export', ipas[0]), path.join(pending, 'Unpacked')], 'unpack.log', 30_000)
+      await run('ditto', ['-x', '-k', path.join(pending, 'Export', ipas[0]), path.join(pending, 'Unpacked')], 'unpack.log')
       const apps = fs.readdirSync(path.join(pending, 'Unpacked/Payload')).filter(name => name.endsWith('.app'))
       if (apps.length !== 1) throw new Error('IPA 没有唯一 App。')
       app = path.join(pending, 'Unpacked/Payload', apps[0])
@@ -79,8 +79,8 @@ export async function buildRelease(root, options, { command = runCommand, readCo
       artifactHash: hashPaths(path.join(pending, 'App.app'), ['.']), signingPath: signing, finalDelivery: false
     }
     write(path.join(pending, 'candidate.json'), candidate)
-    await run(process.execPath, ['scripts/ios-signing-check.mjs', path.join(pending, 'App.app'), path.join(pending, 'candidate.json'), path.join(pending, 'signature.json')], 'signing.log', 90_000)
-    await run(process.execPath, ['scripts/verify-ios-resources.mjs', path.join(pending, 'App.app')], 'resource-check.log', 30_000)
+    await run(process.execPath, ['scripts/ios-signing-check.mjs', path.join(pending, 'App.app'), path.join(pending, 'candidate.json'), path.join(pending, 'signature.json')], 'signing.log')
+    await run(process.execPath, ['scripts/verify-ios-resources.mjs', path.join(pending, 'App.app')], 'resource-check.log')
     const signature = json(path.join(pending, 'signature.json'))
     if (sourceIdentity(root).hash !== source.hash || sourceIdentity(root).commit !== source.commit || readCommand('git', ['status', '--porcelain', '--untracked-files=normal']))
       throw new Error('构建期间源码发生变化，拒绝归档为冻结候选。')
@@ -96,7 +96,8 @@ export async function buildRelease(root, options, { command = runCommand, readCo
       unverified: ['当前候选真机功能、安装及覆盖升级', '独立新装', '真机 1 万/10 万条量化性能', ...(signing === 'personal' ? ['付费签名'] : [])], files
     })
     verifyReleaseArchive(pending)
-    if (controller.signal.aborted || Date.now() > until) throw new Error('出包已取消或超过整轮执行预算，未发布归档。')
+    if (controller.signal.aborted) throw Object.assign(new Error('出包已取消，未发布归档。'), {code:'IOS_CANCELLED'})
+    deadline.remaining()
     if (fs.existsSync(final)) throw new Error('归档目标已存在，禁止覆盖。')
     fs.renameSync(pending, final)
     if (artifact) moveArtifact(root, artifact, path.relative(root, final))

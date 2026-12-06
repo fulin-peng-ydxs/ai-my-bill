@@ -9,6 +9,28 @@ import { assertCapacityMeasurement } from './ios-capacity-registration.mjs'
 import { measurementHost } from './ios-evidence-inputs.mjs'
 import { assertEvidenceTerminal } from './ios-evidence-terminal.mjs'
 import { isDeepStrictEqual } from 'node:util'
+import { withVerifiedSource } from './ios-touch-inputs.mjs'
+import { suiteMeasurement } from './ios-execution-inputs.mjs'
+
+/** Keep the original execution fingerprint; unrelated UI/tool tests may change only the current consumer's tree. */
+function withCapacitySource(root, measured, result, receipt, consume) {
+  const currentInput = inputHash(root)
+  const suite = { kind: 'scenario', scenario: measured.target }
+  const currentScope = suiteMeasurement(root, suite)
+  const verify = source => {
+    if (inputHash(source) !== measured.inputHash || result.inputHash !== measured.inputHash ||
+        sourceHash(source, result.environment) !== receipt.sourceHash ||
+        suiteMeasurement(source, suite) !== currentScope)
+      throw new Error('容量原始源码或实际执行依赖已变化。')
+    const value = consume(source)
+    if (inputHash(root) !== currentInput) throw new Error('容量消费期间源码发生变化。')
+    return value
+  }
+  if (measured.inputHash === currentInput) return verify(root)
+  if (receipt.workingTree !== false || !/^[a-f0-9]{40}$/.test(receipt.commit ?? ''))
+    throw new Error('容量旧输入缺少可重现的干净源码。')
+  return withVerifiedSource(root, { kind: 'git', revision: receipt.commit }, measured.inputHash, verify)
+}
 
 /** Capacity consumes its durable pre-execution route, context, lease and real report.
  * App/UI registrations can never opt in; a capacity label or passed line is not proof.
@@ -33,7 +55,7 @@ export function validateCapacityPartial(root, run) {
   const selected = selection('--'+result.requested?.kind,result.requested?.name,[])
   if (selected.scheme !== 'Capacity' || selected.capacityPhase !== 'all')
     throw new Error('原始登记缺失；只有完整容量真实报告可作 --from 证明。')
-  if (measured.host !== measurementHost() || measured.inputHash !== inputHash(root) ||
+  if (measured.host !== measurementHost() || result.inputHash !== measured.inputHash ||
       measured.target !== result.requested?.name || measured.environment !== result.environment ||
       measured.runId !== session.context.runId || measured.simulatorId !== session.context.simulatorId ||
       result.completedAt < measured.startedAt ||
@@ -42,12 +64,12 @@ export function validateCapacityPartial(root, run) {
   assertEvidenceTerminal(root,measured,result)
   const context = JSON.parse(plain('capacity-context.json'))
   const report = JSON.parse(plain('capacity-report.json')), receipt = report.receipt
-  if (result.cancelled || result.failure || result.inputHash !== inputHash(root) || result.configuration !== 'Release' ||
+  if (result.cancelled || result.failure || result.configuration !== 'Release' ||
       result.runId !== session.context.runId || result.simulatorId !== session.context.simulatorId ||
       !Number.isSafeInteger(result.completedAt) || result.completedAt > Date.now() ||
       path.resolve(result.capacityReport ?? '') !== path.join(run,'capacity-report.json') ||
       !receipt || context.mode !== 'simulator' || context.deviceId !== session.context.simulatorId ||
-      context.count !== selected.capacity || context.sourceHash !== sourceHash(root,result.environment) ||
+      context.count !== selected.capacity ||
       ['runId','mode','deviceId','count','sourceHash','artifactHash'].some(key=>context[key] !== receipt[key]))
     throw new Error('容量执行前登记与结果来源、规模或制品不符。')
   const leaseFile = path.join(session.directory,'capacity-owner.json')
@@ -58,10 +80,12 @@ export function validateCapacityPartial(root, run) {
       lease.appId !== scaleAppId || lease.artifactHash !== context.artifactHash)
     throw new Error('容量安装归属与执行前登记不符。')
   // Reuse the formal CI consumer, including raw events, all five cold samples, data and windows.
-  validateScenario(root,result.requested.name,result,plain,name=>{
-    const file = path.join(run,name)
-    plain(name) // enforce ordinary-file/size/containment before the shared cold parser
-    return readScaleCold(file)
+  return withCapacitySource(root, measured, result, receipt, source => {
+    validateScenario(source,result.requested.name,result,plain,name=>{
+      const file = path.join(run,name)
+      plain(name) // enforce ordinary-file/size/containment before the shared cold parser
+      return readScaleCold(file)
+    })
+    return result
   })
-  return result
 }

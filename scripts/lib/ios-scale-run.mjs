@@ -1,3 +1,4 @@
+import { createExecutionDeadline } from './ios-execution-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID,createHash } from 'node:crypto'
@@ -207,6 +208,7 @@ export async function finishScale({ sampler, save, stop, failure }) {
 
 /** 共享既有锁、阶段时钟、进程清理和分层构建；只新增独立 Bundle 的规模场景。 */
 export async function runScaleSimulator({ root,run,session,selected,toolchain,command,tracked,prepareBuild }) {
+  const deadline = createExecutionDeadline()
   const build = await prepareBuild(session,selected,run,toolchain)
   const app = path.join(build.products,'Release-iphonesimulator/App.app')
   const artifactHash = hashPaths(app,['.'])
@@ -229,22 +231,24 @@ export async function runScaleSimulator({ root,run,session,selected,toolchain,co
   const context = { runId:randomUUID(),mode:'simulator',deviceId:sim,count:selected.capacity,sourceHash:build.sourceHash,artifactHash }
   fs.writeFileSync(path.join(run,'capacity-context.json'),JSON.stringify(context),{ mode:0o600 })
   const original = JSON.parse((await command('plutil',['-convert','json','-o','-',build.plan])).text)
-  const execute = async (name,log,budget) => {
+  const execute = async (name,log) => {
+    const budgetMs = deadline.remaining()
     const manifestJson = log+'.plan.json', manifest = log+'.xctestrun'
     fs.writeFileSync(manifestJson,JSON.stringify(bindScalePlan(original,build.products,context)),{ mode:0o600 })
     await command('plutil',['-convert','xml1','-o',manifest,manifestJson])
     const cases = Array.isArray(name) ? name : [name]
     return tracked(run,'test',cases.map(value => 'case/'+value),'xcodebuild',[
     'test-without-building','-xctestrun',manifest,'-destination',`platform=iOS Simulator,id=${sim}`,
-    '-parallel-testing-enabled','NO','-test-timeouts-enabled','YES','-maximum-test-execution-time-allowance',String(budget),
+    '-parallel-testing-enabled','NO','-test-timeouts-enabled','YES','-maximum-test-execution-time-allowance',String(Math.max(1,Math.ceil(budgetMs/1000))),
     '-collect-test-diagnostics','never',...cases.map(value => '-only-testing:'+value),'-resultBundlePath',path.join(run,path.basename(log,'.log')+'.xcresult')
-    ],{ log,testCaseMs:budget*1000 })
+    ],{ log,testCaseMs:budgetMs })
   }
   const stop = async label => {
     const log = path.join(run,label+'.log')
     if (label === 'capacity-stop-final') {
       // 补偿复用统一进程清理，允许在执行已取消后有界结束自己创建的隔离 App。
-      await runCommand(root,'xcrun',['simctl','terminate',sim,scaleAppId],log,10_000,{
+      await runCommand(root,'xcrun',['simctl','terminate',sim,scaleAppId],log,Math.min(10_000,deadline.cleanupRemaining()),{
+        cleanupGraceMs:0,env:{...deadline.env,MYBILL_EXECUTION_STOP_AT:deadline.env.MYBILL_EXECUTION_DEADLINE},
         acceptExit:(code,output) => code === 0 || (code === 3 && output.includes('found nothing to terminate'))
       })
       return
@@ -274,7 +278,7 @@ export async function runScaleSimulator({ root,run,session,selected,toolchain,co
     let fixture, native, pages, cold
     if (wants('prepare')) {
       const fixtureLog = path.join(run,'capacity-prepare.log')
-      await execute('CapacityTests/CapacityTests/testPrepareCapacityFixture',fixtureLog,60)
+      await execute('CapacityTests/CapacityTests/testPrepareCapacityFixture',fixtureLog)
       await stop('capacity-stop-prepare')
       fixture = readScaleEvent(fixtureLog,'IOS_CAPACITY_FIXTURE')
       if (fixture.runId !== context.runId || fixture.count !== selected.capacity || fixture.sourceHash !== build.sourceHash ||
@@ -299,19 +303,19 @@ export async function runScaleSimulator({ root,run,session,selected,toolchain,co
     if (phase !== 'prepare' && !selected.capacityColdIndices) sampler = sampleMemory(root,run,context)
     if (wants('native')) {
       const log = path.join(run,'capacity-native.log')
-      await execute('CapacityTests/CapacityTests/testNativeCapacity',log,600)
+      await execute('CapacityTests/CapacityTests/testNativeCapacity',log)
       await stop('capacity-stop-native'); native = readScaleEvent(log,'IOS_CAPACITY_OBSERVATION')
     }
     if (wants('pages')) {
       await restoreFixture('capacity-stop-before-pages')
       const log = path.join(run,'capacity-pages.log')
-      await execute('CapacityTests/CapacityTests/testPageCapacity',log,600)
+      await execute('CapacityTests/CapacityTests/testPageCapacity',log)
       await stop('capacity-stop-pages'); pages = readScaleEvent(log,'IOS_CAPACITY_PAGES')
     }
     if (wants('cold')) {
       await restoreFixture('capacity-stop-before-cold')
       const log = path.join(run,'capacity-cold.log')
-      await execute(selected.capacityColdIndices ? selected.capacityColdIndices.map(i => capacityColdCases[i]) : capacityColdCases,log,60)
+      await execute(selected.capacityColdIndices ? selected.capacityColdIndices.map(i => capacityColdCases[i]) : capacityColdCases,log)
       cold = readScaleCold(log,selected.capacityColdIndices)
     }
     if (sampler) {

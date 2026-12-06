@@ -1,3 +1,6 @@
+import { createExecutionDeadline } from './ios-execution-policy.mjs'
+import { captureReadiness, assertReadinessManifest } from './ios-push-readiness.mjs'
+import { nativeEnvironment } from './ios-evidence-inputs.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -18,7 +21,8 @@ const read = file => {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 export const git = (root, ...args) => execFileSync('git', args, {
-  cwd: root, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
+  cwd: root, encoding: 'utf8', timeout: args[0] === 'push' ? createExecutionDeadline().remaining() : 30000,
+  killSignal:'SIGKILL', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
 }).trim()
 const catalogDirectory = root => path.join(root, '.local/ios/tmp/ai-agent/ios-ci-local-index')
 const catalogEntries = formalAttempts
@@ -122,10 +126,31 @@ export function automaticLocalGate(root, base, options = {}) {
   }
 }
 
+// Capabilities are process-local and issued only by the real deep verifier. JSON cannot supply one.
+const preparedGates = new WeakMap()
+export function prepareLocalGate(root, base, options = {}) {
+  let environment
+  const probe = options.readEnvironment ?? nativeEnvironment
+  const captured = captureReadiness(root, () => automaticLocalGate(root, base, {
+    ...options, readEnvironment: () => (environment = probe())
+  }))
+  const gate = captured.result
+  preparedGates.set(gate, {root,base,manifest:captured.manifest,digest:digest(gate),environment,probe})
+  return gate
+}
+function consumePreparedGate(root, base, gate) {
+  const prepared = preparedGates.get(gate)
+  if (!prepared || prepared.root !== root || prepared.base !== base || prepared.digest !== digest(gate) ||
+      gate.plan.source.commit !== git(root,'rev-parse','HEAD')) throw new Error('深度核验能力缺失、篡改或提交/基线失效。')
+  assertReadinessManifest(root, prepared.manifest)
+  if (prepared.environment && digest(prepared.probe()) !== digest(prepared.environment)) throw new Error('深度核验后工具链环境已改变。')
+  return gate
+}
+
 /** Signed delivery metadata is separate from immutable measurements; neither reports nor commits are rewritten. */
 export function sealEvidence(root, base, repository, keyId, privateKey, now = Date.now(), gateOptions = {}) {
   if (git(root, 'status', '--porcelain', '--untracked-files=normal')) throw new Error('发布回执要求干净提交；未提交修改不能绑定为 HEAD 成功。')
-  const gate = automaticLocalGate(root, base, gateOptions)
+  const gate = gateOptions.prepared ? consumePreparedGate(root, base, gateOptions.prepared) : automaticLocalGate(root, base, gateOptions)
   if (gate.result.status !== 'passed' && !gateOptions.publishFailure) throw new Error(gate.result.error)
   const requirement = manualRequirement(root, base)
   let manualAcceptance, manualError = gateOptions.manualError
@@ -197,7 +222,7 @@ export function publishEnvelope(root, remote, envelope, signers = {}) {
         const parent = noteParent(root, privateRef, envelope.payload.head)
         if (publicKey && beforeParent === parent && digest(before) === digest(after) && beforeTime <= afterTime && beforeTime >= afterTime - 7 * 86400000 &&
             verify(null, Buffer.from(JSON.stringify(previous.payload)), createPublicKey(publicKey), Buffer.from(previous.signature, 'base64')))
-          return { status: 'reused' }
+          return { status: 'reused', issuedAt: previous.payload.issuedAt }
       } catch { /* Missing, malformed or untrusted notes are replaced by the new signed result, never accepted. */ }
     }
     const inputGit = (args, input) => execFileSync('git', args, {
@@ -217,7 +242,7 @@ export function publishEnvelope(root, remote, envelope, signers = {}) {
     git(root, 'update-ref', privateRef, commit)
     // The hook only exempts a notes-only push; mixed source/notes updates still require local validation.
     git(root, 'push', remote, privateRef + ':' + notesRef)
-    return { status: 'published' }
+    return { status: 'published', issuedAt: envelope.payload.issuedAt }
   } catch (error) { primary = error; throw error }
   finally {
     try { git(root, 'update-ref', '-d', privateRef) }

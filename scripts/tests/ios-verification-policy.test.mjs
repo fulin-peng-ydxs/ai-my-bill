@@ -795,7 +795,7 @@ function saveCommon(p, directory, result) {
   p.write(result.invocation, {
     scope: 'invocation', mode: result.mode, status: 'passed', cleanupCompleted: true,
     startedAt: result.startedAt - 1, finishedAt: Date.now(), ownerPid: process.pid,
-    common: { run: directory, input: result.commonChecks.input }
+    common: { run: directory, input: result.commonChecks?.input ?? result.inputHash }
   })
 }
 
@@ -1727,4 +1727,37 @@ test('工程前置精确拒绝：缺失或未通过的断言不能借组成功�
     assert.deepEqual(readState(p.root), state)
     assert.deepEqual(fs.readFileSync(tests.report), original)
   }
+})
+
+
+test('SDK 独立前置只证明 macOS 工具与设备编译，原件和外层失败不能借公共成功绕过', t => {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', {value:'darwin'})
+  try {
+    const p = commonFixture(t), input = inputHash(p.root)
+    const result = {...p.result, mode:'ios-build', inputHash:input}
+    delete result.commonChecks
+    result.timings = requiredModePhases('ios-build').map(([stage, key], index) => ({
+      stage, coverage:[key], status:'passed', startedAt:result.startedAt + index, finishedAt:result.startedAt + index + 1,
+      log:p.write(p.directory + '/sdk-' + index + '.log', key === 'check/script-tests-macos'
+        ? '# tests 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n'
+        : key.startsWith('native-build/') ? '** BUILD SUCCEEDED **\n' : 'verified\n')
+    }))
+    saveCommon(p, p.directory, result)
+    const proof = requireEvidence(p.root, path.join(p.root, p.directory), input)
+    assert.ok(proof.result.coverage.includes('native-build/App/Release'))
+    assert.ok(!proof.result.coverage.includes('check/app-tests'))
+    assert.throws(() => readCommonChecks(p.root, p.directory), /失效/)
+    const originalBytes = fs.readFileSync(path.join(p.root, p.directory, 'result.json'))
+    const invocation = JSON.parse(fs.readFileSync(path.join(p.root, result.invocation)))
+    for (const status of ['failed','running','cancelled']) {
+      p.write(result.invocation, {...invocation,status})
+      assert.throws(() => requireEvidence(p.root, path.join(p.root, p.directory), input), /命令未完成/)
+    }
+    p.write(result.invocation, invocation)
+    const phase = result.timings.find(phase => phase.coverage.includes('check/script-tests-macos'))
+    fs.writeFileSync(phase.log, '# tests 1\n# pass 0\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n')
+    assert.throws(() => requireEvidence(p.root, path.join(p.root, p.directory), input), /脚本回归/)
+    assert.deepEqual(fs.readFileSync(path.join(p.root, p.directory, 'result.json')), originalBytes)
+  } finally {Object.defineProperty(process,'platform',original)}
 })
