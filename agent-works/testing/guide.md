@@ -374,7 +374,7 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 
 先选 [dataManagement.spec.ts](../../app/src/data/management/dataManagement.spec.ts) 及导出/草稿/前台/换库的实际消费者；原生选 testOfflineDataManagement、testDataFileSecurityAndSwitchRecovery。CSV 的筛选、精度、转义和公式防护须正确，真实查询计划命中导出索引；扫描量翻倍增长小于 2.5 倍，不能只查输出行数。备份须密码认证加密、完整且可升级，错误密码/篡改/截断拒绝；快照触发、七份轮换和残缺副本隔离不能阻塞健康主库。
 
-页面按风险选 `data-cycle`、`data-backup`、`data-restore`、`data-clear` 或 `data-restore-clear`，选择器携带备份/预览等必要前置。原生文件面板就绪仍计入单例预算；不另开系统文件 App，不写个人 iCloud，不预写恢复或清空终态。
+页面按风险选 `data-cycle`、`data-backup`、`data-restore`、`data-clear` 或 `data-restore-clear`，选择器携带备份/预览等必要前置。创建与恢复使用经真实系统输入的一致合成口令；保存提示或文件头不能代替外部文件的认证、恢复和业务回读。原生文件面板就绪仍计入单例预算；不另开系统文件 App，不写个人 iCloud，不预写恢复或清空终态。
 
 换库须事先登记归属意图，取消/超时保留后在下一轮重置前核验真实终态；未知中间态、缺来源/外部文件或错数据集停止，不能卸载绕过。恢复核对全部对象、关系、偏好及草稿归属；清空逐项对照正式初始化的默认字典全字段与完整偏好，不能只计数。校验失败不登记/覆盖回执、不消费意图、不改原数据，失败锁保留。具体协议见[结果与隔离机制](../architecture/ci-verification.md#机制测试隔离与分层准备)。
 

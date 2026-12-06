@@ -1816,8 +1816,10 @@ final class DictionaryTouchTests: XCTestCase {
     private func password(_ value: String) {
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5),app.debugDescription)
-        field.tap()
-        field.typeText(value)
+        // 固定的合成密码经系统粘贴原样输入，避免键盘布局或文本替换改变加密口令。
+        // 与搜索使用同一原生编辑菜单；不直接写 DOM 或绕过备份校验。
+        XCTAssertTrue((field.value as? String ?? "").isEmpty, "新的密码输入框必须为空")
+        pasteIntoSearch(field, text: value)
         dismissEntryKeyboard()
     }
     private func cancelNativeFile() {
