@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks'
 import { localGate } from '../lib/ios-local-gate.mjs'
-import { automaticLocalGate, prepareLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef } from '../lib/ios-local-delivery.mjs'
+import { automaticLocalGate, prepareLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef, pushSourceBranch, refreshPullRequest } from '../lib/ios-local-delivery.mjs'
 import { manualRequirement } from '../lib/ios-manual-acceptance.mjs'
 import { registryBlock, registryDocumentation } from '../lib/ios-ci-docs.mjs'
 import { generateKeyPairSync, sign } from 'node:crypto'
@@ -2996,12 +2996,122 @@ test('自动本地门禁：真实提交/推送 hook 只检查实际提交，暂�
   const bootstrapPush = spawnSync(process.execPath, ['scripts/ios-local.mjs', 'push'], { cwd: p.root, encoding: 'utf8',
     env: { ...process.env, GITHUB_ACTIONS: 'false', PATH: path.dirname(gh) + path.delimiter + process.env.PATH } })
   assert.equal(bootstrapPush.status, 0, bootstrapPush.stderr)
-  assert.match(bootstrapPush.stdout, /等待目标主线设为默认分支/)
+  assert.match(bootstrapPush.stdout, /由 PR 事件自动触发/)
   assert.equal(p.git('ls-remote', 'origin', 'refs/heads/feature').split(/\s/)[0], head)
   const previous = p.write('.local/previous-hooks/pre-commit', '#!/bin/sh\nexit 37\n'); fs.chmodSync(previous, 0o755)
   p.write('.git/codex/local-gate.json', { schema: 1, base: 'main', remote: 'origin', remoteUrl: remote,
     repository: 'example/bill', previousHooks: path.dirname(previous), signer: {} })
   assert.match(invoke('pre-commit').stderr, /既有 Git hook 拒绝/)
+})
+
+test('自动可信核验：真实 Git 新分支和新提交不重复触发，无变化不刷新，同提交记录更新只刷新一次', t => {
+  const p = fixture(t), remote = path.join(p.root, '.local/automatic-remote.git')
+  p.git('branch', '-M', 'main')
+  p.git('init', '--bare', '-q', remote)
+  p.git('remote', 'add', 'origin', remote)
+  p.git('push', 'origin', 'main')
+  p.git('switch', '-c', 'feature')
+  const config = { base:'main', remote:'origin', repository:'example/bill' }
+  let calls = 0
+  const options = {prepared:true, refresh:()=>{calls++;return true}}
+  assert.deepEqual(pushSourceBranch(p.root, config, options), {updated:true,refreshed:false})
+  assert.equal(calls,0,'首次推送交给 PR opened，不调用备用入口')
+  p.write('README.md','new source commit');const head=p.commit()
+  assert.deepEqual(pushSourceBranch(p.root, config, options), {updated:true,refreshed:false})
+  assert.equal(calls,0,'已有 PR 新提交交给 synchronize，不重复调用')
+  assert.deepEqual(pushSourceBranch(p.root, config), {updated:false,refreshed:false})
+  assert.deepEqual(pushSourceBranch(p.root, config, options), {updated:false,refreshed:true})
+  assert.equal(calls,1,'同一提交重新准备了记录才刷新')
+  assert.deepEqual(pushSourceBranch(p.root, config), {updated:false,refreshed:false})
+  assert.equal(calls,1,'有效准备已复用，不因无变化推送再次刷新')
+  assert.equal(p.git('ls-remote','origin','refs/heads/feature').split(/\s/)[0],head)
+  p.git('remote','set-url','origin',path.join(p.root,'missing.git'))
+  assert.throws(()=>pushSourceBranch(p.root,config,options))
+  assert.equal(calls,1,'源码推送失败不能调用备用入口掩盖失败')
+})
+
+test('自动可信核验：同提交刷新严格绑定 PR 和默认主线，失败可重试且不触及失败锁、原件和新缓存', t => {
+  const p=fixture(t),head=p.git('rev-parse','HEAD'),config={base:'main',repository:'example/bill'}
+  const ready=p.write('.git/codex/push-readiness.json','derived cache')
+  const lock=p.write('.local/ios/tmp/ai-agent/ios-verification-state.json','preserve failure')
+  const raw=p.write('.local/original.json','preserve original')
+  for(const mode of ['valid','no-pr','other-head','malformed','bad-list','multiple','other-base','dispatch-error','concurrent-cache']){
+    p.write('.git/codex/push-readiness.json','derived cache')
+    const calls=[]
+    const github=args=>{
+      calls.push(args)
+      if(args[0]==='workflow'){
+        if(mode==='concurrent-cache')fs.writeFileSync(ready,'newer cache')
+        if(['dispatch-error','concurrent-cache'].includes(mode))throw new Error('controlled dispatch failure')
+        return ''
+      }
+      if(args[1].includes('/pulls?'))return JSON.stringify(mode==='bad-list'?{}:mode==='no-pr'?[]:
+        mode==='multiple'?[{number:1},{number:2}]:[{number:7,head:{sha:mode==='other-head'?'a'.repeat(40):mode==='malformed'?undefined:head}}])
+      return JSON.stringify({default_branch:mode==='other-base'?'legacy':'main'})
+    }
+    if(['malformed','bad-list','multiple','other-base','dispatch-error','concurrent-cache'].includes(mode))
+      assert.throws(()=>refreshPullRequest(p.root,config,github),/无效|多个|默认分支|controlled dispatch failure/,mode)
+    else assert.equal(refreshPullRequest(p.root,config,github),mode==='valid',mode)
+    const dispatch=calls.filter(args=>args[0]==='workflow')
+    assert.equal(dispatch.length,['valid','dispatch-error','concurrent-cache'].includes(mode)?1:0,mode)
+    if(dispatch.length)assert.deepEqual(dispatch[0],['workflow','run','local-evidence.yml','--repo','example/bill','--ref','main','-f','pr_number=7'])
+    if(mode==='dispatch-error')assert.equal(fs.existsSync(ready),false,'失败失效快验缓存，明确重试仍会准备刷新')
+    if(mode==='concurrent-cache')assert.equal(fs.readFileSync(ready,'utf8'),'newer cache','旧请求不能移除其他请求的新缓存')
+    assert.equal(fs.readFileSync(lock,'utf8'),'preserve failure')
+    assert.equal(fs.readFileSync(raw,'utf8'),'preserve original')
+  }
+})
+
+test('自动可信核验：真实 CLI 新提交走自动事件，同提交签发刷新、无变化复用、失败重试及负面记录刷新', t => {
+  const p=processFixture(t), pair=generateKeyPairSync('ed25519')
+  p.write('scripts/ios-local.mjs',fs.readFileSync(path.join(repository,'scripts/ios-local.mjs'),'utf8'))
+  // Only publication data is controlled. The CLI, real Git push, signed fast-check
+  // cache and GitHub dispatch routing execute normally, without a device or keychain.
+  p.write('scripts/lib/ios-local-delivery.mjs',`
+import fs from 'node:fs';
+export * from ${JSON.stringify(new URL('../lib/ios-local-delivery.mjs',import.meta.url).href)};
+export const requiredLocalSuites=()=>[{name:'controlled-local'}];
+export const prepareLocalGate=()=>({missing:[],result:{status:'passed'}});
+export const sealEvidence=()=>({payload:{status:fs.existsSync('.local/local-failure')?'failed':'passed',suites:[{name:'controlled-local',status:'failed'}]}});
+export function publishEnvelope(_root,_remote,envelope){fs.writeFileSync('.local/published.json',JSON.stringify(envelope));return {issuedAt:Date.now()}}
+`)
+  p.write('scripts/lib/ios-evidence-inputs.mjs',`export * from ${JSON.stringify(new URL('../lib/ios-evidence-inputs.mjs',import.meta.url).href)};export const nativeEnvironment=()=>({controlled:"host"})\n`)
+  p.write('scripts/lib/ios-local-signing.mjs',`
+import fs from 'node:fs';import {createPrivateKey} from 'node:crypto';
+export const createSigner=()=>{throw new Error('setup is not part of this test')};
+export const loadSigner=()=>createPrivateKey(fs.readFileSync('.local/test-key.pem'));
+`)
+  p.write('.local/test-key.pem',pair.privateKey.export({type:'pkcs8',format:'pem'}))
+  p.git('branch','-M','main');p.commit()
+  const remote=path.join(p.root,'.local/cli-remote.git');p.git('init','--bare','-q',remote);p.git('remote','add','origin',remote);p.git('push','origin','main');p.git('switch','-c','feature')
+  p.write('README.md','controlled source change');p.commit()
+  p.write('.git/codex/local-gate.json',{schema:1,base:'main',remote:'origin',remoteUrl:remote,repository:'example/bill',previousHooks:null,
+    signer:{keyId:'test',publicKey:pair.publicKey.export({type:'spki',format:'pem'})}})
+  const gh=p.write('bin/gh',`#!/usr/bin/env node
+const fs=require('node:fs'),cp=require('node:child_process'),args=process.argv.slice(2);
+if(args[0]==='workflow'){
+ fs.appendFileSync('.local/dispatches.jsonl',JSON.stringify(args)+'\\n');
+ if(fs.existsSync('.local/reject-dispatch'))process.exit(1);
+}else if(args[1]?.includes('/pulls?'))console.log(JSON.stringify([{number:7,head:{sha:cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()}}]));
+else console.log(JSON.stringify({default_branch:'main'}));
+`);fs.chmodSync(gh,0o755);p.commit()
+  const invoke=mode=>spawnSync(process.execPath,['scripts/ios-local.mjs',mode],{cwd:p.root,encoding:'utf8',timeout:15000,
+    env:{...process.env,GITHUB_ACTIONS:'false',PATH:path.dirname(gh)+path.delimiter+process.env.PATH}})
+  const count=()=>fs.existsSync(path.join(p.root,'.local/dispatches.jsonl'))?fs.readFileSync(path.join(p.root,'.local/dispatches.jsonl'),'utf8').trim().split('\n').length:0
+  const ready=path.join(p.root,'.git/codex/push-readiness.json')
+  let result=invoke('push');assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/由 PR 事件自动触发/);assert.equal(count(),0)
+  result=invoke('push');assert.equal(result.status,0,result.stderr);assert.equal(count(),0,'无变化推送不重复请求')
+  fs.unlinkSync(ready)
+  result=invoke('verify');assert.equal(result.status,0,result.stderr);assert.equal(count(),1,'同提交显式验证重新签发后刷新')
+  result=invoke('push');assert.equal(result.status,0,result.stderr);assert.equal(count(),1,'验证后推送复用准备，不再次刷新')
+  fs.unlinkSync(ready);p.write('.local/reject-dispatch','reject')
+  result=invoke('push');assert.equal(result.status,1);assert.equal(fs.existsSync(ready),false,'请求失败只失效派生快验缓存')
+  fs.unlinkSync(path.join(p.root,'.local/reject-dispatch'))
+  result=invoke('push');assert.equal(result.status,0,result.stderr);assert.equal(count(),3,'明确重试重新请求一次')
+  fs.unlinkSync(ready);p.write('.local/local-failure','failed')
+  result=invoke('push');assert.equal(result.status,1);assert.match(result.stderr,/本地专项缺失或失效/);assert.equal(count(),4,'负面记录发布后刷新，不能保留远端旧绿色')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(p.root,'.local/published.json'))).payload.status,'failed')
+  assert.equal(fs.readFileSync(path.join(p.root,'.local/local-failure'),'utf8'),'failed')
 })
 
 test('自动本地门禁：真实远端回执入口拦截漏验和错误签名，无本地专项明确不适用，不调用设备', t => {

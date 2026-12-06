@@ -212,12 +212,12 @@ setup 仅安装本仓库受管 hooks、保留原 hooks，不改全局 Git；用 
 | pre-commit | 轻量核验暂存登记与生成文档，串联原 hook，不启动原生专项；允许保存待验提交 |
 | post-commit | 更新本提交待验清单，不运行测试/原生工具链，不把待验记通过 |
 | status:local | 只核对有效签名深核缓存；缓存缺失或失效显示尚未核对，不扫描全部历史、不执行测试，不把未知状态判为漏测 |
-| verify:local | 显式核对并补缺失/失效专项；复用当前有效深核缓存，无缓存时只核对所需范围。UI 部分有效时分别列业务缺项与准备缺项，不自动重跑整套；完成后准备推送快验 |
+| verify:local | 显式核对并补缺失/失效专项；复用当前有效深核缓存，无缓存时只核对所需范围。UI 部分有效时分别列业务缺项与准备缺项，不自动重跑整套；完成后准备推送快验。同提交重新签发记录时，只刷新匹配当前 head 的已有 PR 元数据 |
 | 推送准备（push:local） | 建立 Git 源码推送连接前完成深度核验和签名回执发布；读取适用原件、失败登记、基线及人工验收，生成本机签名的快验材料；源码 HEAD 只绑定本次发布；同基线、同必需定义及执行输入，工具链/原件/失败登记未变时，跨提交复用签名深核缓存，再签发当前 HEAD 的回执。仅交付文档变化重算当前身份及选测，不重复深扫；文档若实际参与执行输入仍使对应缓存失效 |
 | pre-push | 只检查准备材料签名、当前 head/base/远端/环境、notes、只读工具链身份及实际读过的原件内容和目录成员；新增失败、取消、未完成或原件变化使准备失效。缺失时立即拒绝并提示 push:local，不在 Git 连接内深扫或启动测试。仅本回执 notes-only 发布豁免自身引用，混合或错误远端不豁免 |
 | PR/合并 | `CI common result` 与 `Local evidence result` 均须成功，分支保持最新；合并不自动重跑本地门禁。远端绿色不能替代设备或人工结论 |
 
-`missingPreparation` 单独列出编译等前置缺口，不把它扩散为业务用例重测。`missingCases` 是当前缺少可消费证明，不表示从未测过；回查执行前登记、实际日志与终态后，才能判断历史执行及当前复用资格。`push:local` 可在无新提交时刷新签发并请求已有 PR 轻量核验；签发过期重新核验，有效输入不重测，发布失败保留待发布状态。回执机制见[可信远端](../architecture/ci-verification.md#机制统一规划与可信远端)。
+`missingPreparation` 单独列出编译等前置缺口，不把它扩散为业务用例重测。`missingCases` 是当前缺少可消费证明，不表示从未测过；回查执行前登记、实际日志与终态后，才能判断历史执行及当前复用资格。`push:local` 按 Git 实际推送结果区分新提交和同提交刷新：首次创建 PR 及向已有 PR 推送新提交时由对应 PR 事件触发双门禁，普通推送不另行派发；无源码变化但重新核对/签发了记录时，仅请求匹配当前 head 和默认主线的已有 PR 元数据核验；准备缓存仍有效时不重复请求。刷新请求失败明确报错，仅失效本次未变化的派生快验缓存，以便显式重试；原件、签名记录、失败锁及并发产生的新缓存保留。签发过期重新核验，有效输入不重测，发布失败保留待发布状态。回执机制见[可信远端](../architecture/ci-verification.md#机制统一规划与可信远端)。
 
 核验可信工作流的依赖前置时，确认仅安装可信基线 App 锁文件中的依赖；不安装 PR 依赖、不执行依赖安装脚本或启动设备。解析器缺失先修准备顺序，不能缩小范围或刷新摘要放行。
 
@@ -227,7 +227,7 @@ setup 仅安装本仓库受管 hooks、保留原 hooks，不改全局 Git；用 
 
 [local-evidence](../../.github/workflows/local-evidence.yml)从受保护基线只读核验 PR 本地及必要人工元数据并发布独立状态，不执行 PR 代码。可信基线与候选要求取并集，候选不能降低自身要求。更换基线或修改选择器后沿所有消费入口核对，未知/缺源/不能证明的影响保守保留；纯测试、说明与无关依赖不因此扩大原生或 UI。机器策略变化在远端基线生效前保留待验。
 
-公开仓库的自动可信核验还受 [GitHub Actions 事件策略](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)约束。平台禁止 `pull_request_target` 时，使用现有可信默认分支的手动入口刷新同一 PR；只核验元数据，不重复本地测试，也不以读取型 `Verify PR local receipt` 替代 `Local evidence result`。修改仓库安全策略需另行授权。
+公开仓库的自动可信核验由仓库 `Settings → Actions → Policies` 中的定向事件策略允许：仅匹配 `.github/workflows/local-evidence.yml`，启用 `pull_request_target` 和保留的 `workflow_dispatch`，不改变其他工作流或令牌权限。创建/更新 PR 自动产生可信门禁；策略及触发故障须明确报告，不静默切换备用入口。手动入口用于同提交记录刷新或明确请求的故障恢复，只核验元数据、不重复本地测试；读取型 `Verify PR local receipt` 不能替代 `Local evidence result`。后续修改仓库安全策略仍须取得授权，配置机制见 [GitHub 官方说明](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)。
 
 ```bash
 gh workflow run local-evidence.yml --ref codex/offline-ios-app -f pr_number="$PR_NUMBER"
