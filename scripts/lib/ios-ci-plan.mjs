@@ -11,6 +11,7 @@ import { relevantChange, suiteMeasurement } from './ios-measurement-scope.mjs'
 import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { retiredStyleChanges } from './ios-retired-styles.mjs'
 import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
+import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
 
 export const digest = (value) =>
   createHash('sha256')
@@ -24,6 +25,25 @@ export const deliveryMetadataPath = file => deliveryMetadataInputs.some(input =>
 
 /** 远端常规检查不启动模拟器，也不接管真机签名/安装。 */
 export const remoteSuite = suite => ['secrets','quality','check','engineering','audit'].includes(suite.kind)
+
+/** Routing and descriptions do not change an audit/lint execution. Common/tool
+ * checks still bind their complete inputs because their tests consume that data.
+ */
+export function suitePlanMeasurement(root, suite, source, range) {
+  if (suite.kind === 'secrets') {
+    const files = [...new Set(git(root, 'ls-files', '-co', '--exclude-standard', '-z').split('\0').filter(Boolean))].sort()
+    return digest([suite.name === 'secrets-history' ? source.commit : null, range ?? null, contentHash(root, files)])
+  }
+  if (suite.kind === 'audit') return contentHash(root, ['app/package-lock.json',
+    'app/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved',
+    'scripts/lib/ios-audit.mjs'])
+  if (suite.kind === 'quality') return contentHash(root, ['.github/workflows', '.github/actionlint.yaml',
+    '.github/actionlint.yml', 'scripts/lib/ios-security.py'])
+  if (remoteSuite(suite)) return measurementInputs(root)
+  return suiteMeasurement(root, suite)
+}
+
+const executionDefinition = ({ description, ...definition }) => definition
 const git = (root, ...args) =>
   execFileSync('git', args, {
     cwd: root,
@@ -328,14 +348,15 @@ export function createPlan(root, profile, { base, head, execution=profile==='pul
   const deferred=changing ? selectSuites(r,'change',files,{changes,root}).filter(s=>!suites.some(x=>x.name===s.name)) : []
   const plan = {
     schema: 1,
+    measurementFormat: 2,
     profile,
     execution,
     source,
     range,
     registryHash: digest(r),
     measurementInput: measurementInputs(root),
-    measurementScopes: Object.fromEntries([...suites, ...localRequired].filter(s => !remoteSuite(s))
-      .map(s => [s.name, suiteMeasurement(root, s)])),
+    measurementScopes: Object.fromEntries([...suites, ...localRequired]
+      .map(s => [s.name, suitePlanMeasurement(root, s, source, range)])),
     files,
     suites,
     ...(changing ? {deferred,localRequired} : {})
@@ -363,19 +384,44 @@ export function assertPlan(root, plan) {
 export function assertMeasuredPlan(root, plan, suiteName) {
   const { id, ...body } = plan
   const r = registry(root)
-  // Common suites deliberately have no device scope; retain their strict whole-input check.
-  // An empty scopes object must not reject unchanged common evidence (including final rechecks).
+  if (plan.measurementFormat !== undefined && plan.measurementFormat !== 2)
+    throw new Error('历史测量格式未知，不能推定兼容。')
+  if (suiteName && plan.measurementFormat === undefined && r.suites[suiteName]?.kind === 'audit') {
+    const suite = plan.suites.find(item => item.name === suiteName)
+    const { reasons, name, ...definition } = suite ?? {}
+    if (plan.schema !== 1 || plan.execution !== 'local' || id !== digest(body) || !suite ||
+        digest(executionDefinition(definition)) !== digest(executionDefinition(r.suites[suiteName])))
+      throw new Error('旧审计的原始输入、实际依赖或执行范围已失效。')
+    if (!withMeasuredPlanSource(root, plan, source => suitePlanMeasurement(source, suite) === suitePlanMeasurement(root, suite)))
+      throw Object.assign(new Error('旧审计的实际依赖或实现已变化。'), {code:'IOS_MEASUREMENT_CHANGED'})
+    return plan
+  }
+  if (suiteName && plan.measurementFormat === 2 && remoteSuite(r.suites[suiteName] ?? {})) {
+    const suite = plan.suites.find(s => s.name === suiteName)
+    const { reasons, name, ...definition } = suite ?? {}
+    if (plan.schema !== 1 || plan.execution !== 'local' || id !== digest(body) || !suite ||
+        digest(executionDefinition(definition)) !== digest(executionDefinition(r.suites[suiteName])))
+      throw new Error('历史常规检查的实际输入或执行范围已失效。')
+    if (plan.measurementScopes?.[suiteName] !== suitePlanMeasurement(root, suite, sourceIdentity(root), plan.range))
+      throw Object.assign(new Error('历史常规检查的实际输入已失效。'), {code:'IOS_MEASUREMENT_CHANGED'})
+    git(root, 'cat-file', '-e', plan.source.commit + '^{commit}')
+    return plan
+  }
+  // Legacy common plans lack an individual execution binding. Never retrofit a
+  // fresh scoped digest into an old receipt to manufacture compatibility.
   if (suiteName && plan.measurementScopes && !remoteSuite(registry(root).suites[suiteName] ?? {})) {
     const suite = plan.suites.find(s => s.name === suiteName)
     const { reasons, name, ...definition } = suite ?? {}
     if (plan.schema !== 1 || plan.execution !== 'local' || id !== digest(body) || !suite ||
-        digest(definition) !== digest(r.suites[suiteName]) ||
+        digest(executionDefinition(definition)) !== digest(executionDefinition(r.suites[suiteName])) ||
         !equivalentSuiteInputs(root, suite).includes(plan.measurementScopes[suiteName]))
       throw new Error('历史专项的执行输入或定义已失效。')
-    // The coarse full-suite scope omits UI test leaves. Until a complete run issues
-    // per-case bindings, its whole input must also match; native reuse stays scoped.
-    if (suite.kind === 'full' && suite.mode === 'ios-touch' && plan.measurementInput !== measurementInputs(root))
-      throw new Error('完整触摸的测试工程或执行输入已变化。')
+    // Old scopes omitted Swift leaves. Recover them only from the verified
+    // original whole-input tree, never by adding a new digest to the old report.
+    if (suite.kind === 'full' && suite.mode === 'ios-touch' && plan.measurementFormat !== 2 &&
+        plan.measurementInput !== measurementInputs(root) && !withMeasuredPlanSource(root, plan, source =>
+          contentHash(source, ['app/ios/App/UITests']) === contentHash(root, ['app/ios/App/UITests'])))
+      throw new Error('完整触摸的原始 UI 测试输入已变化。')
     git(root, 'cat-file', '-e', plan.source.commit + '^{commit}')
     return plan
   }

@@ -8,6 +8,7 @@ import { caseMeasurements, suiteMeasurement, swiftCaseInput } from './ios-execut
 import { isolatedInteraction, scopedSource, interactionCase } from './ios-scenario-dependencies.mjs'
 import { selection } from './ios-debug.mjs'
 import { semanticSwiftEvidence } from './ios-swift-evidence.mjs'
+import { reviewedSuccessView } from './ios-reviewed-success-view.mjs'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const swift = 'app/ios/App/UITests/DictionaryTouchTests.swift'
@@ -236,6 +237,8 @@ export function equivalentCaseInputs(root, ids) {
   for (const id of ids) if (semantic.cases[id]) output[id].push(...semantic.cases[id])
   const previous = previousCaseInputs(root, ids, current, () => equivalentCaseInputs(root, ids))
   if (previous) for (const id of ids) if (previous[id] && previous[id] !== current[id]) output[id].push(...[previous[id]].flat())
+  const reviewed = reviewedSuccessView(root, () => equivalentCaseInputs(root, ids))
+  if (reviewed) for (const id of ids) if (reviewed[id]) output[id].push(...reviewed[id])
   for (const kind of ['ui','native']) {
     const targets = ids.filter(id => (id.startsWith('NativeTests/') ? 'native' : 'ui') === kind && !interactionCase(id))
     if (!targets.length) continue
@@ -259,6 +262,8 @@ export function equivalentSuiteInputs(root, suite) {
   assertCapacityDelegation(root)
   const current = suiteMeasurement(root,suite)
   const prior = previousSuiteInput(root, suite, current, () => equivalentSuiteInputs(root, suite))
+  const reviewed = reviewedSuccessView(root, () => equivalentSuiteInputs(root, suite))
+  const previous = [...(prior ? [prior].flat() : []), ...(reviewed ?? [])]
   if (suite.kind === 'ui') {
     const ids = selection(suite.case ? '--case' : '--scenario',suite.case ?? suite.scenario,[]).cases
     const measured = caseMeasurements(root, ids), semantic = semanticSwiftEvidence(root, ids, measured)
@@ -269,10 +274,10 @@ export function equivalentSuiteInputs(root, suite) {
       versions.push(Object.fromEntries(ids.map(id => [id, hash([1, execution.coarse, id, swiftCaseInput(text, id.split('/').at(-1))])])))
       versions.push(...projections.map(p => Object.fromEntries(ids.map(id => [id, hash([1, execution.coarse, id, p.swift[id]])]))))
     }
-    return [...new Set([current, ...(prior ? [prior].flat() : []),
+    return [...new Set([current, ...previous,
       ...versions.map(values => hash([1, suite.case ?? suite.scenario, values]))])]
   }
-  if (suite.kind !== 'environment' && !(suite.kind === 'full' && suite.mode === 'ios-smoke')) return [current]
+  if (suite.kind !== 'environment' && !(suite.kind === 'full' && suite.mode === 'ios-smoke')) return [...new Set([current,...previous])]
   const execution = legacyExecutions(root,suite.kind === 'environment' ? 'environment' : 'native')
-  return execution?.scoped === current ? [...new Set([current, ...(prior ? [prior].flat() : []),execution.coarse])] : [...new Set([current, ...(prior ? [prior].flat() : [])])]
+  return execution?.scoped === current ? [...new Set([current, ...previous,execution.coarse])] : [...new Set([current, ...previous])]
 }

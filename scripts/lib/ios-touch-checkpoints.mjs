@@ -142,8 +142,13 @@ export function publishTouchCheckpoint(root, attemptDirectory, nativeDirectory, 
 
 /** Re-read authority and original bytes. Failed/cancelled/incomplete stages cannot become success. */
 export function readTouchResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth = 0, sourceInputs,
-  { allowClosed = false } = {}) {
-  const context = { currentInput: inputHash(root), current: touchStageInputs(root), sources: new Map(),
+  { allowClosed = false, verificationSource, verificationInput } = {}) {
+  // Completed-result verification may reconstruct its ORIGINAL execution source.
+  // This option cannot prepare/restore a device or bypass later failure checks.
+  if (verificationSource && allowClosed !== true) throw new Error('历史源码视图仅供已结束结果只读核验。')
+  const original = verificationSource && readTouchInputs(root, verificationSource, verificationInput)
+  const context = { currentInput: original ? verificationInput : inputHash(root),
+    current: touchStageInputs(original ? original.files : root), sources: new Map(),
     records: new Map(), published: new Map(), allowClosed: allowClosed === true }
   const binding = readResume(root, sourceInput, sessionDirectory, fingerprint, environment, depth, context, sourceInputs)
   const next = touchStages[binding.index + 1]
@@ -307,7 +312,8 @@ function readResume(root, sourceInput, sessionDirectory, fingerprint, environmen
   return selected
 }
 
-export function validateTouchReuse(root, result, depth = 0) {
+export function validateTouchReuse(root, result, depth = 0, executionSource) {
+  if (result.inputHash === inputHash(root)) executionSource = undefined
   if (!result.touchResume) {
     if (result.timings?.some(phase => phase.touchReusedFrom)) throw new Error('续验阶段缺少来源绑定。')
     return
@@ -316,9 +322,11 @@ export function validateTouchReuse(root, result, depth = 0) {
   const binding = result.touchResume, source = fullPath(root, binding.source)
   const original = read(path.join(source, 'result.json'))
   const checked = readTouchResume(root, source, path.join(root, binding.session),
-    hash(inputHash(root) + '\0' + result.environment), result.environment, 0, binding.sourceInputs, { allowClosed: true })
+    hash((executionSource ? result.inputHash : inputHash(root)) + '\0' + result.environment),
+    result.environment, 0, binding.sourceInputs, { allowClosed: true,
+      ...(executionSource ? { verificationSource:executionSource,verificationInput:result.inputHash } : {}) })
   if (!sameBinding(checked, binding) || digest(original) !== binding.resultHash) throw new Error('续验来源绑定改变。')
-  validateTouchReuse(root, original, depth + 1)
+  validateTouchReuse(root, original, depth + 1, binding.sourceInputs)
   const directory = checkpointPath(root, binding.checkpoint), meta = read(path.join(directory, 'checkpoint.json'))
   const expected = meta.phases.map(phase => ({ ...phase, touchReusedFrom: binding.checkpoint }))
   const actual = result.timings.filter(phase => phase.touchReusedFrom === binding.checkpoint)

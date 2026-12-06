@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { inputHash } from './ios-verification.mjs'
+import { measurementInputs } from './ios-evidence-inputs.mjs'
 import { swiftSelectionInput, swiftTestMethods } from './ios-swift-selection.mjs'
 
 export const touchStageNames = ['prepared', 'touch', 'touch-paging', 'touch-entry', 'touch-personal',
@@ -51,15 +52,16 @@ function collect(root) {
   return files
 }
 
-function materialize(directory, files) {
+function materialize(directory, files, prepareRoots = true) {
   for (const [name, value] of files) {
     if (!safeName(name)) throw new Error('阶段源码路径越界。')
     const target = path.join(directory, name)
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
     fs.writeFileSync(target, value.bytes, { flag: 'wx', mode: 0o600 | value.mode })
   }
-  for (const name of ['app/src', 'app/native-tests', 'app/test-support', 'app/ios/App', 'scripts/lib', 'scripts/tests'])
-    fs.mkdirSync(path.join(directory, name), { recursive: true, mode: 0o700 })
+  if (prepareRoots)
+    for (const name of ['app/src', 'app/native-tests', 'app/test-support', 'app/ios/App', 'scripts/lib', 'scripts/tests'])
+      fs.mkdirSync(path.join(directory, name), { recursive: true, mode: 0o700 })
 }
 const treeHash = files => digest([...files].sort(([a], [b]) => a.localeCompare(b)).map(([name, value]) => [name, value.mode, hash(value.bytes)]))
 
@@ -72,6 +74,22 @@ export function withVerifiedSource(root, hint, expectedInput, reader) {
     const value = reader(directory)
     if (typeof value?.then === 'function') throw new Error('原始源码消费必须同步完成。')
     return value
+  } finally { fs.rmSync(directory, { recursive: true, force: true }) }
+}
+
+/** Reconstruct an immutable plan's original whole-input binding before comparing
+ * a narrower check. No historical module is imported and no receipt is rewritten.
+ */
+export function withMeasuredPlanSource(root, plan, reader) {
+  const files = revisionFiles(root, plan.source?.commit)
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-agent-plan-source-')))
+  try {
+    materialize(directory, files, false)
+    if (measurementInputs(directory) !== plan.measurementInput)
+      throw new Error('无法完整重现历史计划输入，不追认旧检查。')
+    const result = reader(directory)
+    if (typeof result?.then === 'function') throw new Error('原计划消费必须同步完成。')
+    return result
   } finally { fs.rmSync(directory, { recursive: true, force: true }) }
 }
 

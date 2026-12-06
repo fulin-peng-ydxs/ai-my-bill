@@ -9,6 +9,7 @@ import { coverageReport } from './ios-coverage.mjs'
 import { assertEvidenceTerminal, assertTerminalRecord } from './ios-evidence-terminal.mjs'
 import { standaloneCompilerProofs, verifiedCompilerProofs, compilerFailures } from './ios-compiler-proofs.mjs'
 import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
+import { readTouchInputs } from './ios-touch-inputs.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const host = () => [process.version, process.platform, process.arch, release()].join('/')
@@ -187,7 +188,7 @@ export function captureCommonChecks(root, result) {
 }
 
 /** No global cache: the caller supplies a prior successful run. Inputs, host, outputs and original reports are re-read. */
-export function readCommonChecks(root, directory, currentInput = inputHash(root)) {
+function inspectCommonChecks(root, directory, currentInput, executionSource, requireOutputs) {
   const run = path.resolve(root, directory), base = evidenceRoot(root)
   if (path.dirname(run) !== base || !/^ios-(?:command|full)-[A-Za-z0-9]+$/.test(path.basename(run)) || fs.realpathSync(run) !== run)
     throw new Error('公共检查来源不属于本项目。')
@@ -207,15 +208,32 @@ export function readCommonChecks(root, directory, currentInput = inputHash(root)
   const appTests = vitestTargets(JSON.parse(raw(tests.report)), root)
   if (phases.some(phase => phase.finishedAt > result.finishedAt)) throw new Error('公共检查阶段晚于原执行终态。')
   const repairs = validateCommonReuse(root, result, raw, currentInput)
-  validateTouchReuse(root, result)
+  validateTouchReuse(root, result, 0, executionSource)
   const terminal = assertEvidenceTerminal(root, result, { completedAt: result.finishedAt }, result.mode, { requireCleanup: true })
   if (terminal.common?.run !== path.relative(root, run) || terminal.common?.input !== proof.input)
     throw new Error('公共检查外层命令与原执行结果不匹配。')
-  if (proof.outputs !== contentHash(root, outputPaths())) throw new Error('公共构建产物已失效。')
+  if (requireOutputs && proof.outputs !== contentHash(root, outputPaths())) throw new Error('公共构建产物已失效。')
   return {
     run, result, phases, proof, resultRaw: plain(path.join(run, 'result.json')).toString(),
     resultHash: hash(plain(path.join(run, 'result.json'))), terminal, repairs, appTests
   }
+}
+
+export function readCommonChecks(root, directory, currentInput = inputHash(root)) {
+  return inspectCommonChecks(root,directory,currentInput,undefined,true)
+}
+
+/** Completed business provenance does not depend on today's disposable cache.
+ * This narrow reader cannot issue a current common/compiler reuse capability.
+ */
+export function readOriginalFullCommon(root, directory, originalInput, executionSource) {
+  if (originalInput !== inputHash(root)) {
+    if (!executionSource) throw new Error('原完整前置缺少可重现源码。')
+    readTouchInputs(root,executionSource,originalInput)
+  }
+  const checked = inspectCommonChecks(root,directory,originalInput,executionSource,false)
+  if (!['ios-smoke','ios-touch'].includes(checked.result.mode)) throw new Error('原完整前置只接受已完成的业务专项。')
+  return { scope:'original-precondition',resultHash:checked.resultHash,terminal:checked.terminal }
 }
 
 /** Import the original stage records, with explicit provenance; never reuse install, fixture or test-device phases. */

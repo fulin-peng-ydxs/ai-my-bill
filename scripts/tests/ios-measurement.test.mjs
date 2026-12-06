@@ -4,8 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import childProcess from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import vm from 'node:vm'
 import { createHash } from 'node:crypto'
 import { recordLocal, readState, inputHash, controlInputs, requireEvidence } from '../lib/ios-verification.mjs'
@@ -20,6 +21,9 @@ import { automaticLocalGate, requiredLocalSuites } from '../lib/ios-local-delive
 import { layerInputs } from '../lib/ios-cache.mjs'
 import { equivalentCaseInputs, equivalentSuiteInputs } from '../lib/ios-equivalent-evidence.mjs'
 import { previousSuiteInput } from '../lib/ios-success-path-compat.mjs'
+import { nonCapacityProbeInput } from '../lib/ios-capacity-scope.mjs'
+import { reviewedSuccessView } from '../lib/ios-reviewed-success-view.mjs'
+import { legacyEncodingActive } from '../lib/ios-execution-inputs.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
 import { standaloneCompilerProofs, compilerStageRepairs } from '../lib/ios-local-gate.mjs'
@@ -45,6 +49,84 @@ final class DictionaryTouchTests: XCTestCase {
 const ids = ['test08MergeCancel', 'test09MergeConfirm', 'test10RelaunchedMergeCandidates'].map(n => 'DictionaryUITests/DictionaryTouchTests/' + n)
 const suite = { name: 'ui-merge', kind: 'ui', runner: 'macos', scenario: 'merge-cycle', description: 'merge' }
 const environment = simulatorPerformancePolicy().environment
+
+test('已审查执行过渡只读还原原冻结输入，未知命令和策略变化拒绝且不缓存当前成功', t => {
+  const p = fixture(t,true), revision = '9c63bd10c90fa71dd047611539f6b475f263f892'
+  const originalExec = childProcess.execFileSync
+  const originalSource = file => originalExec('git',['show',revision+':'+file],{cwd:repository,encoding:'utf8'})
+  const policy = originalSource('scripts/lib/ios-success-path-compat.mjs')
+  const pins = JSON.parse(policy.slice(policy.indexOf('const ceilingTransition = ')+26,policy.indexOf('\nconst ceilingPolicy')))
+  for (const file of new Set([...Object.keys(pins),'scripts/lib/ios-execution-policy.mjs',
+    'scripts/lib/ios-capacity-scope.mjs','scripts/lib/ios-cache.mjs','scripts/lib/ios-capacity.mjs',
+    'scripts/lib/ios-touch-checkpoints.mjs'])) p.write(file,originalSource(file))
+  childProcess.execFileSync = (program,args,options) => originalExec(program,args,
+    program === 'git' && options?.cwd === p.root && ['show','cat-file'].includes(args[0])
+      ? {...options,cwd:repository} : options)
+  syncBuiltinESMExports()
+  try {
+    const read = fs.readFileSync, exists = fs.existsSync, cli = fs.readFileSync(path.join(p.root,'scripts/ios-app.mjs'),'utf8')
+    assert.equal(reviewedSuccessView(p.root,()=>legacyEncodingActive()),true)
+    assert.equal(legacyEncodingActive(),false)
+    assert.equal(fs.readFileSync,read);assert.equal(fs.existsSync,exists)
+    assert.equal(fs.readFileSync(path.join(p.root,'scripts/ios-app.mjs'),'utf8'),cli)
+    assert.throws(()=>reviewedSuccessView(p.root,()=>{throw new Error('controlled reader failure')}),/controlled reader/)
+    assert.equal(fs.readFileSync,read);assert.equal(fs.existsSync,exists)
+    assert.equal(legacyEncodingActive(),false)
+    const native = {kind:'full',mode:'ios-smoke'}
+    const measured = reviewedSuccessView(p.root,()=>suiteMeasurement(p.root,native))
+    p.write('app/src/baseline.ts','export const baseline = 2')
+    assert.notEqual(reviewedSuccessView(p.root,()=>suiteMeasurement(p.root,native)),measured)
+    for (const file of ['scripts/ios-app.mjs','scripts/lib/ios-processes.mjs','scripts/lib/ios-execution-policy.mjs',
+      'scripts/lib/ios-capacity.mjs','scripts/lib/ios-capacity-scope.mjs']) {
+      const before = fs.readFileSync(path.join(p.root,file),'utf8')
+      p.write(file,before+'\nconst unexpectedRuntimeEffect = 1\n')
+      assert.equal(reviewedSuccessView(p.root,()=>true),undefined,file)
+      p.write(file,before)
+      assert.equal(reviewedSuccessView(p.root,()=>true),true,'恢复后仍实时核对生产者')
+    }
+    const planner = fs.readFileSync(path.join(p.root,'scripts/lib/ios-ci-plan.mjs'),'utf8')
+    p.write('scripts/lib/ios-ci-plan.mjs',planner+'\nfunction suitePlanMeasurement(root,suite,source,range) { fs.rmSync(root); return "fake" }')
+    assert.equal(reviewedSuccessView(p.root,()=>true),undefined,'不能将写入伪装成测量元数据')
+    p.write('scripts/lib/ios-ci-plan.mjs',planner)
+    assert.equal(fs.readFileSync(path.join(p.root,'scripts/lib/ios-success-path-compat.mjs'),'utf8'),policy)
+  } finally { childProcess.execFileSync = originalExec;syncBuiltinESMExports() }
+})
+
+test('容量探针正文按真实消费者隔离，普通原生和完整触摸不扩散失效', t => {
+  const p = fixture(t)
+  p.write('app/ios/App/NativeTests/NativeSqliteTests.swift', 'func testReview() { web.callAsyncJavaScript("return await MyBillNativeProbe.reviewPages()") }')
+  const probe = 'export async function reviewPages() { return 1 }\nexport async function capacityPages(count:number) { return count }'
+  p.write('app/native-tests/iosReviewProbe.ts', probe)
+  const native = { kind: 'full', mode: 'ios-smoke' }, touch = { kind: 'full', mode: 'ios-touch' }, capacity = { kind: 'scenario', scenario: 'scale-10000' }
+  const before = [native,touch,capacity].map(s => suiteMeasurement(p.root,s))
+  p.write('app/native-tests/iosReviewProbe.ts', probe.replace('return count', 'console.log(count); return count'))
+  assert.equal(suiteMeasurement(p.root,native),before[0])
+  assert.equal(suiteMeasurement(p.root,touch),before[1])
+  assert.notEqual(suiteMeasurement(p.root,capacity),before[2])
+  p.write('app/native-tests/iosReviewProbe.ts', probe.replace('return 1','throw new Error("failed")'))
+  assert.notEqual(suiteMeasurement(p.root,native),before[0])
+  assert.notEqual(suiteMeasurement(p.root,touch),before[1])
+  for (const consumer of ['MyBillNativeProbe.capacityPages()', 'const alias = MyBillNativeProbe; alias[key]()',
+    'web.callAsyncJavaScript(program)', 'MyBillNativeProbe[method]()']) {
+    p.write('app/ios/App/NativeTests/NativeSqliteTests.swift', consumer)
+    assert.deepEqual(nonCapacityProbeInput(p.root,Buffer.from(probe)),Buffer.from(probe),consumer)
+  }
+  p.write('app/ios/App/NativeTests/NativeSqliteTests.swift', 'MyBillNativeProbe.reviewPages()')
+  for (const extra of ['\nglobalThis.hook = capacityPages', '\nglobalThis.hook = () => 1', '\nexport const value = capacityPages()',
+    '\nexport function dynamic(key) { return window[key]() }']) {
+    const raw = Buffer.from(probe+extra)
+    assert.deepEqual(nonCapacityProbeInput(p.root,raw),raw)
+  }
+  for (const consumer of [
+    'import { capacityPages as save } from "./iosReviewProbe"; export const run = save',
+    'import * as api from "./sqliteProbe"; export const run = () => api[key]()',
+    'export const run = () => import(moduleName)',
+    'export const run = () => window[key]()'
+  ]) {
+    p.write('app/native-tests/alias.ts',consumer)
+    assert.deepEqual(nonCapacityProbeInput(p.root,Buffer.from(probe)),Buffer.from(probe),consumer)
+  }
+})
 
 function successTransition(t) {
   const p=fixture(t,true)

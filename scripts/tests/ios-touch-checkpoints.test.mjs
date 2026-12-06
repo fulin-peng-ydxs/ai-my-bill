@@ -103,6 +103,25 @@ test('阶段续验保留旧失败及原阶段时间，只恢复受管合成账�
   assert.equal(fs.existsSync(path.join(native, 'touch-fixture.json')), true)
 })
 
+test('已完成触摸按原源码只读核验，真实续验不能借旧视图且较新失败仍阻断', async t => {
+  const f = fixture(t)
+  f.capture('prepared')
+  const binding = await f.finish()
+  const meta = JSON.parse(fs.readFileSync(path.join(f.root,binding.checkpoint,'checkpoint.json')))
+  const completed = {...f.original,touchResume:binding,
+    timings:meta.phases.map(phase=>({...phase,touchReusedFrom:binding.checkpoint}))}
+  const original = fs.readFileSync(path.join(f.source,'result.json'))
+  f.write('scripts/lib/fixture.mjs','// consumer-only source changed')
+  assert.doesNotThrow(()=>validateTouchReuse(f.root,completed,0,meta.sourceInputs))
+  assert.throws(()=>readTouchResume(f.root,f.source,f.session,f.original.fingerprint,f.original.environment,0,
+    meta.sourceInputs,{verificationSource:meta.sourceInputs,verificationInput:f.original.inputHash}),/仅供已结束/)
+  const state = readState(f.root)
+  state.localFailures['new-readback'] = {completedAt:Date.now(),required:['native-readback/DictionaryTouch/Release']}
+  f.write(f.base+'/ios-verification-state.json',state)
+  assert.throws(()=>validateTouchReuse(f.root,completed,0,meta.sourceInputs),/不能追认|来源失效|来源绑定/)
+  assert.deepEqual(fs.readFileSync(path.join(f.source,'result.json')),original)
+})
+
 test('失败测试或缺少实际回读不得发布快照，旧目录不能覆盖', t => {
   const f = fixture(t)
   f.capture('prepared')

@@ -6,7 +6,7 @@ import { generated } from './ios-cache.mjs'
 import { selection } from './ios-debug.mjs'
 import { compatibilityProducerPinsDigest } from './ios-execution-compat-policy.mjs'
 import { scopedSource, interactionCase, legacyProducerSource, isolatedInteraction } from './ios-scenario-dependencies.mjs'
-import { capacityModules, capacityModuleInput, capacityExecutionIsolated } from './ios-capacity-scope.mjs'
+import { capacityModules, capacityModuleInput, capacityExecutionIsolated, nonCapacityProbeInput } from './ios-capacity-scope.mjs'
 import { bootProgramInput } from './ios-boot-scope.mjs'
 import { uiSourceScope, uiPageSeeds, uiScopePolicyInput } from './ios-ui-dependencies.mjs'
 import { nativeDependencyInput } from './ios-dependency-inputs.mjs'
@@ -16,6 +16,17 @@ const scopedPolicySha = 'd9836315f57faecc7aa4bcfb677aa71a1b3ed11751390c73d60a185
 const scopedPolicyPath = 'scripts/lib/ios-scenario-dependencies.mjs'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+let legacyView = false
+export const legacyEncodingActive = () => legacyView
+export function withLegacyEncoding(reader) {
+  const previous = legacyView
+  legacyView = true
+  try {
+    const value = reader()
+    if (typeof value?.then === 'function') throw new Error('历史编码只允许同步只读消费。')
+    return value
+  } finally { legacyView = previous }
+}
 const swiftPath = 'app/ios/App/UITests/DictionaryTouchTests.swift'
 // Strip comments and quoted literals only for brace discovery. Original bodies remain hashed.
 function maskSwift(text) {
@@ -199,6 +210,8 @@ function filesInput(root, inputs, omit = () => false, interaction = false, capac
       const raw = projection?.[relative] ? Buffer.from(projection[relative].content) : relative === ciProducerPath ? ciProducerBytes(root)
         : relative === verificationPath ? Buffer.from(verificationProducerInput(fs.readFileSync(file, 'utf8'))) : fs.readFileSync(file)
       let scoped = trusted ? scopedSource(relative, raw, interaction) : raw
+      if (!legacyView && !capacity && relative === 'app/native-tests/iosReviewProbe.ts')
+        scoped = nonCapacityProbeInput(root, scoped)
       if (scope && relative === 'scripts/lib/ios-ui-dependencies.mjs')
         scoped = Buffer.from(uiScopePolicyInput(scoped.toString('utf8'), scope.caseName))
       if (isolatedCapacity && capacityModules.includes(relative))
@@ -271,6 +284,9 @@ export function suiteMeasurement(root, suite) {
     inputs.push('config/ios-simulator-performance.json', 'scripts/lib/ios-simulator-performance.mjs')
   if (suite.kind === 'full' && suite.mode === 'ios-touch')
     inputs.push('scripts/lib/ios-touch-checkpoints.mjs')
-  return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || file.startsWith('app/ios/App/UITests/'), false, capacity, boot,
+  // Complete touch binds its entire Swift test file itself. A whole-repository
+  // measurement is unnecessary and would invalidate it for unrelated tool tests.
+  const touch = !legacyView && suite.kind === 'full' && suite.mode === 'ios-touch'
+  return filesInput(root, inputs, file => /\.spec\.ts$/.test(file) || !touch && file.startsWith('app/ios/App/UITests/'), false, capacity, boot,
     undefined, false, suite.kind === 'full' && suite.mode === 'ios-smoke')
 }
