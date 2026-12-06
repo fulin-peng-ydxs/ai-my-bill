@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { resultsDirectory, reconcile } from './ios-ci-run.mjs'
+import { resultsDirectory, reconcile, validateSuiteEvidence } from './ios-ci-run.mjs'
 import { assertMeasuredPlan, digest, registry } from './ios-ci-plan.mjs'
 import { productionIdentity } from './ios-manual-acceptance.mjs'
 import { nativeEnvironment, measurementHost } from './ios-evidence-inputs.mjs'
@@ -18,6 +18,34 @@ import { formalTouchOwner, uiPreparationProofs, formalUiPreparation, uiPreparati
 const read = file => {
   if (fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) throw new Error('最终验收必须读取普通原件。')
   return JSON.parse(fs.readFileSync(file, 'utf8'))
+}
+
+/** A later complete UI suite may repair its registration barrier; never relabel the older full touch run. */
+export function registeredUiRepair(root, failure, rows, environment, validate = validateSuiteEvidence) {
+  const definition = registry(root).suites[failure.suite]
+  if (definition?.kind !== 'ui') return
+  const barrier = failure.completedAt ?? failure.startedAt
+  const success = rows.filter(row => row.suite === failure.suite && row.status === 'passed' && row.startedAt > barrier)
+    .sort((a, b) => b.startedAt - a.startedAt || b.completedAt - a.completedAt)[0]
+  if (!success) return
+  const directory = resultsDirectory(root, success.directory)
+  const plan = read(path.join(directory, 'ci-plan.json'))
+  const suite = plan.suites.find(item => item.name === failure.suite)
+  const strip = ({ name, reasons, ...value }) => value
+  if (plan.execution !== 'local' || !suite || digest(strip(suite)) !== digest(strip(definition)) ||
+      success.input !== plan.measurementInput || success.scopeInput !== plan.measurementScopes?.[suite.name])
+    throw new Error('后续 UI 专项登记与原计划不符。')
+  validate(root, directory, plan, suite, { reuse: true })
+  const receipt = read(path.join(directory, suite.name, 'receipt.json'))
+  const primary = receipt.reports.find(report => report.primary && report.role === 'primary')
+  const result = primary && read(path.join(directory, suite.name, primary.path))
+  if (receipt.aggregation || success.startedAt !== receipt.startedAt || success.completedAt !== receipt.completedAt ||
+      !Number.isSafeInteger(success.startedAt) || !Number.isSafeInteger(success.completedAt) ||
+      success.completedAt < success.startedAt || success.completedAt > Date.now() ||
+      result?.environment !== JSON.stringify(environment))
+    throw new Error('后续 UI 专项时间、平台或原件归属不符。')
+  return { suite: suite.name, directory: success.directory, startedAt: receipt.startedAt,
+    completedAt: receipt.completedAt, reportHash: digest(receipt), planHash: digest(plan) }
 }
 
 /** Archive consumes a complete final run, never reruns it or replaces it with a PR/local-required summary. */
@@ -114,18 +142,23 @@ export function verifyFinalCandidate(root, input, production, {
       throw new Error('最终验收后存在容量失败、取消或未完成记录。', { cause })
     }
   }
-  const formalRows = formalAttempts(root)
+  const formalRows = formalAttempts(root), registeredRepairs = []
   for (const row of formalRows) {
     if (row.status === 'passed') continue
     const source = sources.get(row.suite) ?? (definitions[row.suite]?.kind === 'ui' ? sources.get('touch') : undefined)
     const time = row.completedAt ?? row.startedAt
-    if (source && (!Number.isSafeInteger(time) || time <= 0 || time >= source.receipt.startedAt))
-      throw new Error('最终验收后存在已登记失败或未完成专项：' + row.suite)
+    if (source && (!Number.isSafeInteger(time) || time <= 0 || time >= source.receipt.startedAt)) {
+      const repair = Number.isSafeInteger(time) && time > 0 && registeredUiRepair(root, row, formalRows, actualEnvironment)
+      if (!repair) throw new Error('最终验收后存在已登记失败或未完成专项：' + row.suite)
+      registeredRepairs.push(repair)
+    }
   }
   assertRecoveryFailureBarrier(root, definitions['native-sqlite'], sources.get('native-sqlite').receipt.startedAt, formalRows)
   return {
     directory: path.relative(root, directory), plan: plan.id, resultHash: digest(original),
     source: plan.source, productionInput: production.input, environment: actualEnvironment, completeCandidate: true,
+    ...(registeredRepairs.length ? { registeredRepairs: [...new Map(registeredRepairs.map(proof =>
+      [JSON.stringify([proof.suite, proof.directory]), proof])).values()] } : {}),
     ...(preparationRepairs.length ? { preparationRepairs: [...new Map(preparationRepairs.map(proof =>
       [JSON.stringify([proof.target, proof.run]), proof])).values()] } : {}),
     ...(commonRepairs.length ? { commonRepairs: [...new Map(commonRepairs.map(proof =>

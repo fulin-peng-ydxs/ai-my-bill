@@ -12,7 +12,7 @@ import { caseMeasurement, caseMeasurements, suiteMeasurement } from '../lib/ios-
 import { controlInputs, inputHash, requireEvidence, requireEvidenceSet, readState, beginFull, recordLocal, needsPhaseRepair } from '../lib/ios-verification.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
 import { captureCommonChecks, readCommonChecks, readOriginalFullCommon, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
-import { verifyFinalCandidate } from '../lib/ios-release-final.mjs'
+import { verifyFinalCandidate, registeredUiRepair } from '../lib/ios-release-final.mjs'
 import { productionIdentity } from '../lib/ios-manual-acceptance.mjs'
 import { executeGroup, resultsDirectory, reconcile, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
 import { localGate } from '../lib/ios-local-gate.mjs'
@@ -1050,6 +1050,41 @@ test('发布最终验收：后续失败/取消/未完成保持屏障，不被旧
   }
   p.write(stateFile, state)
   assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /容量失败/)
+})
+
+test('归档登记修复：只消费失败后完整 UI 专项原件，旧成功、错输入及损坏终态仍拒绝', t => {
+  const p = finalFixture(t), suiteName = 'ui-query-input', directory = '.local/ios/tmp/ai-agent/ios-ci-query-repair'
+  const plan = createPlan(p.root, suiteName), suite = plan.suites.find(row => row.name === suiteName)
+  const startedAt = Date.now() - 200, completedAt = startedAt + 50
+  const row = { suite: suiteName, status: 'passed', directory, input: plan.measurementInput,
+    scopeInput: plan.measurementScopes?.[suiteName], startedAt, completedAt }
+  const failure = { suite: suiteName, status: 'failed', startedAt: startedAt - 100, completedAt: startedAt - 1 }
+  const receipt = { startedAt, completedAt, reports: [{ primary: true, role: 'primary', path: 'original.json' }] }
+  p.write(directory + '/ci-plan.json', plan)
+  p.write(directory + '/' + suiteName + '/receipt.json', receipt)
+  const reportFile = directory + '/' + suiteName + '/original.json'
+  p.write(reportFile, { environment: JSON.stringify(p.environment) })
+  let calls = 0
+  const validate = (root, actual, input, target, options) => {
+    calls++
+    assert.equal(root, p.root); assert.equal(actual, path.join(p.root, directory))
+    assert.deepEqual(input, plan); assert.deepEqual(target, suite); assert.deepEqual(options, { reuse: true })
+  }
+  const original = fs.readFileSync(path.join(p.root, reportFile))
+  assert.equal(registeredUiRepair(p.root, failure, [failure, row], p.environment, validate).directory, directory)
+  assert.equal(calls, 1)
+  assert.equal(registeredUiRepair(p.root, { ...failure, completedAt: startedAt }, [row], p.environment, validate), undefined)
+  assert.equal(registeredUiRepair(p.root, { ...failure, suite: 'native-sqlite' }, [row], p.environment, validate), undefined)
+  for (const patch of [{ input: 'wrong' }, { scopeInput: 'wrong' }, { completedAt: completedAt + 1 }])
+    assert.throws(() => registeredUiRepair(p.root, failure, [{ ...row, ...patch }], p.environment, validate), /不符/)
+  assert.throws(() => registeredUiRepair(p.root, failure, [row], p.environment, () => { throw new Error('外层失败或原报告损坏') }), /外层失败/)
+  assert.throws(() => registeredUiRepair(p.root, failure, [row], { other: true }, validate), /不符/)
+  p.write(directory + '/' + suiteName + '/receipt.json', { ...receipt, aggregation: {} })
+  assert.throws(() => registeredUiRepair(p.root, failure, [row], p.environment, validate), /不符/)
+  p.write(directory + '/' + suiteName + '/receipt.json', receipt)
+  p.write(directory + '/ci-plan.json', { ...plan, suites: [{ ...suite, scenario: 'other' }] })
+  assert.throws(() => registeredUiRepair(p.root, failure, [row], p.environment, validate), /不符/)
+  assert.deepEqual(fs.readFileSync(path.join(p.root, reportFile)), original)
 })
 
 test('最终安装屏障与本地阶段判据一致：完整 hosted 安装承接 App，其他目标和较新失败仍拒绝', t => {
