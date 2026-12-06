@@ -26,6 +26,7 @@ import {
 } from '../lib/ios-ci-plan.mjs'
 import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
   aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence, prepareDependencies, archiveGroup } from '../lib/ios-ci-run.mjs'
+import { suiteGroupFile } from '../lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
 import { audit, auditDependencies, swiftLock } from '../lib/ios-audit.mjs'
 import { assertScriptReport, assertModePhases, requiredModePhases } from '../lib/ios-test-reports.mjs'
@@ -40,14 +41,165 @@ import { verifyReadiness } from '../lib/ios-push-readiness.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
 
-test('完整触摸复用保护整个测试工程，UI 变化不使无关完整原生结果失效', t => {
+test('完整触摸按执行输入复用，工具单测不扩大失效而 UI 变化仍被保护', t => {
   const p = fixture(t)
   const touch = prepare(p, 'touch', 'touch-scope'), native = prepare(p, 'native-sqlite', 'native-scope')
   assert.doesNotThrow(() => assertMeasuredPlan(p.root, touch.plan, 'touch'))
   assert.doesNotThrow(() => assertMeasuredPlan(p.root, native.plan, 'native-sqlite'))
-  fs.appendFileSync(path.join(p.root, 'app/ios/App/UITests/DictionaryTouchTests.swift'), '\n// Changed UI test input\n')
-  assert.throws(() => assertMeasuredPlan(p.root, touch.plan, 'touch'), /完整触摸/)
+  p.write('scripts/tests/unrelated.test.mjs', '// unrelated tool regression')
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, touch.plan, 'touch'))
   assert.doesNotThrow(() => assertMeasuredPlan(p.root, native.plan, 'native-sqlite'))
+  fs.appendFileSync(path.join(p.root, 'app/ios/App/UITests/DictionaryTouchTests.swift'), '\n// Changed UI test input\n')
+  assert.throws(() => assertMeasuredPlan(p.root, touch.plan, 'touch'), /历史专项/)
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, native.plan, 'native-sqlite'))
+})
+
+test('旧完整触摸从原始整份输入补核 Swift，不把无关工具单测扩大成页面重验', t => {
+  const p = fixture(t), prepared = prepare(p,'touch','legacy-touch-input'), {id,measurementFormat,...body} = prepared.plan
+  const legacy = {...body,id:digest(body)}, original = JSON.stringify(legacy)
+  p.write('scripts/tests/unrelated.test.mjs','// unrelated tooling')
+  assert.doesNotThrow(()=>assertMeasuredPlan(p.root,legacy,'touch'))
+  assert.equal(JSON.stringify(legacy),original)
+  const unknown = {...body,measurementInput:'e'.repeat(64)}
+  assert.throws(()=>assertMeasuredPlan(p.root,{...unknown,id:digest(unknown)},'touch'),/完整重现/)
+  fs.appendFileSync(path.join(p.root,'app/ios/App/UITests/DictionaryTouchTests.swift'),'\n// changed real UI input')
+  assert.throws(()=>assertMeasuredPlan(p.root,legacy,'touch'),/失效|UI 测试/)
+})
+
+test('常规历史范围按各自实际输入核对，未知格式和真实执行输入变化拒绝复用', t => {
+  const p = fixture(t), audit = prepare(p, 'dependency-audit', 'audit-scope'), quality = prepare(p, 'workflow-quality', 'quality-scope')
+  p.write('scripts/tests/unrelated.test.mjs', '// new tool test')
+  const config = JSON.parse(fs.readFileSync(path.join(p.root, 'config/ios-ci.json')))
+  config.suites['dependency-audit'].description += ' metadata'
+  p.write('config/ios-ci.json', config)
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, audit.plan, 'dependency-audit'))
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, quality.plan, 'workflow-quality'))
+  p.write('.github/workflows/new.yml', 'name: new workflow')
+  assert.throws(() => assertMeasuredPlan(p.root, quality.plan, 'workflow-quality'), /实际输入/)
+  const configured = prepare(p,'workflow-quality','quality-config-scope')
+  p.write('.github/actionlint.yaml','self-hosted-runner:\n  labels: [custom]')
+  assert.throws(() => assertMeasuredPlan(p.root,configured.plan,'workflow-quality'),/实际输入/)
+  const secrets = prepare(p,'secrets','secrets-all-source')
+  p.write('unrelated-root.md','new source to scan')
+  assert.throws(() => assertMeasuredPlan(p.root,secrets.plan,'secrets'),/实际输入/)
+  p.write('scripts/lib/ios-audit.mjs', '// changed actual audit implementation')
+  assert.throws(() => assertMeasuredPlan(p.root, audit.plan, 'dependency-audit'), /实际输入/)
+  const { id, ...body } = quality.plan
+  body.measurementFormat = 99
+  assert.throws(() => assertMeasuredPlan(p.root, { ...body, id: digest(body) }, 'workflow-quality'), /格式未知/)
+})
+
+test('旧审计组只承接原源码证明的 Linux 终态，失败、损坏和新格式不回退', t => {
+  const p = fixture(t)
+  const routing = 'export function executionMatrix(plan) { return { include: [...new Set(plan.suites.map((s) => s.runner))].map(group => ({ group, runner: group })) } }'
+  p.write('scripts/lib/ios-ci-plan.mjs', routing)
+  p.commit()
+  const prepared = prepare(p, 'dependency-audit', 'legacy-audit'), { id, measurementFormat, ...body } = prepared.plan
+  const legacy = { ...body, id: digest(body) }, suite = legacy.suites[0]
+  p.write(path.relative(p.root, prepared.directory) + '/ci-plan.json', legacy)
+  p.write(path.relative(p.root, prepared.directory) + '/group-linux.json', { plan: legacy.id, status: 'passed' })
+  const chosen = () => suiteGroupFile(p.root, prepared.directory, legacy, suite)
+  assert.equal(path.basename(chosen()), 'group-linux.json')
+  const inventory = auditDependencies(p.root), report = { status: 'passed',
+    count: inventory.dependencies.length, dependencies: inventory.dependencies.map(item => item.label),
+    findings: [], checkedAt: new Date().toISOString() }
+  const relative = path.relative(p.root, prepared.directory) + '/dependency-audit'
+  p.write(relative + '/audit.json', report)
+  p.write(relative + '/receipt.json', { schema: 1, plan: legacy.id, suite: suite.name,
+    definition: digest(suite), source: legacy.source, status: 'passed', exit: 0,
+    node: process.version, platform: process.platform, measurementHost: measurementHost(),
+    startedAt: Date.now()-100, completedAt: Date.now(),
+    reports: [{ path: 'audit.json', hash: digest(JSON.stringify(report)) }] })
+  assert.doesNotThrow(() => validateSuiteEvidence(p.root, prepared.directory, legacy, suite, {reuse:true}))
+  const final = prepare(p, 'final', 'audit-aggregation')
+  const target = final.plan.suites.find(item => item.name === suite.name)
+  aggregateSuiteReference(p.root,final.directory,final.plan,target,prepared.directory)
+  p.write(path.relative(p.root, final.directory) + '/group-audit.json', {plan:final.plan.id,status:'passed'})
+  assert.doesNotThrow(() => validateSuiteEvidence(p.root,final.directory,final.plan,target,{reuse:true}))
+  for (const status of ['failed', 'running', 'cancelled']) {
+    p.write(path.relative(p.root, prepared.directory) + '/group-audit.json', { plan: legacy.id, status })
+    assert.equal(path.basename(chosen()), 'group-audit.json', status)
+    assert.throws(() => validateSuiteEvidence(p.root,prepared.directory,legacy,suite,{reuse:true}), /执行组/)
+    assert.throws(() => validateSuiteEvidence(p.root,final.directory,final.plan,target,{reuse:true}), /原件/)
+  }
+  fs.writeFileSync(path.join(prepared.directory, 'group-audit.json'), '{broken')
+  assert.equal(path.basename(chosen()), 'group-audit.json')
+  fs.unlinkSync(path.join(prepared.directory, 'group-audit.json'))
+  assert.equal(path.basename(suiteGroupFile(p.root, prepared.directory, prepared.plan, suite)), 'group-audit.json')
+  p.write('scripts/lib/ios-ci-plan.mjs', 'export const executionGroup = suite => suite.kind === "audit" ? "audit" : suite.runner')
+  const modern = { ...body, source: { ...body.source, commit: p.commit() } }
+  assert.equal(path.basename(suiteGroupFile(p.root, prepared.directory, { ...modern, id: digest(modern) }, suite)), 'group-audit.json')
+  assert.equal(path.basename(suiteGroupFile(p.root, prepared.directory, { ...legacy, id: '0'.repeat(64) }, suite)), 'group-audit.json')
+  for (const code of [
+    'export function executionMatrix(plan) { return [] } // new Set(plan.suites.map((s) => s.runner))',
+    'const Set = fake;\n' + routing,
+    'globalThis["Se" + "t"] = fake;\n' + routing,
+    routing.replace('({ group, runner: group })', '({ group, group: "audit" })'),
+    routing.replace('(s) => s.runner', '(s) => "audit"')
+  ]) {
+    p.write('scripts/lib/ios-ci-plan.mjs',code)
+    const changed = {...body,source:{...body.source,commit:p.commit()}}
+    assert.equal(path.basename(suiteGroupFile(p.root,prepared.directory,{...changed,id:digest(changed)},suite)), 'group-audit.json')
+  }
+})
+
+test('旧审计按原始整份输入证明后缩小消费范围，不追认损坏原件或变化的依赖', t => {
+  const p = fixture(t), prepared = prepare(p, 'dependency-audit', 'legacy-audit-input'), { id, measurementFormat, ...body } = prepared.plan
+  const legacy = { ...body, id: digest(body) }, before = JSON.stringify(legacy)
+  p.write('scripts/tests/new.test.mjs', '// unrelated new tooling')
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root,legacy,'dependency-audit'))
+  assert.equal(JSON.stringify(legacy),before)
+  const corrupt = { ...body, measurementInput:'f'.repeat(64) }
+  assert.throws(() => assertMeasuredPlan(p.root,{...corrupt,id:digest(corrupt)},'dependency-audit'), /完整重现/)
+  p.write('scripts/lib/ios-audit.mjs', '// changed audit queries')
+  assert.throws(() => assertMeasuredPlan(p.root,legacy,'dependency-audit'), /实际依赖/)
+  fs.unlinkSync(path.join(p.root,'scripts/lib/ios-audit.mjs'))
+  const lock = JSON.parse(fs.readFileSync(path.join(p.root,'app/package-lock.json')))
+  lock.packages['node_modules/example'].version = '9.0.0'
+  p.write('app/package-lock.json',lock)
+  assert.throws(() => assertMeasuredPlan(p.root,legacy,'dependency-audit'), /实际依赖/)
+})
+
+test('审计跨目录复用保留较新的失败和未完成，不被旧成功或无关输入遮蔽', t => {
+  const p = fixture(t), time = Date.now()-2000
+  const writeProof = (prepared, startedAt, status = 'passed') => {
+    const suite = prepared.plan.suites[0], relative = path.relative(p.root,prepared.directory)
+    const inventory = auditDependencies(p.root), report = {status:'passed',findings:[],checkedAt:new Date().toISOString(),
+      count:inventory.dependencies.length,dependencies:inventory.dependencies.map(item=>item.label)}
+    p.write(relative+'/dependency-audit/audit.json',report)
+    p.write(relative+'/dependency-audit/receipt.json',{schema:1,plan:prepared.plan.id,suite:suite.name,
+      definition:digest(suite),source:prepared.plan.source,node:process.version,platform:process.platform,
+      measurementHost:measurementHost(),startedAt,completedAt:startedAt+1,status,exit:status==='passed'?0:1,
+      reports:[{path:'audit.json',hash:digest(JSON.stringify(report))}]})
+    p.write(relative+'/group-audit.json',{plan:prepared.plan.id,startedAt,status})
+  }
+  const original = prepare(p,'dependency-audit','audit-old-success')
+  writeProof(original,time)
+  const consume = () => validateSuiteEvidence(p.root,original.directory,original.plan,original.plan.suites[0],{reuse:true})
+  assert.doesNotThrow(consume)
+  const originalBytes = fs.readFileSync(path.join(original.directory,'dependency-audit/receipt.json'))
+  const later = prepare(p,'dependency-audit','audit-new-attempt')
+  for (const status of ['failed','cancelled','running']) {
+    writeProof(later,time+100,status)
+    assert.throws(consume,/较新的失败、取消或未完成/)
+  }
+  fs.unlinkSync(path.join(later.directory,'dependency-audit/receipt.json'))
+  assert.throws(consume,/较新的失败、取消或未完成/)
+  writeProof(later,time+100)
+  p.write(path.relative(p.root,later.directory)+'/dependency-audit/audit.json',{status:'failed',findings:[{id:'new-vulnerability'}]})
+  assert.throws(consume,/较新审计原报告/)
+  writeProof(later,time+100)
+  assert.doesNotThrow(consume)
+  const lock = fs.readFileSync(path.join(p.root,'app/package-lock.json'),'utf8'), changed = JSON.parse(lock)
+  changed.packages['node_modules/example'].version = '9.0.0'
+  p.write('app/package-lock.json',changed)
+  const unrelated = prepare(p,'dependency-audit','audit-other-input')
+  writeProof(unrelated,time+200,'failed')
+  p.write('app/package-lock.json',lock)
+  assert.doesNotThrow(consume)
+  fs.writeFileSync(path.join(unrelated.directory,'dependency-audit/receipt.json'),'{broken unrelated receipt')
+  assert.doesNotThrow(consume,'原计划证明输入无关时隔离损坏记录')
+  assert.deepEqual(fs.readFileSync(path.join(original.directory,'dependency-audit/receipt.json')),originalBytes)
 })
 
 test('最终汇总复用完整专项且保留原时间、原件和终态绑定', async t => {

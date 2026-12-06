@@ -386,6 +386,11 @@ export async function executeGroup(root, directory, group, { command = runComman
 }
 
 // CI_CONSUMER_BOUNDARY: result validation below does not change executed native commands.
+// These bindings come from modules already loaded above; they add no producer
+// import effects and must not turn a reader-only fix into a device-startup change.
+import { measurementInputs } from './ios-evidence-inputs.mjs'
+import { readOriginalFullCommon } from './ios-common-checks.mjs'
+import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
 
 // This module only reads durable negatives; it does not issue commands or mutate execution state.
 import { assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
@@ -591,7 +596,7 @@ function validateReports(root, directory, suite, receipt,plan) {
         throw new Error('原生 SQLite 实际执行不完整。')
     }
     if (suite.mode === 'ios-touch') {
-      validateTouchReuse(root, result)
+      validateTouchReuse(root, result, 0, {kind:'git',revision:plan.source.commit})
       const logs = result.timings
         .filter((p) => p.stage === 'test')
         .map((p) => phaseRaw(p.log))
@@ -647,6 +652,128 @@ function validateReports(root, directory, suite, receipt,plan) {
   return commonRepairs
 }
 
+/** Legacy audits shared the Linux group. Select its original terminal only when
+ * the immutable source positively proves that routing; a new failed/missing audit
+ * group must never fall back to an older green Linux terminal.
+ */
+export function suiteGroupFile(root, directory, plan, suite) {
+  const current = path.join(directory, `group-${executionGroup(suite)}.json`)
+  try { fs.lstatSync(current); return current }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+  if (suite.kind !== 'audit' || plan.measurementFormat !== undefined) return current
+  const { id, ...body } = plan
+  if (id !== digest(body) || !/^[a-f0-9]{40}$/.test(plan.source?.commit ?? '')) return current
+  let producer
+  try {
+    producer = process.getBuiltinModule('child_process').execFileSync('git', ['show', plan.source.commit + ':scripts/lib/ios-ci-plan.mjs'], {
+      cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+  } catch { return current }
+  if (!legacyAuditRouting(producer)) return current
+  return path.join(directory, 'group-linux.json')
+}
+
+function legacyAuditRouting(text) {
+  try {
+    const ts = process.getBuiltinModule('module').createRequire(new URL('../../app/package.json', import.meta.url))('typescript')
+    const source = ts.createSourceFile('plan.mjs', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+    if (source.parseDiagnostics.length) return false
+    if (source.statements.some(node => !(ts.isImportDeclaration(node) && node.importClause ||
+        ts.isFunctionDeclaration(node) || ts.isEmptyStatement(node) ||
+        ts.isVariableStatement(node) && node.declarationList.flags & ts.NodeFlags.Const &&
+        node.declarationList.declarations.every(item => ts.isIdentifier(item.name) && item.initializer &&
+          (ts.isArrowFunction(item.initializer) || ts.isStringLiteral(item.initializer)))))) return false
+    let shadowedSet = false
+    const visit = node => {
+      if (ts.isIdentifier(node) && node.text === 'Set' &&
+          !(ts.isNewExpression(node.parent) && node.parent.expression === node)) shadowedSet = true
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    if (shadowedSet) return false
+    const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && node.name?.text === 'executionMatrix')
+    if (functions.length !== 1) return false
+    const fn = functions[0], returned = fn.body?.statements
+    if (fn.parameters.length !== 1 || !ts.isIdentifier(fn.parameters[0].name) || returned?.length !== 1 ||
+        !ts.isReturnStatement(returned[0]) || !returned[0].expression || !ts.isObjectLiteralExpression(returned[0].expression)) return false
+    const unparen = node => { while (ts.isParenthesizedExpression(node)) node = node.expression; return node }
+    const object = returned[0].expression
+    if (object.properties.length !== 1 || !ts.isPropertyAssignment(object.properties[0]) || object.properties[0].name.getText(source) !== 'include') return false
+    const call = object.properties[0].initializer
+    if (!ts.isCallExpression(call) || call.arguments.length !== 1 || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== 'map') return false
+    const array = call.expression.expression
+    if (!ts.isArrayLiteralExpression(array) || array.elements.length !== 1 || !ts.isSpreadElement(array.elements[0])) return false
+    const set = array.elements[0].expression
+    if (!ts.isNewExpression(set) || !ts.isIdentifier(set.expression) || set.expression.text !== 'Set' || set.arguments?.length !== 1) return false
+    const runners = set.arguments[0]
+    if (!ts.isCallExpression(runners) || runners.arguments.length !== 1 || !ts.isPropertyAccessExpression(runners.expression) || runners.expression.name.text !== 'map') return false
+    const suites = runners.expression.expression, select = runners.arguments[0]
+    if (!ts.isPropertyAccessExpression(suites) || suites.name.text !== 'suites' ||
+        !ts.isIdentifier(suites.expression) || suites.expression.text !== fn.parameters[0].name.text ||
+        !ts.isArrowFunction(select) || select.parameters.length !== 1 || !ts.isIdentifier(select.parameters[0].name)) return false
+    const selected = unparen(select.body)
+    if (!ts.isPropertyAccessExpression(selected) || selected.name.text !== 'runner' ||
+        !ts.isIdentifier(selected.expression) || selected.expression.text !== select.parameters[0].name.text) return false
+    const row = call.arguments[0]
+    if (!ts.isArrowFunction(row) || row.parameters.length !== 1 || !ts.isIdentifier(row.parameters[0].name)) return false
+    const result = unparen(row.body)
+    if (!ts.isObjectLiteralExpression(result) || result.properties.some(property =>
+        !(ts.isShorthandPropertyAssignment(property) || ts.isPropertyAssignment(property)) ||
+        !ts.isIdentifier(property.name))) return false
+    const names = result.properties.map(property => property.name.text)
+    const group = result.properties.find(property => property.name.text === 'group')
+    return new Set(names).size === names.length && group && ts.isShorthandPropertyAssignment(group) &&
+      row.parameters[0].name.text === 'group'
+  } catch { return false }
+}
+
+/** An older audit cannot hide a later failed/cancelled/incomplete audit of the
+ * same dependencies. Old grouping and whole-input plans use the same reader;
+ * missing or corrupt related records stay blocking, never synthetic successes.
+ */
+function assertAuditFailureBarrier(root, directory, suite, receipt) {
+  if (suite.kind !== 'audit') return
+  const base = path.join(root, '.local/ios/tmp/ai-agent')
+  const names = fs.readdirSync(base).filter(name => /^ios-ci-[A-Za-z0-9-]+$/.test(name))
+  if (names.length > 10000) throw new Error('审计历史超过有界范围，保留失败状态。')
+  for (const name of names) {
+    const candidate = path.join(base,name)
+    if (candidate === directory) continue
+    const file = path.join(candidate,suite.name,'receipt.json')
+    let later, recordError
+    try {
+      if (fs.existsSync(file)) later = read(file)
+      else {
+        const groupFile = path.join(candidate,'group-audit.json')
+        if (!fs.existsSync(groupFile)) continue
+        const unfinished = read(groupFile)
+        later = {startedAt:unfinished.startedAt,status:'running'}
+      }
+      if (!Number.isSafeInteger(later.startedAt) || later.startedAt <= 0) throw new Error('审计历史时间损坏。')
+      if (later.startedAt <= receipt.startedAt) continue
+    } catch (error) { recordError = error }
+    const plan = read(path.join(candidate,'ci-plan.json'))
+    if (plan.execution !== 'local') continue
+    const measured = plan.suites.find(item => item.name === suite.name)
+    if (!measured) throw new Error('审计历史缺少原计划范围。')
+    try { assertMeasuredPlan(root,plan,suite.name) }
+    catch (error) { if (error.code === 'IOS_MEASUREMENT_CHANGED') continue; throw error }
+    if (recordError) throw recordError
+    const group = read(suiteGroupFile(root,candidate,plan,measured))
+    if (later.plan !== plan.id || group.plan !== plan.id || later.suite !== suite.name ||
+        later.definition !== digest(measured) || !isDeepStrictEqual(later.source,plan.source) ||
+        later.status !== 'passed' || later.exit !== 0 || group.status !== 'passed' || later.cancelled ||
+        !Number.isSafeInteger(later.completedAt) || later.completedAt < later.startedAt || later.completedAt > Date.now())
+      throw new Error('审计存在较新的失败、取消或未完成，不能复用旧成功。')
+    const report = later.reports?.find(item => item.path === 'audit.json')
+    const bytes = plainFile(path.join(candidate,suite.name,'audit.json'))
+    const actual = JSON.parse(bytes)
+    if (!report || report.hash !== digest(bytes) || actual.status !== 'passed' || actual.findings?.length !== 0)
+      throw new Error('较新审计原报告未通过或已损坏，不能复用旧成功。')
+  }
+}
+
 /** Re-read one immutable suite without requiring unrelated suites to stay current or rewriting reports. */
 export function validateSuiteEvidence(root, directory, plan, suite, { reuse = false } = {}) {
   if (reuse) assertMeasuredPlan(root, plan, suite.name)
@@ -668,9 +795,10 @@ export function validateSuiteEvidence(root, directory, plan, suite, { reuse = fa
   if (reuse && receipt.measurementHost !== measurementHost()) throw new Error('历史证据的宿主/Node 环境失效。')
   if (receipt.status !== 'passed' || receipt.exit !== 0)
     throw new Error(receipt.error ?? '套件未完成或取消。')
-  const group = read(path.join(directory, `group-${executionGroup(suite)}.json`))
+  const group = read(suiteGroupFile(root, directory, plan, suite))
   if (group.plan !== plan.id || group.status !== 'passed')
     throw new Error('执行组未完成或清理失败。')
+  assertAuditFailureBarrier(root,directory,suite,receipt)
   if (receipt.aggregation) return validateAggregatedSuite(root, directory, plan, suite, receipt)
   return validateReports(root, dest, suite, receipt,plan)
 }
@@ -688,7 +816,7 @@ export function aggregateSuiteReference(root, directory, plan, suite, sourceDire
   const original = read(path.join(source, suite.name, 'receipt.json'))
   if (original.aggregation || original.platform !== process.platform || original.node !== process.version ||
       original.measurementHost !== measurementHost()) throw new Error('只汇总原本机完整专项，不接受嵌套或跨平台汇总。')
-  const group = read(path.join(source, `group-${executionGroup(suite)}.json`))
+  const group = read(suiteGroupFile(root, source, originalPlan, originalSuite))
   const aggregation = { schema: 1, directory: path.relative(root, source),
     planHash: digest(originalPlan), receiptHash: digest(original), groupHash: digest(group) }
   const target = path.join(directory, suite.name)
@@ -712,13 +840,13 @@ function validateAggregatedSuite(root, directory, plan, suite, receipt) {
   if (source === directory) throw new Error('最终汇总不能引用自身。')
   const originalPlan = read(path.join(source, 'ci-plan.json'))
   const original = read(path.join(source, suite.name, 'receipt.json'))
-  const group = read(path.join(source, `group-${executionGroup(suite)}.json`))
+  const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
+  if (!originalSuite) throw new Error('来源缺少完整专项。')
+  const group = read(suiteGroupFile(root, source, originalPlan, originalSuite))
   if (original.aggregation || digest(originalPlan) !== binding.planHash || digest(original) !== binding.receiptHash ||
       digest(group) !== binding.groupHash || original.platform !== process.platform ||
       original.node !== process.version || original.measurementHost !== measurementHost())
     throw new Error('最终汇总原件或执行平台已变化。')
-  const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
-  if (!originalSuite) throw new Error('来源缺少完整专项。')
   const checked = validateSuiteEvidence(root, source, originalPlan, originalSuite, { reuse: true })
   const { aggregation, ...actual } = receipt
   const expected = { ...original, plan: plan.id, definition: digest(suite), source: plan.source }
@@ -935,7 +1063,12 @@ function validateRegisteredFull(root, receipt, result) {
   const plan = read(path.join(reference, 'ci-plan.json'))
   const preconditionSuite = registration.preconditionSuite ?? receipt.suite
   const suite = plan.suites.find(item => item.name === preconditionSuite)
-  assertMeasuredPlan(root, plan, preconditionSuite)
+  // This is provenance of an ALREADY completed full run, not a claim that its
+  // old common checks cover today's tool changes. The outer full-suite check
+  // proves current business compatibility; final still requires current common.
+  const { id, ...originalPlan } = plan
+  if (id !== digest(originalPlan)) throw new Error('原完整前置计划摘要不符。')
+  if (plan.measurementInput !== measurementInputs(root)) withMeasuredPlanSource(root,plan,() => true)
   const prior = read(path.join(reference, preconditionSuite, 'receipt.json'))
   const directTouch = registration.preconditionSuite === 'app-common' && result.mode === 'ios-touch' && receipt.suite === 'touch'
   const precondition = prior.reports?.find(item => item.primary && item.role === (directTouch ? 'primary' : 'precondition'))
@@ -950,7 +1083,7 @@ function validateRegisteredFull(root, receipt, result) {
     throw new Error('完整原生登记的来源、宿主或执行时间不符。')
   if (typeof precondition.path !== 'string' || path.isAbsolute(precondition.path) || precondition.path.split('/').includes('..'))
     throw new Error('完整原生前置路径越界。')
-  if (directTouch) validateSuiteEvidence(root, reference, plan, suite, { reuse: true })
+  if (directTouch) validateSuiteEvidence(root, reference, plan, suite, { reuse: false })
   const prerequisiteBytes = plainFile(path.join(reference, preconditionSuite, precondition.path))
   if (digest(prerequisiteBytes) !== precondition.hash) throw new Error('完整原生前置原件已变化。')
   const prerequisite = JSON.parse(prerequisiteBytes)
@@ -960,7 +1093,7 @@ function validateRegisteredFull(root, receipt, result) {
     state.history.find(item => item.run === source), state.history)
   // Also validates the invocation terminal and cleanup. Native stages are checked below
   // by the same validateReports/assertModePhases path as a CI-launched full suite.
-  readCommonChecks(root, source, original.inputHash)
+  readOriginalFullCommon(root,source,original.inputHash,{kind:'git',revision:plan.source.commit})
 }
 
 /** Register a completed standard native/touch command against its measured CI precondition.

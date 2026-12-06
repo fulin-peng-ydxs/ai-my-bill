@@ -11,16 +11,17 @@ import { assertEvidenceTerminal } from './ios-evidence-terminal.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { withVerifiedSource } from './ios-touch-inputs.mjs'
 import { suiteMeasurement } from './ios-execution-inputs.mjs'
+import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 
 /** Keep the original execution fingerprint; unrelated UI/tool tests may change only the current consumer's tree. */
 function withCapacitySource(root, measured, result, receipt, consume) {
   const currentInput = inputHash(root)
   const suite = { kind: 'scenario', scenario: measured.target }
-  const currentScope = suiteMeasurement(root, suite)
+  const currentScopes = equivalentSuiteInputs(root, suite)
   const verify = source => {
     if (inputHash(source) !== measured.inputHash || result.inputHash !== measured.inputHash ||
         sourceHash(source, result.environment) !== receipt.sourceHash ||
-        suiteMeasurement(source, suite) !== currentScope)
+        !currentScopes.includes(suiteMeasurement(source, suite)))
       throw new Error('容量原始源码或实际执行依赖已变化。')
     const value = consume(source)
     if (inputHash(root) !== currentInput) throw new Error('容量消费期间源码发生变化。')

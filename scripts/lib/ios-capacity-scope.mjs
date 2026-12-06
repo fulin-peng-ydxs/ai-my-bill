@@ -6,6 +6,64 @@ const require = createRequire(new URL('../../app/package.json', import.meta.url)
 export const capacityModules = ['scripts/lib/ios-scale-run.mjs', 'scripts/lib/ios-scenario-evidence.mjs',
   'scripts/lib/ios-simulator-performance.mjs']
 
+/** Capacity page diagnostics are not called by the ordinary NativeTests route.
+ * Keep the signature, imports and every other statement; unknown references or
+ * module syntax disable the projection rather than hiding a shared side effect.
+ */
+export function nonCapacityProbeInput(root, raw) {
+  try {
+    const ts = require('typescript'), text = raw.toString('utf8')
+    const source = ts.createSourceFile('iosReviewProbe.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    if (source.parseDiagnostics.length) return raw
+    if (source.statements.some(node => !(ts.isImportDeclaration(node) || ts.isEmptyStatement(node) ||
+        ts.isFunctionDeclaration(node) && node.body ||
+        ts.isVariableStatement(node) && node.declarationList.flags & ts.NodeFlags.Const &&
+        node.declarationList.declarations.every(item => ts.isIdentifier(item.name) && item.initializer &&
+          (ts.isArrowFunction(item.initializer) || ts.isFunctionExpression(item.initializer)))))) return raw
+    const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && node.name?.text === 'capacityPages')
+    if (functions.length !== 1 || !functions[0].body) return raw
+    const fn = functions[0], before = text.slice(0, fn.body.getStart(source)), after = text.slice(fn.body.end)
+    const surrounding = text.slice(0, fn.getStart(source)) + after
+    if (/\b(?:capacityPages|eval|Function|Reflect|MyBillNativeProbe)\b|\b(?:window|globalThis)\s*\[/.test(surrounding)) return raw
+    // The bundle entry may only re-export this leaf. A namespace, alias consumer
+    // or dynamic loader in the probe graph makes its reachability unknown.
+    let visited = 0
+    const isolated = directory => !fs.existsSync(directory) || fs.readdirSync(directory).every(name => {
+      if (++visited > 256) return false
+      const file = path.join(directory,name), stat = fs.lstatSync(file)
+      if (fs.realpathSync(file) !== file || stat.isSymbolicLink()) return false
+      if (stat.isDirectory()) return isolated(file)
+      if (!name.endsWith('.ts') || file === path.join(root,'app/native-tests/iosReviewProbe.ts') || name === 'vite.config.ts') return true
+      let consumer = fs.readFileSync(file,'utf8')
+      const tree = ts.createSourceFile(file,consumer,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS)
+      if (tree.parseDiagnostics.length) return false
+      const forwarded = tree.statements.filter(node => ts.isExportDeclaration(node) && node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === './iosReviewProbe')
+      if (forwarded.length) {
+        if (file !== path.join(root,'app/native-tests/sqliteProbe.ts') || forwarded.length !== 1 ||
+            !forwarded[0].exportClause || !ts.isNamedExports(forwarded[0].exportClause) ||
+            forwarded[0].exportClause.elements.some(item => item.propertyName || item.isTypeOnly)) return false
+        consumer = consumer.slice(0,forwarded[0].getStart(tree)) + consumer.slice(forwarded[0].end)
+      }
+      return !/\b(?:capacityPages|iosReviewProbe|MyBillNativeProbe|eval|Function|Reflect)\b|\b(?:window|globalThis)\s*\[|\bimport\s*(?:\*|\()/m.test(consumer)
+    })
+    if (!isolated(path.join(root,'app/native-tests')) || !isolated(path.join(root,'app/test-support'))) return raw
+    // The exported probe can be invoked from Swift. Do not project if any ordinary
+    // test starts consuming it, including an indirect selector stored as a string.
+    const directory = path.join(root, 'app/ios/App/NativeTests')
+    if (!fs.existsSync(directory)) return raw
+    for (const name of fs.readdirSync(directory)) {
+      const file = path.join(directory, name), stat = fs.lstatSync(file)
+      if (!stat.isFile() || fs.realpathSync(file) !== file) return raw
+      const consumer = fs.readFileSync(file, 'utf8')
+      if (/\bcapacityPages\b/.test(consumer) ||
+          /\bMyBillNativeProbe\b/.test(consumer.replace(/\bMyBillNativeProbe\.[A-Za-z_]\w*/g, '')) ||
+          /\bcallAsyncJavaScript\s*\(\s*[^"\s]/.test(consumer)) return raw
+    }
+    return Buffer.from(before + '{}' + after)
+  } catch { return raw }
+}
+
 /** The execution route must positively isolate both lazy imports behind the Capacity scheme.
  * A shared/unknown import or weaker guard disables the projection rather than assuming isolation.
  */

@@ -11,7 +11,7 @@ import { uiSourceScope, uiScopePolicyInput } from '../lib/ios-ui-dependencies.mj
 import { caseMeasurement, caseMeasurements, suiteMeasurement } from '../lib/ios-execution-inputs.mjs'
 import { controlInputs, inputHash, requireEvidence, requireEvidenceSet, readState, beginFull, recordLocal, needsPhaseRepair } from '../lib/ios-verification.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
-import { captureCommonChecks, readCommonChecks, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
+import { captureCommonChecks, readCommonChecks, readOriginalFullCommon, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
 import { verifyFinalCandidate } from '../lib/ios-release-final.mjs'
 import { productionIdentity } from '../lib/ios-manual-acceptance.mjs'
 import { executeGroup, resultsDirectory, reconcile, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
@@ -827,6 +827,24 @@ function commonFixture(t) {
   saveCommon(p, directory, result)
   return { ...p, directory, result }
 }
+
+test('已完成业务的原公共前置不依赖当前缓存，不能签发当前公共能力或隐藏新失败', t => {
+  const p = commonFixture(t), input = inputHash(p.root)
+  assert.throws(()=>readOriginalFullCommon(p.root,p.directory,input),/只接受已完成/)
+  p.result.mode = 'ios-smoke'
+  saveCommon(p,p.directory,p.result)
+  const before = fs.readFileSync(path.join(p.root,p.directory,'result.json'))
+  p.write('app/dist/index.html','new disposable cache')
+  assert.throws(()=>readCommonChecks(p.root,p.directory),/构建产物已失效/)
+  const original = readOriginalFullCommon(p.root,p.directory,input)
+  assert.equal(original.scope,'original-precondition')
+  assert.equal(original.proof,undefined);assert.equal(original.phases,undefined)
+  const state = readState(p.root)
+  state.localFailures['new-failure'] = {inputHash:input,completedAt:Date.now(),required:['check/app-tests']}
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json',state)
+  assert.throws(()=>readOriginalFullCommon(p.root,p.directory,input),/更新失败/)
+  assert.deepEqual(fs.readFileSync(path.join(p.root,p.directory,'result.json')),before)
+})
 
 test('公共检查：同输入同平台复用原阶段，保留时间和日志；前置只证明实际公共范围', t => {
   const p = commonFixture(t), input = inputHash(p.root)
