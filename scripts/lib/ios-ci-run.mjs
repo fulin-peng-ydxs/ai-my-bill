@@ -573,9 +573,15 @@ function validateReports(root, directory, suite, receipt,plan) {
       if (!item) throw new Error('缺少专项原始报告：'+name)
       return path.join(directory,item.path)
     }
-    validateScenario(root,suite.scenario,result,name=>plainFile(reportFor(name)).toString(),name=>readScaleCold(reportFor(name)))
-    if (selection('--scenario',suite.scenario,[]).scheme === 'Capacity')
+    if (selection('--scenario',suite.scenario,[]).scheme === 'Capacity') {
+      if (result.requested?.kind !== 'scenario' || result.requested.name !== suite.scenario)
+        throw new Error('容量实际执行规模与计划不符。')
+      // The shared original reader verifies source projection AND every raw metric/window.
+      // Archived files must match it byte-for-byte; do not also compare unrelated current UI sources.
       assertOriginalPartial(root,directory,receipt,result)
+    } else {
+      validateScenario(root,suite.scenario,result,name=>plainFile(reportFor(name)).toString(),name=>readScaleCold(reportFor(name)))
+    }
   }
   if (suite.kind === 'ui') {
     const kind = suite.case ? 'case' : 'scenario'

@@ -1251,6 +1251,22 @@ test('T9 查询夹具只准备输入，回读拒绝缺失编辑和额外写入',
   } finally { db.close() }
 })
 
+test('T9 Unicode 原生输入与回读确认焦点，保留 200/201 严格断言', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('func test34LedgerUnicodeInput()'), source.indexOf('private func pasteIntoSearch('))
+  const verify = value => {
+    assert.match(value, /bounds\.contains\(CGPoint\(x: frame\.midX, y: frame\.midY\)\)/)
+    assert.match(value, /withOffset\(CGVector\(dx: frame\.midX - bounds\.minX, dy: frame\.midY - bounds\.minY\)\)\.tap\(\)/)
+    assert.match(value, /keyboards\.firstMatch\.waitForExistence\(timeout: 3\)/)
+    assert.match(value, /focusSearch\(\)[\s\S]*String\(repeating: "😀", count: 200\)[\s\S]*app\.typeText\(full\)\s+focusSearch\(\)\s+expectValue\(app\.searchFields\.firstMatch, full\)\s+focusSearch\(\)\s+app\.typeText\("新"\)\s+expectValue\(app\.searchFields\.firstMatch, full\)/)
+    assert.doesNotMatch(value, /evaluateJavaScript|setValue|typeText\(full\)[\s\S]*typeText\(full\)/)
+  }
+  verify(body)
+  assert.throws(() => verify(body.replace('app.typeText(full)\n        focusSearch()', 'app.typeText(full)')))
+  assert.throws(() => verify(body.replace('expectValue(app.searchFields.firstMatch, full)', '')))
+  assert.throws(() => verify(body.replace('count: 200', 'count: 201')))
+})
+
 test('T9 Unicode 输入夹具独立回读，拒绝任何业务改写', (t) => {
   const { file, execute } = touchFixture(temporary(t))
   assert.equal(execute('debug-query-34,35').status, 0)

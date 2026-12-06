@@ -1348,15 +1348,28 @@ final class DictionaryTouchTests: XCTestCase {
     func test34LedgerUnicodeInput() {
         tap("收支明细")
         let search = app.searchFields.firstMatch
-        search.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+        let frame = search.frame
+        let bounds = app.frame
+        guard !frame.isNull, !frame.isInfinite, frame.width > 0, frame.height > 0,
+              bounds.contains(CGPoint(x: frame.midX, y: frame.midY)) else {
+            XCTFail("搜索框没有可用的原生触摸位置")
+            return
+        }
+        // 长文本输入可使 WebKit 丢失字段的 AX 焦点；用已核验的原位触摸恢复，值仍严格回读。
+        let focusSearch = {
+            self.app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+                .withOffset(CGVector(dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
+            XCTAssertTrue(self.app.keyboards.firstMatch.waitForExistence(timeout: 3), "搜索键盘未就绪")
+        }
+        focusSearch()
         let full = String(repeating: "😀", count: 200)
-        search.typeText(full)
-        expectValue(search, full)
-        // 长文本回读后重新建立真实输入焦点，不依赖 WebKit 的旧 AX 焦点快照。
-        search.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
-        search.typeText("新")
-        expectValue(search, full)
+        app.typeText(full)
+        focusSearch()
+        expectValue(app.searchFields.firstMatch, full)
+        focusSearch()
+        app.typeText("新")
+        expectValue(app.searchFields.firstMatch, full)
         tap("清空搜索")
         print("LEDGER_QUERY_TOUCH_UNICODE_INPUT_200_ACCEPTED_201_REJECTED")
     }

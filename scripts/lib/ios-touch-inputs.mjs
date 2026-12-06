@@ -63,6 +63,18 @@ function materialize(directory, files) {
 }
 const treeHash = files => digest([...files].sort(([a], [b]) => a.localeCompare(b)).map(([name, value]) => [name, value.mode, hash(value.bytes)]))
 
+/** Read a verified original source in an isolated tree; never execute historical code or expose its stored snapshot for writes. */
+export function withVerifiedSource(root, hint, expectedInput, reader) {
+  const { files } = readTouchInputs(root, hint, expectedInput)
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-agent-evidence-source-')))
+  try {
+    materialize(directory, files)
+    const value = reader(directory)
+    if (typeof value?.then === 'function') throw new Error('原始源码消费必须同步完成。')
+    return value
+  } finally { fs.rmSync(directory, { recursive: true, force: true }) }
+}
+
 /** Snapshot source bytes once, separately from reports and synthetic ledger data. */
 export function snapshotTouchInputs(root, native, expectedInput) {
   if (inputHash(root) !== expectedInput) throw new Error('执行期间源码变化，拒绝发布阶段源码。')

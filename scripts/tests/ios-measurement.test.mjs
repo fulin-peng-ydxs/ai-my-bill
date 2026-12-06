@@ -1473,6 +1473,60 @@ function capacityProof(p) {
   return {run,relative,result,context,value,measured,invocation}
 }
 
+test('Capacity 旧输入仅复用真实执行依赖相同的完整原件，各消费入口保留源码与失败校验',async t=>{
+  const descriptor=Object.getOwnPropertyDescriptor(process,'platform')
+  Object.defineProperty(process,'platform',{value:'darwin'})
+  try {
+    const p=fixture(t,true);makeHashable(p)
+    p.session.context.state='open';p.write(p.base+'/test-context.json',p.session.context)
+    const revision=p.commit(),item=capacityProof(p)
+    item.value.report.receipt.commit=revision
+    item.value.report.receipt.workingTree=false
+    p.write(item.relative+'/capacity-report.json',item.value.report)
+    const plan=createPlan(p.root,'scale-10000'),suite=plan.suites[0]
+    const directory=resultsDirectory(p.root,'.local/ios/tmp/ai-agent/ios-ci-originalcapacity',true)
+    p.write(path.relative(p.root,path.join(directory,'ci-plan.json')),plan)
+    await executeGroup(p.root,directory,'macos',{session:p.session.directory,command:async(_root,_program,args)=>{
+      if(args[1]==='debug'&&args[2]==='run')return'EVIDENCE='+item.run+'\n'
+      if(args[1]==='debug'&&args[2]==='suspend')return''
+      throw Error('unexpected native command')
+    }})
+    const original=fs.readFileSync(path.join(item.run,'capacity-report.json'))
+    const state=JSON.stringify(readState(p.root))
+    const check=()=>{
+      requireEvidence(p.root,item.run,inputHash(p.root),JSON.stringify(environment))
+      validateSuiteEvidence(p.root,directory,plan,suite,{reuse:true})
+    }
+    p.write(swiftFile,fs.readFileSync(path.join(p.root,swiftFile),'utf8')+'\n// unrelated UI repair\n')
+    p.write('scripts/tests/unrelated.test.mjs','// unrelated tool regression\n')
+    assert.notEqual(inputHash(p.root),item.measured.inputHash)
+    assert.doesNotThrow(check)
+    assert.deepEqual(fs.readFileSync(path.join(item.run,'capacity-report.json')),original)
+    assert.equal(JSON.stringify(readState(p.root)),state,'只读复用不重签原登记或清除失败')
+    for(const [file,value]of [
+      ['app/src/baseline.ts','export const baseline = 2'],
+      ['app/ios/App/CapacityTests/CapacityTests.swift','// changed capacity executor'],
+      ['scripts/lib/ios-scale-run.mjs','// changed runtime'],
+      ['config/ios-simulator-performance.json','{"changed":true}']
+    ]) {
+      const target=path.join(p.root,file),before=fs.existsSync(target)?fs.readFileSync(target):undefined
+      p.write(file,value)
+      assert.throws(check,undefined,file)
+      if(before)fs.writeFileSync(target,before);else fs.unlinkSync(target)
+    }
+    for(const changes of [{commit:'0'.repeat(40)},{workingTree:true},{sourceHash:'f'.repeat(64)}]) {
+      p.write(item.relative+'/capacity-report.json',{
+        ...item.value.report,receipt:{...item.value.report.receipt,...changes}})
+      assert.throws(check,undefined,JSON.stringify(changes))
+      fs.writeFileSync(path.join(item.run,'capacity-report.json'),original)
+    }
+    p.write(path.relative(p.root,item.invocation.run)+'/result.json',{
+      scope:'invocation',mode:'debug run',status:'failed',startedAt:900,finishedAt:3400,
+      ownerPid:item.invocation.ownerPid,cancelled:true})
+    assert.throws(check,undefined,'新失败外层不能由旧完整容量成功覆盖')
+  } finally {Object.defineProperty(process,'platform',descriptor)}
+})
+
 test('Capacity 入口按独立执行前登记及原始完整报告验收，不接受仅改请求/通过日志或损坏阶段',t=>{
   const p=fixture(t);makeHashable(p);const item=capacityProof(p)
   const check=()=>requireEvidence(p.root,item.run,inputHash(p.root),JSON.stringify(environment))

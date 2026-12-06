@@ -368,7 +368,7 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 
 先选 [ledgerQuery.spec.ts](../../app/src/data/entries/ledgerQuery.spec.ts)、[useIncrementalLedgerQuery.spec.ts](../../app/src/composables/useIncrementalLedgerQuery.spec.ts) 和 [GlobalLedgerSearch.spec.ts](../../app/src/components/GlobalLedgerSearch.spec.ts)；原生 testOfflineLedgerQuery。核对组合条件、20 笔稳定游标分页、跨午夜有界重建、空页/刷新失败保留适用列表、编辑返回深度及滚动位置，旧响应和销毁/取消重入不启动读取或覆盖结果。
 
-页面 `query-cycle` 覆盖查询/筛选/编辑返回；`query-input` 只覆盖真实输入与粘贴的 200 个 Unicode 码点及第 201 个拒绝，不能以 DOM 组合事件回归冒充原生键盘/剪贴板实测。超限字符须在重新聚焦并确认键盘就绪后实际发送，不能把未送达当作拒绝。清除、条件替换和离页取消旧防抖；输入法取消或超限回退只恢复一次未提交合法搜索，已提交值不重发。仅调度逻辑变更可复用范围匹配的原生结果。
+页面 `query-cycle` 覆盖查询/筛选/编辑返回；`query-input` 只覆盖真实输入与粘贴的 200 个 Unicode 码点及第 201 个拒绝，不能以 DOM 组合事件回归冒充原生键盘/剪贴板实测。输入及精确回读前均须确认真实焦点与键盘就绪；超限字符必须实际发送，不能把未送达当作拒绝。清除、条件替换和离页取消旧防抖；输入法取消或超限回退只恢复一次未提交合法搜索，已提交值不重发。仅调度逻辑变更可复用范围匹配的原生结果。
 
 ### 导出、完整备份与清空
 
