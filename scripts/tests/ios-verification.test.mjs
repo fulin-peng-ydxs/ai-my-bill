@@ -251,6 +251,9 @@ process.exit(0)
     CI: 'true',
     MYBILL_FULL_ATTEMPT: '/forged'
   }
+  // Each synthetic project is a fresh execution. Inheritance tests inject their
+  // explicit parent below; the real CI clock/process domain must not leak in.
+  for (const key of ['MYBILL_EXECUTION_DEADLINE', 'MYBILL_EXECUTION_STOP_AT', 'MYBILL_PROCESS_SCOPE']) delete env[key]
   const run = (args, overrides = {}) =>
     spawnSync(process.execPath, [path.join(root, 'scripts/ios-app.mjs'), ...args], {
       cwd: root,
@@ -1431,8 +1434,10 @@ else throw new Error('unexpected simulator command');
     const env = {NODE_OPTIONS:'--import='+platform,DEVELOPER_DIR:''}
     let child
     if (mode==='cancelled') {
+      const isolated = {...process.env,...env,PATH:path.join(p.root,'bin')+path.delimiter+process.env.PATH}
+      for (const key of ['MYBILL_EXECUTION_DEADLINE', 'MYBILL_EXECUTION_STOP_AT', 'MYBILL_PROCESS_SCOPE']) delete isolated[key]
       const processHandle = spawn(process.execPath,['scripts/ios-app.mjs','debug','create','--boot'],{
-        cwd:p.root,env:{...process.env,...env,PATH:path.join(p.root,'bin')+path.delimiter+process.env.PATH},stdio:['ignore','pipe','pipe']
+        cwd:p.root,env:isolated,stdio:['ignore','pipe','pipe']
       })
       let stdout='',stderr=''
       processHandle.stdout.on('data',b=>stdout+=b);processHandle.stderr.on('data',b=>stderr+=b)
@@ -2027,6 +2032,23 @@ function scopedClockRun(p,args,env) {
   try { return p.run(args,{...env,MYBILL_PROCESS_SCOPE:scope.env.MYBILL_PROCESS_SCOPE}) }
   finally { scope.finish() }
 }
+
+test('独立夹具显式传入父期限后仍继承剩余预算，不重新取得四小时', t => {
+  const p = project(t)
+  p.write('scripts/lib/ios-app-full.sh', '#!/bin/bash\nexit 0\n')
+  const proof = p.evidence('NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection')
+  const expiresAt = Date.now() + 3600000
+  const result = scopedClockRun(p, ['ios-smoke', '--from', proof.run], {
+    DEVELOPER_DIR: '/controlled/sdk',
+    NODE_OPTIONS: '--import=' + virtualClock(p, { syntax:0, toolchain:0, body:0 }),
+    MYBILL_EXECUTION_DEADLINE: String(expiresAt),
+    MYBILL_EXECUTION_STOP_AT: String(expiresAt - 10000)
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const receipt = clockInvocation(p, result)
+  assert.equal(receipt.deadline.expiresAt, expiresAt)
+  assert.ok(receipt.deadline.budgetMs <= 3600000 && receipt.deadline.budgetMs > 3500000)
+})
 
 /** Evidence fixtures also contain invocations; bind observations to the CLI that actually ran. */
 function clockInvocation(p,result) {

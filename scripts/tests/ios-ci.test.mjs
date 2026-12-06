@@ -1254,7 +1254,7 @@ test('CI 取消后新补偿组仍归外层清理，登记前后中断不放行�
     const sentinelEnded = new Promise((resolve) => sentinel.once('close', resolve))
     try {
       for (const mode of ['timeout', 'SIGTERM', 'slow-preflight', 'seal-failure',
-        'before-publish', 'after-publish', 'bind-failure']) {
+        'before-publish', 'before-publish-node', 'after-publish', 'bind-failure']) {
         await t.test(mode, async (t) => {
           const p = processFixture(t), initial = path.join(p.root, 'initial.json'), late = path.join(p.root, 'late.pid')
           const gate = path.join(p.root, 'gate.json'), sealFailure = path.join(p.root, 'seal-failure.json')
@@ -1280,9 +1280,10 @@ fi
           const xcode = p.write('bin/xcodebuild', '#!/bin/sh\nprintf "Xcode 27.0\\n"\n')
           fs.chmodSync(xcode, 0o755)
           // 平台及工具链都由夹具提供；Linux 也执行相同控制器回归，不把它算作原生 SDK 验收。
-          const platform = p.write('.local/controlled-platform.mjs', "Object.defineProperty(process,'platform',{value:'darwin'});\n")
+          const platform = p.write('.local/controlled-platform.mjs', "Object.defineProperty(process,'platform',{value:'darwin'});\n" +
+            (mode === 'before-publish-node' ? "import fs from 'node:fs';const exists=fs.existsSync;fs.existsSync=(file)=>file==='/bin/zsh'?false:exists(file);\n" : ''))
           let preload
-          if (mode.endsWith('publish') || mode === 'bind-failure') {
+          if (mode.endsWith('publish') || mode === 'before-publish-node' || mode === 'bind-failure') {
             preload = p.write('.local/publish-interruption.mjs', `
 import fs from 'node:fs';const original=fs.renameSync;
 fs.renameSync=(from,to)=>{
@@ -1317,7 +1318,11 @@ const started=Date.now();
 try{await runCommand(${JSON.stringify(p.root)},'/usr/bin/env',${JSON.stringify(args)},${JSON.stringify(path.join(p.root, 'outer.log'))},${executionBudget},{cleanupGraceMs:500});process.exitCode=2}
 catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({error:errorMessage(error),elapsed:Date.now()-started}));process.exitCode=1}
 `)
-          const worker = spawn(process.execPath, [workerFile], { cwd: p.root, detached: true, stdio: 'ignore' })
+          const isolated = {...process.env}
+          // This real nested-process test retains the enclosing CI domain/deadline.
+          // Only the Node test-worker marker is unrelated to the controlled program.
+          delete isolated.NODE_TEST_CONTEXT
+          const worker = spawn(process.execPath, [workerFile], { cwd: p.root, env:isolated, detached: true, stdio: 'ignore' })
           const ended = new Promise((resolve, reject) => { worker.once('error', reject); worker.once('close', resolve) })
           const started = Date.now()
           try {
@@ -1342,7 +1347,12 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
             if (preload) {
               assert.ok(fs.existsSync(gate), '实际中断了补偿组登记')
               assert.equal(fs.existsSync(late), false, '尚未完成放行，实际工具不能执行')
-              await waitForProcessState(() => !isRunningProcess(JSON.parse(fs.readFileSync(gate)).pid))
+              try { await waitForProcessState(() => !isRunningProcess(JSON.parse(fs.readFileSync(gate)).pid)) }
+              catch (error) {
+                const pid = JSON.parse(fs.readFileSync(gate)).pid
+                const state = spawnSync('ps',['-p',String(pid),'-o','pid=,ppid=,pgid=,stat='],{encoding:'utf8'})
+                throw new Error(error.message + ' (controlled pid=' + pid + ', state=' + state.stdout.trim() + ')', {cause:error})
+              }
             } else {
               assert.ok(fs.existsSync(late), '实际工具在取消后的补偿中启动：' + fs.readFileSync(path.join(p.root, 'outer.log'), 'utf8'))
               await waitForProcessState(() => !isRunningProcess(Number(fs.readFileSync(late))))
@@ -3052,6 +3062,8 @@ test('CI 完整原生入口保留多份局部修复证据、独立归档且拒�
 test('CI 执行耗尽后仅保留同轮关闭窗口，关闭失败追加到主超时且不启动后续套件', async t => {
   const platform = Object.getOwnPropertyDescriptor(process,'platform')
   const clock = Object.getOwnPropertyDescriptor(performance,'now')
+  const inherited = Object.fromEntries(['MYBILL_EXECUTION_DEADLINE','MYBILL_EXECUTION_STOP_AT'].map(key=>[key,process.env[key]]))
+  for (const key of Object.keys(inherited)) delete process.env[key]
   let elapsed = 0
   Object.defineProperty(process,'platform',{value:'darwin'})
   Object.defineProperty(performance,'now',{configurable:true,value:()=>elapsed})
@@ -3081,6 +3093,10 @@ test('CI 执行耗尽后仅保留同轮关闭窗口，关闭失败追加到主�
       assert.equal(group.status,'failed'); assert.equal(group.failureCategory.category,'execution-timeout')
     }
   } finally {
+    for (const [key,value] of Object.entries(inherited)) {
+      if(value===undefined)delete process.env[key]
+      else process.env[key]=value
+    }
     Object.defineProperty(process,'platform',platform)
     if(clock)Object.defineProperty(performance,'now',clock)
     else delete performance.now
