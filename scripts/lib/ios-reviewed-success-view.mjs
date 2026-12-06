@@ -85,7 +85,7 @@ function projection(file, text) {
       if (ts.isCallExpression(node)) {
         const target = node.expression
         if (ts.isIdentifier(target)) {
-          if (!['digest','git','contentHash','measurementInputs','suiteMeasurement'].includes(target.text)) throw new Error('测量元数据含未知调用。')
+          if (!['digest','git','contentHash','measurementInputs','suiteMeasurement','remoteSuite'].includes(target.text)) throw new Error('测量元数据含未知调用。')
           if (target.text === 'git' && node.arguments.slice(1).map(argument => ts.isStringLiteral(argument) ? argument.text : '').join(',') !==
               'ls-files,-co,--exclude-standard,-z') throw new Error('测量元数据不是只读 Git 查询。')
         } else if (!ts.isPropertyAccessExpression(target) || !['split','filter','sort'].includes(target.name.text)) throw new Error('测量元数据含未知方法。')
