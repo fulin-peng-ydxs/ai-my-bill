@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { createPlan, registry, executionMatrix, assertPlan, remoteSuite } from './lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, registerFullResult, assembleFinalResult } from './lib/ios-ci-run.mjs'
+import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, registerFullResult, assembleFinalResult, prepareDependencies } from './lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs } from './lib/ios-ci.mjs'
 import { localGate } from './lib/ios-local-gate.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
@@ -66,7 +66,9 @@ try {
             : []
   if (Object.keys(options).some((k) => !allowed.includes(k)))
     throw new Error('参数不适用于该 CI 命令。')
-  if (mode === 'assemble-final') {
+  if (mode === 'dependencies') {
+    console.log(await prepareDependencies(root))
+  } else if (mode === 'assemble-final') {
     if (!options['--results'] || !options['--from']?.length) throw new Error('assemble-final 需要新 --results 和完整专项 --from。')
     const directory = resultsDirectory(root, options['--results'], true)
     useArtifact(directory, true)

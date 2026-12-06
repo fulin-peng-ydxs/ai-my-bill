@@ -30,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
+      - name: Start evidence verification deadline
+        run: echo "MYBILL_EXECUTION_DEADLINE=$(( ($(date +%s) + 14400) * 1000 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}

@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
+import { createExecutionDeadline } from './ios-execution-policy.mjs'
 import { generated } from './ios-cache.mjs'
 import { caseMeasurements, swiftCaseInput } from './ios-execution-inputs.mjs'
 import { swiftSelectionInput, swiftTestMethods } from './ios-swift-selection.mjs'
@@ -40,8 +41,8 @@ function fixtureEquivalence(before, after, targets, withinBudget, cache) {
       withinBudget()
       const batch = names.slice(index, index + 32)
       const parsed = JSON.parse(execFileSync('python3', ['-B', pythonParser.pathname], {
-        input: JSON.stringify({ source, modes: batch, companions: {} }), encoding: 'utf8',
-        timeout: Math.max(1, Math.min(5000, Math.ceil(withinBudget()))),
+        input: JSON.stringify({ source, modes: batch, companions: {} }), encoding: 'utf8', killSignal: 'SIGKILL',
+        timeout: Math.ceil(withinBudget()),
         maxBuffer: 4 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe']
       }))
       if (parsed.projections?.length !== batch.length) return undefined
@@ -73,19 +74,17 @@ const immutable = evidence => {
 function compute(root, ids, current, {
   git,
   measure = caseMeasurements,
-  now = () => performance.now()
+  now = () => performance.now(),
+  env = process.env
 } = {}) {
   const targets = ids.filter(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/'))
   if (!targets.length) return { cases: {}, projections: [] }
-  const result = {}, projections = [], started = now(), withinBudget = () => {
-    const remaining = 10000 - (now() - started)
-    if (remaining <= 0) throw new Error('Source comparison exceeded its budget')
-    return remaining
-  }
+  const result = {}, projections = [], deadline = createExecutionDeadline(undefined, { now, env })
+  const withinBudget = () => deadline.remaining()
   const readGit = args => {
     withinBudget()
     return git ? git(args) : execFileSync('git', args, { cwd: root, encoding: 'utf8',
-      timeout: Math.max(1, Math.ceil(10000 - (now() - started))), maxBuffer: 4 * 1024 * 1024,
+      timeout: withinBudget(), killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'] })
   }
   const empty = () => ({ cases: {}, projections: [] })
@@ -178,7 +177,11 @@ function compute(root, ids, current, {
     const after = measure(root, targets)
     if (targets.some(id => after[id] !== current[id])) return empty()
     return immutable({ cases: Object.fromEntries(Object.entries(result).map(([id, values]) => [id, [...new Set(values)]])), projections })
-  } catch { return empty() }
+  } catch (error) {
+    if (error.code === 'IOS_EXECUTION_TIMEOUT') throw error
+    withinBudget()
+    return empty()
+  }
   finally { if (directory) fs.rmSync(directory, { recursive: true, force: true }) }
 }
 
@@ -199,9 +202,14 @@ function mergedComparisons(before, after) {
   return immutable({ cases: { ...before?.cases, ...after.cases }, projections: [...projections.values()] })
 }
 export function semanticSwiftEvidence(root, ids, current, options) {
+  const deadline = createExecutionDeadline(undefined, {
+    now: options?.now ?? (() => performance.now()), env: options?.env ?? process.env
+  })
+  deadline.remaining()
+  const childOptions = { ...options, env: deadline.env }
   const requested = [...new Set(ids.filter(id => id.startsWith('DictionaryUITests/DictionaryTouchTests/')))]
   if (!requested.length) return { cases: {}, projections: [] }
-  if (options && !options.memo) return compute(root, requested, current, options)
+  if (options && !options.memo) return compute(root, requested, current, childOptions)
   try {
     if (fs.readFileSync(parserFile, 'utf8') !== loadedParser ||
         fs.readFileSync(pythonParser, 'utf8') !== loadedPythonParser) return { cases: {}, projections: [] }
@@ -210,7 +218,7 @@ export function semanticSwiftEvidence(root, ids, current, options) {
       return { cases: {}, projections: [] }
     const text = fs.readFileSync(source, 'utf8')
     const fixtureText = fs.existsSync(path.join(root, fixture)) ? fs.readFileSync(path.join(root, fixture), 'utf8') : undefined
-    const git = options?.git ?? (args => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: 10000,
+    const git = options?.git ?? (args => execFileSync('git', args, { cwd: root, encoding: 'utf8', timeout: deadline.remaining(), killSignal: 'SIGKILL',
       maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }))
     if (fs.realpathSync(git(['rev-parse', '--show-toplevel']).trim()) !== fs.realpathSync(root))
       return { cases: {}, projections: [] }
@@ -226,7 +234,7 @@ export function semanticSwiftEvidence(root, ids, current, options) {
     const measure = options?.measure ?? caseMeasurements
     const measured = measure(root, targets)
     if (targets.some(id => current[id] !== measured[id])) return { cases: {}, projections: [] }
-    const computed = compute(root, targets, measured, options)
+    const computed = compute(root, targets, measured, childOptions)
     // An exhausted/unknown comparison is not a negative cache entry for unrelated requests.
     if (!computed.projections.length) return prior?.evidence ?? computed
     const evidence = mergedComparisons(prior?.evidence, computed)
@@ -235,7 +243,11 @@ export function semanticSwiftEvidence(root, ids, current, options) {
     if (options?.memo) options.memo.comparison = next
     else comparison = next
     return evidence
-  } catch { return { cases: {}, projections: [] } }
+  } catch (error) {
+    if (error.code === 'IOS_EXECUTION_TIMEOUT') throw error
+    deadline.remaining()
+    return { cases: {}, projections: [] }
+  }
 }
 
 export function semanticSwiftInputs(root, ids, current, options) {

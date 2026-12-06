@@ -22,7 +22,7 @@ import {
   changedPaths
 } from '../lib/ios-ci-plan.mjs'
 import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
-  aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
+  aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence, prepareDependencies } from '../lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
 import { audit, auditDependencies, swiftLock } from '../lib/ios-audit.mjs'
 import { assertScriptReport, assertModePhases, requiredModePhases } from '../lib/ios-test-reports.mjs'
@@ -993,11 +993,16 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
   const planning = workflow.slice(workflow.indexOf('\n  plan:'), workflow.indexOf('\n  checks:'))
   const execution = workflow.slice(workflow.indexOf('\n  checks:'), workflow.indexOf('\n  local_evidence:'))
   const result = workflow.slice(workflow.indexOf('\n  result:'))
-  assert.match(planning, /if: steps\.request\.outputs\.profile != 'dependency-audit'\n        run: npm --prefix app ci --ignore-scripts/)
-  assert.match(execution, /if: needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm --prefix app ci --ignore-scripts/)
-  assert.match(result, /if: needs\.plan\.result == 'success' && needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm --prefix app ci --ignore-scripts/)
-  assert.ok(planning.indexOf('npm --prefix app ci --ignore-scripts') < planning.indexOf('npm run ci:ios-app -- prepare'))
-  assert.ok(result.indexOf('npm --prefix app ci --ignore-scripts') < result.indexOf('npm run ci:ios-app -- result'))
+  const receipt = workflow.slice(workflow.indexOf('\n  local_evidence:'), workflow.indexOf('\n  result:'))
+  assert.match(receipt, /needs: plan/)
+  assert.match(receipt, /MYBILL_EXECUTION_DEADLINE: \$\{\{ needs.plan.outputs.deadline \}\}/)
+  assert.match(result, /name: Inherit verification deadline\n        if: needs.plan.result == 'success'/)
+  assert.match(result, /MYBILL_EXECUTION_DEADLINE=\$IOS_EXECUTION_DEADLINE/)
+  assert.match(planning, /if: steps\.request\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.match(execution, /if: needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.match(result, /if: needs\.plan\.result == 'success' && needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.ok(planning.indexOf('npm run ci:ios-app -- dependencies') < planning.indexOf('npm run ci:ios-app -- prepare'))
+  assert.ok(result.indexOf('npm run ci:ios-app -- dependencies') < result.indexOf('npm run ci:ios-app -- result'))
   const request = planning.match(/node --input-type=module <<'NODE'\n([\s\S]*?)\n          NODE/)?.[1]
   assert.ok(request)
   p.write('scripts/lib/ios-ci.mjs', fs.readFileSync(path.join(repository, 'scripts/lib/ios-ci.mjs'), 'utf8'))
@@ -1018,6 +1023,39 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
     assert.equal(actual.status, 0, actual.stderr)
     assert.equal(fs.readFileSync(output, 'utf8'), `profile=${profile}\n`, name)
   }
+})
+
+test('CI依赖准备共享剩余时间，过期不启动，失败日志与主因保留', async t => {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ai-agent-ci-dependencies-test-')))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const env = { GITHUB_ACTIONS: 'true', RUNNER_TEMP: directory,
+    MYBILL_EXECUTION_DEADLINE: String(Date.now() + 30000), MYBILL_EXECUTION_STOP_AT: String(Date.now() + 20000) }
+  let called = 0
+  const output = await prepareDependencies(repository, { env, execute: async (root, program, args, log, timeout, options) => {
+    called++
+    assert.equal(root, repository)
+    assert.equal(program, 'npm')
+    assert.deepEqual(args, ['--prefix', 'app', 'ci', '--ignore-scripts'])
+    assert.ok(timeout > 0 && timeout <= 20000)
+    assert.equal(options.env.MYBILL_EXECUTION_DEADLINE, env.MYBILL_EXECUTION_DEADLINE)
+    assert.equal(options.env.MYBILL_EXECUTION_STOP_AT, env.MYBILL_EXECUTION_STOP_AT)
+    fs.writeFileSync(log, 'installed locked dependencies')
+    return 'prepared'
+  } })
+  assert.equal(output, 'prepared')
+  await assert.rejects(prepareDependencies(repository, { env: { GITHUB_ACTIONS:'true', RUNNER_TEMP:directory,
+    MYBILL_EXECUTION_DEADLINE:'1' }, execute: async () => { called++ } }), { code:'IOS_EXECUTION_TIMEOUT' })
+  assert.equal(called, 1)
+  t.mock.method(process.stderr, 'write', () => true)
+  const primary = Object.assign(new Error('bootstrap canceled'), {code:'IOS_CANCELLED'})
+  let failedLog
+  await assert.rejects(prepareDependencies(repository, { env, execute: async (_root, _program, _args, log) => {
+    failedLog = log; fs.writeFileSync(log, 'original bootstrap details'); throw primary
+  } }), error => error === primary)
+  assert.equal(fs.readFileSync(failedLog, 'utf8'), 'original bootstrap details')
+  await assert.rejects(prepareDependencies(repository, { env, execute: async (_root, _program, _args, log) => {
+    fs.mkdirSync(log); throw primary
+  } }), error => error instanceof AggregateError && error.errors[0] === primary && error.errors.length === 2)
 })
 
 test('干净检出的 AST 计划在安装解析器后必须重新生成，准备后跨进程对账一致', t => {

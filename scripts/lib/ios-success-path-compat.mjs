@@ -57,7 +57,7 @@ const ceilingTransition = {
   ],
   "scripts/lib/ios-ci-run.mjs": [
     "d3061ed080374fef6329aa5d0a00413587a9e1fc",
-    "bc5ef5a1bcfcbd75cca110d0e481ce8d181327c01d8e6619825fbe8ffa3d8427"
+    "0be8020c1259fa162a5ed66310e79023791d343e12ee6bc276a990c7556a8317"
   ],
   "scripts/lib/ios-verification.mjs": [
     "1b65c47b4ed4a08ba42dc664c7cd0eee96a1117b",
@@ -113,7 +113,11 @@ const ceilingTransition = {
   ],
   "scripts/lib/ios-success-path-compat.mjs": [
     "6f8615438611c5c2f7ec9ec9bf07ef734b8e55ea",
-    "99b4ecc7fbc7fe72b790506ec220e5b87af9004bc3b9e8bc775b09fefa07923d"
+    "6e38eabff1b6d8a7a8545655eb53a7a6dd65195034778c99dbc5ebd10561c32d"
+  ],
+  "scripts/lib/ios-swift-evidence.mjs": [
+    "b6482a53e69d36f7fb580f0e591c8937f195f057",
+    "45e673f1a896d5e1b03431b5692fccbda9c1c49279828b9aa8384bb2b7ba521b"
   ]
 }
 const ceilingPolicy = ["scripts/lib/ios-execution-policy.mjs", "2533c6e1751504f10f58043e187c90d70726c380a5ae41daf24b1e05da09c6d7"]

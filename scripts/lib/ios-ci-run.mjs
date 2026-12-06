@@ -23,6 +23,34 @@ import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
 
+/** Bootstrap uses the same process cleanup and inherited deadline as test execution. */
+export async function prepareDependencies(root, { env = process.env, execute = runCommand } = {}) {
+  if (env.GITHUB_ACTIONS !== 'true' || !env.RUNNER_TEMP)
+    throw new Error('依赖准备入口仅用于 CI runner。')
+  const deadline = createExecutionDeadline(undefined, { env })
+  deadline.remaining()
+  const directory = fs.mkdtempSync(path.join(fs.realpathSync(env.RUNNER_TEMP), 'ai-agent-ios-dependencies-'))
+  const log = path.join(directory, 'npm.log')
+  try {
+    return await execute(root, 'npm', ['--prefix', 'app', 'ci', '--ignore-scripts'], log,
+      deadline.remaining(), { env: deadline.env })
+  } catch (error) {
+    try {
+      if (fs.existsSync(log)) {
+        const fd = fs.openSync(log, 'r')
+        try {
+          const size = fs.fstatSync(fd).size, bytes = Buffer.alloc(Math.min(size, 65536))
+          fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length)
+          process.stderr.write(bytes)
+        } finally { fs.closeSync(fd) }
+      }
+    } catch (diagnostic) {
+      throw new AggregateError([error, diagnostic], '依赖准备失败且日志读取失败。')
+    }
+    throw error
+  }
+}
+
 /** 计划和报告始终留在本项目 iOS 私有目录；拒绝符号链接和跨工作区结果目录。 */
 export function resultsDirectory(root, input, create = false) {
   const base = path.join(root, '.local/ios/tmp/ai-agent'),
