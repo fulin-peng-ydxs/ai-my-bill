@@ -163,6 +163,14 @@ test('legacy baseline may require full tool checks on Mac; the new Mac subset ca
   assert.doesNotThrow(()=>registry(root,legacy))
   const invalid=structuredClone(current);invalid.suites['scripts-macos'].runner='linux'
   assert.throws(()=>registry(root,invalid),/套件定义无效/)
+  const lightweight=structuredClone(current)
+  lightweight.suites['scripts-macos'].check='document-contracts'
+  lightweight.suites['scripts-macos'].runner='linux'
+  delete lightweight.supersedes['native-build'] // Isolate the fixed-profile floor from the separate replacement guard.
+  assert.throws(()=>registry(root,lightweight),/script-macos/,'文档检查不能冒充 macOS 工具门禁')
+  const missingLinux=structuredClone(current)
+  missingLinux.profiles.scripts=missingLinux.profiles.scripts.map(name=>name==='scripts'?'documents':name)
+  assert.throws(()=>registry(root,missingLinux),/script-linux/,'文档检查不能冒充 Linux 全量工具门禁')
 })
 
 test('readiness binds consumed bytes even if the file changes before the read returns', t => {

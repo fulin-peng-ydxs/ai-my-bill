@@ -165,7 +165,7 @@ export function registry(root, document) {
             s.mode === key ||
             (s.kind === 'scenario' && s.scenario === key) ||
             (key === 'script-linux' && s.kind === 'check' && s.check === 'script-tests' && s.runner === 'linux') ||
-            (key === 'script-macos' && s.kind === 'check' && s.check === 'script-tests-macos' && s.runner === 'macos')
+            (key === 'script-macos' && s.kind === 'check' && ['script-tests','script-tests-macos'].includes(s.check) && s.runner === 'macos')
         )
       )
         throw new Error('CI 固定范围缺少必需门禁：' + profile + '/' + key)
