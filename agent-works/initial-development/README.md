@@ -17,7 +17,7 @@
 | [test-report.md](test-report.md) | 内网验收及归档前已追加的页面验证 |
 | [performance-test.md](performance-test.md)、[security-test.md](security-test.md) | 初始性能与安全验证 |
 
-后续开发不向本目录追加需求、计划或验收材料。用户明确要求编写后续过程文档时，按 [AGENTS](../../AGENTS.md#代码与文档定位) 放入所属模块的本次改动目录；未要求时，验证结果在回复中说明。当前使用、技术和视觉事实分别见 [README](../../README.md)、[架构](../README.md#技术架构) 与 [DESIGN](../../DESIGN.md)。历史部署案例及原文中的退役链接从[固定历史基线](../README.md#历史归档)查看，不作为当前 App 环境入口。
+后续开发不向本目录追加需求、计划或验收材料。用户明确要求编写后续过程文档时，按 [AGENTS](../../AGENTS.md#代码与文档定位) 放入所属模块的本次改动目录；未要求时，验证结果在回复中说明。当前使用、技术和视觉事实分别见 [README](../../README.md)、[系统架构](../architecture/architecture-decisions.md) 与 [DESIGN](../../DESIGN.md)。
 
 ## 历史原型检查
 

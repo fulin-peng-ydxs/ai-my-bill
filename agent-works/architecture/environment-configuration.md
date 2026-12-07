@@ -6,11 +6,13 @@
 
 App 配置位于 app/capacitor.config.ts，资源来自本包 dist，不配置远程 server.url 或热更新服务。正式偏好、默认项、草稿和数据管理状态保存在原生 SQLite，按账本数据集隔离；配置保护与升级规则见[总体架构](architecture-decisions.md)。根 `.env` 和旧 `.local/web` 不参与 App 配置加载，运行不需要业务服务器。
 
+`.local/ios/` 供 iOS 使用；`.local/web/` 与 `server/.local/web/` 保存旧端私密资料，不加载或清理，不跨端共用。源码退役不删除这些资料、凭据、证书私钥、真实账本或外部实例。
+
 ## 开发与工具链变量
 
 | 输入 | 作用与加载边界 |
 | --- | --- |
-| `.nvmrc`、package.json | Node 24.11.1、npm 11.6.2；命令解析已安装版本，不自动下载 |
+| [.nvmrc](../../.nvmrc)、[package.json](../../package.json) | Node/npm 精确版本与范围由配置锁定；命令解析已安装版本，不自动下载 |
 | `DEVELOPER_DIR` | 本次 Xcode 选择；本地允许明确安装路径，远端固定 Xcode 27.0 并核验 SDK，不改全局选择 |
 | `IOS_NATIVE_EVIDENCE`、`IOS_TOUCH_EVIDENCE` | 对应局部运行产生的 EVIDENCE 路径；完整验收仍核对来源、范围、时序及失败锁，不能以环境变量代替授权或成功证据 |
 | `config/ios-release.json` | 当前 App version/build、schema/备份格式配置；提交前 prepare，准备与同步见[版本机制](release-architecture.md#机制版本准备与占号)，已交付定义见[兼容基线](architecture-decisions.md#机制原生数据连接与迁移) |

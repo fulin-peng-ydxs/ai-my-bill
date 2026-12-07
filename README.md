@@ -1,12 +1,16 @@
 # 我的账单
 
-仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite。收支录入、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，不需要账号、网站或业务服务器。保留原页面布局和交互。当前已归档交付版为 0.2.1/build5，采用免费签名 Release 包；已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，由用户确认人工业务验收通过，并完成最终验收汇总与原包归档。
+仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite，保留原页面布局和交互。收支、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，无需账号或业务服务器。
 
-已交付版本的有数据覆盖升级及独立新装已在隔离的 iPhone 14 Pro Max / iOS 27.0 模拟器验证，包括数据保留、升级后继续写入、新装默认配置及收支持久化回读。原生 SQLite、完整页面触摸及 1 万条完整容量验收已通过；10 万条完整扩展观测已完成，当前模拟器性能判据通过。上述结果均已纳入本版本 final 集中验收。付费签名仍未验证。范围与完成条件见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)；模拟器结果不补记为历史真机量化或严格 device 汇总通过。历史交付与延期专项从[文档索引](agent-works/README.md#历史归档)追溯。
+当前已归档交付版为 0.2.1/build5：免费签名 Release 包已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，并由用户确认业务验收通过。
+
+原生 SQLite、完整页面触摸及 1 万条完整容量验收已通过，10 万条完整扩展观测已完成，均纳入 final；当前模拟器性能判据通过。有数据覆盖升级与独立新装已在隔离的同型号 / iOS 27.0 模拟器验证，覆盖数据保留、继续写入、新装默认配置及收支持久化回读。
+
+付费签名仍未验证，模拟器结果不代表真机量化或严格 device 汇总通过。范围见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)。
 
 ## 离线 iOS App 开发入口
 
-在仓库根目录使用 `.nvmrc` 的 Node 24.11.1 / npm 11.6.2；本地夹具与安全检查使用 Python 3 标准库；原生检查还需要完整 Xcode 27、iOS 27 SDK 及 iOS 27.0 simulator runtime。无需启动旧 Web、Spring Boot 或 PostgreSQL。
+在仓库根目录使用 [.nvmrc](.nvmrc) 和 [package.json](package.json) 锁定的 Node 24 / npm；本地夹具与安全检查使用 Python 3 标准库；原生检查需要完整 Xcode 27、iOS 27 SDK 及 iOS 27.0 simulator runtime。无需启动旧 Web、Spring Boot 或 PostgreSQL。
 
 首次在仓库根目录安装锁定依赖（也可运行 `npm run bootstrap`）：
 
@@ -31,7 +35,7 @@ npm run debug:ios-app -- check --check app-tests --file src/domain/money.spec.ts
 
 后三个入口已包含公共工程检查，同一轮无需再单独运行 `check:app`。完整入口的来源、失败锁与重复执行限制见[局部调试流程](agent-works/testing/guide.md#原生局部调试与完整验收)。交互、外观和容量复核的场景与预算见[专项选择](agent-works/testing/guide.md#ios-交互与容量复核)，不因一般修改自动执行完整验收。
 
-在功能分支首次运行以下命令安装本仓库 hook；`verify:local` 显式补齐缺失或失效的本地专项，`status:local` 只查看当前有效深核缓存，未知时先运行 `verify:local`；`push:local` 在 Git 推送连接前复用有效深核或核对实际缺口并发布签名回执；`pre-push` 仅快速核对准备材料，缺失或失效时拒绝直接推送并提示该入口。普通提交与推送不会自行启动模拟器。
+在功能分支首次用 `setup:local` 安装仓库 hook；日常用 `status:local` 查看，缺项或未知时用 `verify:local` 核对并补验，推送用 `push:local` 准备签名回执。hook 本身不启动模拟器，缺少有效准备材料时拒绝直接推送。完整行为见[本地提交、推送和合并](agent-works/testing/guide.md#本地提交推送和合并)。
 
 ```bash
 npm run setup:local -- --base codex/offline-ios-app
@@ -64,7 +68,7 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 ## 版本与候选出包
 
-当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，当前已归档交付版为 0.2.1/build5；首个已交付版本的冻结基线与不可改写的迁移文件摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。版本和构建号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)。发布者按实际交付变化选择修复 `patch` 或功能更新 `minor`，不从提交标题或文件差异自动猜测。需要跨主版本时先明确发布决定，按上述机制处理。
+当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，首个交付版的冻结迁移摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)。发布者按交付变化选择修复 `patch` 或功能更新 `minor`；跨主版本须先明确发布决定。号码、重试和占号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)。
 
 在仓库根目录准备新一轮发布，然后提交配置与自动同步的 package/lock/Xcode 版本：
 
@@ -77,7 +81,7 @@ npm run release:ios -- prepare --type patch
 npm run release:ios -- prepare --type minor --from 0.2.1/5
 ```
 
-同轮重试沿用原准备命令；确认开启下一轮时，以上一轮实际已分配的 VERSION/BUILD 传入 `--from`。仅需同步已有版本时使用无参数 `prepare`；普通测试及重复构建不会递增。完整计算、preparation、占号和同步规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)。
+同轮重试沿用原命令；下一轮的 `--from` 使用实际已分配的 VERSION/BUILD。无参数 `prepare` 只同步已有版本，普通测试及重复构建不递增。
 
 占号冲突时停止出包，核对并同步正确的最新已分配版本，再明确准备下一轮；保留旧候选和正式制品，不删目录腾号。同步中断先确认旧进程退出，按提示核对命令锁/版本锁后重试原命令，再运行 `check` 确认一致；不手改号码或准备记录绕过检查。
 
@@ -94,17 +98,17 @@ npm run release:ios -- promote "$REVIEW_DIRECTORY" "$RELEASE_PR" --final "$FINAL
 npm run release:ios -- verify "$RELEASE_DIRECTORY"
 ```
 
-`candidate` 输出 `.local/ios/candidates/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`，在干净提交上核验版本、资源及真实签名，不等待 PR、不自动安装或启动模拟器。普通构建不设程序整轮时限；Agent 任务时限与业务耗时告警遵循[验证规范](agent-works/testing/guide.md#原生局部调试与完整验收)。取消清理仍有最多 10 秒宽限，失败保留 pending 诊断。`personal` 保存签名 App/xcarchive；付费路径由 Xcode 实际导出 IPA 并核验，付费账号真实出包仍待实测。
+`candidate` 在干净提交上核验版本、资源和真实签名，输出独立候选目录，不等待 PR、不自动安装或启动模拟器；失败保留 pending 诊断。`personal` 保存签名 App/xcarchive，付费路径须由 Xcode 实际导出并核验 IPA。目录及装配机制见[签名候选](agent-works/architecture/release-architecture.md#机制随包构建与签名候选)，时限与告警见[验证规范](agent-works/testing/guide.md#原生局部调试与完整验收)。
 
 `install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，先完成[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)，再交由用户业务验收。收到用户实际反馈后写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
 
 `FINAL_DIRECTORY` 为本地 `final` 计划执行并汇总通过的结果目录，操作见[最终验收范围](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)。缺失或过时结果须补齐实际缺项，不修改旧报告。
 
-`promote`（别名 `archive`，参数同为候选目录、PR 编号及 `--final` 目录）核验当前生产内容、人工结果、完整 final 原件与真实双门禁，直接归档同一制品，不重新编译或重签。旧的 `archive --pr ... --team ...` 构建方式已由 candidate→install→accept→promote 取代。正式制品保存在 `.local/ios/releases/<源码SHA>/<版本>-<build>-<签名方式>/<唯一制品ID>/`；原始候选清单和字节不改写，另在 `.local/ios/deliveries/` 保存门禁及人工验收关联。重签产生新制品，不覆盖已交付包；不自动上传公开 Release。
+`promote`（别名 `archive`，参数相同）核验当前生产内容、人工结果、完整 final 原件和真实双门禁，归档已验收的同一包，不重新编译或重签。正式制品进入 `.local/ios/releases/`，交付关联进入 `.local/ios/deliveries/`；原候选清单和字节不改写，重签另建制品，不覆盖旧包或自动上传公开 Release。
 
 已交付内容只续签时，按[续签收尾输入与操作](agent-works/testing/guide.md#续签收尾输入与操作)准备本轮材料，再执行 `npm run release:ios -- retain-renewal "$MAINTENANCE_DIRECTORY"`。当前收尾命令消费已有的实际签名、安装及就绪材料，签名和采集由续签执行者完成。成功后输出独立的签名维护制品路径、释放临时保护并执行受管回收；沿用原版本/build 和原业务范围，不登记新的业务验收。旧续签包回收条件见[产物保留规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
 
-纯测试、文档和开发工具改动不触发手机业务验收；生产内容未变时复用有效结论。准确分流与失败处理见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。产物保留参数在 [ios-artifacts.json](config/ios-artifacts.json)，可先用 `npm run artifacts:ios -- plan` 查看，只在明确执行 `gc` 或后续开发命令的受管维护中回收符合策略的对象；历史未登记数据保持保护，详见[保留与清理规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
+人工验收触发及复用按[设备选择](agent-works/testing/guide.md#离线-app-设备选择)判断。产物可先用 `npm run artifacts:ios -- plan` 只读查看，实际回收按[保留与清理规则](agent-works/testing/guide.md#本地产物保留与自动清理)执行。
 
 ## 代码入口与文档导航
 
@@ -113,15 +117,19 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 | `app/src/views`、`components`、`composables` | 原页面、共享交互与请求状态 |
 | `app/src/api`、`domain`、`data` | 本地应用调用、账本类型/精度规则及 SQLite 事务/迁移/查询 |
 | `app/src/platform`、`app/ios/App/App` | 原生桥接、生命周期、文件与外观能力 |
-| `app/test-support`、`native-tests`、`app/ios/App/NativeTests`、`UITests` | 隔离合成场景、原生 SQLite 与 XCUITest；不进入生产包 |
+| `app/test-support`、`app/native-tests`、`app/ios/App/NativeTests`、`app/ios/App/UITests` | 隔离合成场景、原生 SQLite 与 XCUITest；不进入生产包 |
 | `scripts`、`config/ios-ci.json`、`.github/workflows` | 本地工具、套件登记与远端常规/可信回执门禁 |
-| [系统架构](agent-works/architecture/architecture-decisions.md) | App 模块、运行链路与数据机制 |
-| [CI 与验证工具架构](agent-works/architecture/ci-verification.md) | 选测、缓存、可信结果与失败隔离 |
-| [版本与发布架构](agent-works/architecture/release-architecture.md) | 版本、构建签名与交付归档机制 |
-| [环境配置](agent-works/architecture/environment-configuration.md) | 工具链、测试配置、缓存和证据位置 |
-| [开发验证规范](agent-works/testing/guide.md) | 最低充分选测、失败处理及模拟器/真机边界 |
-| [DESIGN](DESIGN.md)、[AGENTS](AGENTS.md)、[文档索引](agent-works/README.md) | 设计契约、协作要求及历史来源导航 |
+| [AGENTS](AGENTS.md) | 项目特有约束、目录边界及规则读取时机 |
+| [DESIGN](DESIGN.md) | 保留原页面的视觉、交互、组件与响应式契约 |
+| [系统架构](agent-works/architecture/architecture-decisions.md) | 模块关系、运行链路、本地账本与数据恢复机制 |
+| [CI 与验证工具架构](agent-works/architecture/ci-verification.md) | 规划、输入依赖、隔离缓存、可信结果与进程生命周期 |
+| [版本与发布架构](agent-works/architecture/release-architecture.md) | 版本分配、随包构建、签名候选与交付归档机制 |
+| [环境配置](agent-works/architecture/environment-configuration.md) | 工具链、测试配置、私密材料与证据位置 |
+| [开发验证规范](agent-works/testing/guide.md) | 局部验证、失败锁、模拟器与真机边界 |
+| [CI 选测与维护](agent-works/testing/guide.md#统一套件按需-ci-与最终验收) | 套件登记、触发/维护、公共检查复用、本地与远端双门禁及最终验收 |
 
-`.local/ios/` 保存本地工具缓存与证据；旧 `.local/web/` 和 `server/.local/web/` 私密资料仅保留，不被 App 加载。不要提交真实账本、证书、凭据或备份。原生日志与关闭规则见上述验证规范，失败先缩小到对应阶段，不反复完整运行。
+代码、迁移、锁文件及实际报告是事实依据。旧 Web、服务器部署与 OpenAPI 不再是当前工程入口。
+
+本地资料按[环境配置](agent-works/architecture/environment-configuration.md)隔离；真实账本、证书、凭据及备份不提交 Git。
 
 本仓库未声明项目开源许可证；第三方依赖的许可证按锁定依赖及其自带 LICENSE 保留和遵守，不因旧工程退役删除 App 所需许可材料。
