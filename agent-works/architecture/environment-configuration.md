@@ -10,7 +10,7 @@ App 配置位于 app/capacitor.config.ts，资源来自本包 dist，不配置�
 
 | 输入 | 作用与加载边界 |
 | --- | --- |
-| `.nvmrc`、package.json | Node 24.11.1、npm 11.6.2；命令解析已安装版本，不自动下载 |
+| [.nvmrc](../../.nvmrc)、[package.json](../../package.json) | Node/npm 精确版本与范围由配置锁定；命令解析已安装版本，不自动下载 |
 | `DEVELOPER_DIR` | 本次 Xcode 选择；本地允许明确安装路径，远端固定 Xcode 27.0 并核验 SDK，不改全局选择 |
 | `IOS_NATIVE_EVIDENCE`、`IOS_TOUCH_EVIDENCE` | 对应局部运行产生的 EVIDENCE 路径；完整验收仍核对来源、范围、时序及失败锁，不能以环境变量代替授权或成功证据 |
 | `config/ios-release.json` | 当前 App version/build、schema/备份格式配置；提交前 prepare，准备与同步见[版本机制](release-architecture.md#机制版本准备与占号)，已交付定义见[兼容基线](architecture-decisions.md#机制原生数据连接与迁移) |

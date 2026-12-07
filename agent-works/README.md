@@ -2,8 +2,8 @@
 
 | 入口 | 用途 |
 | --- | --- |
-| [README](../README.md) | 离线 App 使用、安装与开发入口 |
-| [AGENTS](../AGENTS.md) | 工程、协作与文档维护规则 |
+| [README](../README.md) | 离线 App 使用、安装、开发/发布命令与当前交付状态 |
+| [AGENTS](../AGENTS.md) | 项目特有约束、目录边界及规则读取时机 |
 | [DESIGN](../DESIGN.md) | 保留原页面的视觉、交互、组件与响应式契约 |
 | [系统架构](architecture/architecture-decisions.md) | 模块关系、运行链路、本地账本与数据恢复机制 |
 | [CI 与验证工具架构](architecture/ci-verification.md) | 规划、输入依赖、隔离缓存、可信结果与进程生命周期 |
