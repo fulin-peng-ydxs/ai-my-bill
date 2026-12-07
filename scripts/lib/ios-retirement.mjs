@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 /** Check controlled inputs, never ignored legacy data or another repository's services. */
 export function assertRetiredInputs(root) {
@@ -24,4 +25,10 @@ export function assertRetiredInputs(root) {
       throw new Error('App 仍消费旧网络契约或发行入口：' + file)
   }
   return { status: 'passed', scope: 'controlled-inputs', files: files.length }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [report, ...extra] = process.argv.slice(2)
+  if (!report || extra.length) throw new Error('退役门禁需要本轮报告路径。')
+  fs.writeFileSync(report, JSON.stringify(assertRetiredInputs(process.cwd())), { flag: 'wx', mode: 0o600 })
 }

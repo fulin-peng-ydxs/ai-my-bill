@@ -11,12 +11,13 @@ export function registryBlock(r, remoteSuite) {
     const profiles = Object.entries(r.profiles).filter(([, names]) => names.includes(name)).map(([p]) => p)
     const rules = r.rules.flatMap((rule, i) => rule.suites.includes(name) ? ['R' + (i + 1)] : [])
     const scope = r.onDemandSuites.includes(name) ? '本地按需/最终' : remoteSuite(suite) ? '本地/远端常规' : '仅本地按变更'
-    const fallback = suite.check === 'app-test-suite' && r.ciCheckScope === 2 ? '测试专属细分' : '显式选择'
+    const fallback = suite.check === 'app-test-suite' && r.ciCheckScope >= 2 ? '测试专属细分' :
+      ['app-engineering', 'script-module'].includes(suite.check) && r.ciCheckScope === 3 ? '按变更消费者细分' : '显式选择'
     return `| ${name} | ${suite.description} | ${suite.runner}；${scope} | ${profiles.join(', ') || '单套件/按变更'} | ${rules.join('<br>') || fallback} |`
   })
   const rules = [...r.rules.map((rule, i) => ['R' + (i + 1), rule]), ...(r.unknownSource ? [['F', r.unknownSource]] : [])]
     .map(([id, rule]) => `| ${id} | ${rule.paths.join(', ')} | ${(rule.exclude ?? []).join(', ') || '无'} | ${rule.suites.join(', ')} |`)
-  return `${begin}\n变更固定基础：${r.changeBase.join(', ')}；F 仅用于尚未命中已知专项的运行期源码。路径先命中下表，再由可信差异分析排除普通 TS 的局部纯类型变化（AST 识别的导出契约及默认赋值导出保守保留）、按 Swift 用例及共享辅助的实际依赖细分；未知或无法解析时保守保留。这些运行期细分不取消常规检查；测试专属 App 与公共专属工具测试另按 ciCheckScope 细分，固定完整范围不变。\n\n` +
+  return `${begin}\n变更固定基础：${r.changeBase.join(', ')}；F 仅用于尚未命中已知专项的运行期源码。路径先命中下表，再由可信差异分析排除普通 TS 的局部纯类型变化（AST 识别的导出契约及默认赋值导出保守保留）、按 Swift 用例及共享辅助的实际依赖细分；未知或无法解析时保守保留。这些运行期细分不取消常规检查；App 工程/测试与工具平台/模块另按 ciCheckScope 细分，固定完整范围不变。\n\n` +
     `| 套件 | 能力 | 执行环境 | 固定范围 | 影响规则 |\n| --- | --- | --- | --- | --- |\n${rows.join('\n')}\n\n` +
     `| 规则 | 路径 | 排除 | 命中套件 |\n| --- | --- | --- | --- |\n${rules.join('\n')}\n${end}`
 }

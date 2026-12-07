@@ -12,6 +12,7 @@ import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { retiredStyleChanges } from './ios-retired-styles.mjs'
 import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
 import { testOnlyAppChanges, linuxOnlyToolTest } from './ios-check-selection.mjs'
+import { toolModules, selectedToolModules } from './ios-tool-modules.mjs'
 import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
 
 export const digest = (value) =>
@@ -64,8 +65,9 @@ export function registry(root, document) {
     throw new Error('CI 登记结构无效。')
   if (r.ciBootScope !== undefined && ![1, 2].includes(r.ciBootScope))
     throw new Error('CI 启动投影版本无效。')
-  if (r.ciCheckScope !== undefined && ![1, 2].includes(r.ciCheckScope))
+  if (r.ciCheckScope !== undefined && ![1, 2, 3].includes(r.ciCheckScope))
     throw new Error('CI 常规选测版本无效。')
+  if (r.ciCheckScope === 3) toolModules(r)
   scriptSkipPolicy(r)
   const names = Object.keys(r.suites)
   const validateNames = (values) => {
@@ -83,9 +85,10 @@ export function registry(root, document) {
       !['linux', 'macos'].includes(s.runner) ||
       !s.description ||
       !['secrets', 'quality', 'check', 'engineering', 'full', 'ui', 'audit','scenario','installation','environment'].includes(s.kind) ||
-      (s.kind === 'check' && (!['script-tests','script-tests-macos','document-contracts','design-contract','app-test-suite'].includes(s.check) ||
+      (s.kind === 'check' && (!['script-tests','script-tests-macos','document-contracts','design-contract','app-test-suite','app-engineering','script-module'].includes(s.check) ||
         s.check === 'script-tests-macos' && s.runner !== 'macos' ||
-        ['document-contracts','design-contract','app-test-suite'].includes(s.check) && s.runner !== 'linux')) ||
+        ['document-contracts','design-contract','app-test-suite','app-engineering','script-module'].includes(s.check) && s.runner !== 'linux' ||
+        s.check === 'script-module' && !r.toolModules?.[s.module])) ||
       (s.kind === 'engineering' && !['common', 'ios-build'].includes(s.mode)) ||
       (s.kind === 'full' && !['ios-smoke', 'ios-touch'].includes(s.mode)) ||
       (s.kind === 'ui' &&
@@ -129,7 +132,9 @@ export function registry(root, document) {
           r.suites[n].runner !== r.suites[name].runner ||
           !(
             (r.suites[name].kind === 'engineering' && r.suites[n].kind === 'check' &&
-              ['script-tests', 'script-tests-macos'].includes(r.suites[n].check)) ||
+              ['script-tests', 'script-tests-macos', 'script-module'].includes(r.suites[n].check)) ||
+            (r.suites[name].kind === 'check' && r.suites[name].check === 'script-tests' &&
+              r.suites[n].kind === 'check' && r.suites[n].check === 'script-module') ||
             (r.suites[name].mode === 'ios-touch' && r.suites[n].kind === 'ui')
           )
       )
@@ -250,7 +255,7 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
   const dependencies = new Map(files.filter(file => ['app/package.json', 'app/package-lock.json'].includes(file) && changes?.has(file))
     .map(file => [file, testOnlyDependencyChange(file, changes.get(file).before, changes.get(file).after, { root, changes })]))
   // Capability is policy-local: an older base keeps its original requirements.
-  const refineChecks = r.ciCheckScope === 2
+  const refineChecks = [2, 3].includes(r.ciCheckScope)
   const testsOnly = change && refineChecks && testOnlyAppChanges(files, changes, root, dependencies)
   const chosen = new Set(change ? r.changeBase : (r.profiles[profile] ?? [profile]))
   const reasons = Object.fromEntries([...chosen].map((n) => [n, [profile]]))
@@ -282,14 +287,42 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
     const fallback = r.unknownSource
     for (const file of files) {
       // 引用/设计检查不覆盖运行机制，不能取消 App 内未知资源的原生兜底。
-      const known = r.rules.some(rule=>rule.suites.some(name=>!['secrets','app-common','scripts','scripts-macos'].includes(name) &&
-        !(r.suites[name].kind === 'check' && ['document-contracts','design-contract'].includes(r.suites[name].check))) &&
+      const known = r.rules.some(rule=>rule.suites.some(name=>
+        ['full','ui','scenario','installation'].includes(r.suites[name].kind) ||
+        r.suites[name].kind === 'engineering' && r.suites[name].mode === 'ios-build') &&
         rule.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(rule.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
       if (!known && fallback.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(fallback.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
         for (const name of fallback.suites) {
           if (!remoteSuite(r.suites[name]) && (retired.has(file) || !relevantChange(r.suites[name], file, changes, root, dependencies, r.ciBootScope ?? 1))) continue
           chosen.add(name);reasons[name]=[...(reasons[name] ?? []),'unknown:'+file]
         }
+    }
+  }
+  if (change && r.ciCheckScope === 3 && root && changes) {
+    const appInputs = files.filter(file => file.startsWith('app/'))
+    const production = appInputs.some(file => !/\.spec\.ts$/.test(file) && file !== 'app/vitest.config.ts' && dependencies.get(file) !== true)
+    // Preserve full/common producers and unresolved test-only fallbacks. Only an
+    // App-triggered common route becomes this separate, non-candidate capability.
+    if (chosen.has('app-common') && production && appInputs.every(file => changes.has(file)) &&
+        reasons['app-common'].every(file => file.startsWith('app/'))) {
+      const suite = r.suites['app-engineering']
+      if (suite?.kind !== 'check' || suite.check !== 'app-engineering' || suite.runner !== 'linux') throw new Error('App 工程能力未登记。')
+      chosen.delete('app-common'); chosen.add('app-engineering')
+      reasons['app-engineering'] = reasons['app-common']; delete reasons['app-common']
+    }
+    const consumers = Object.values(toolModules(r)).flatMap(module => module.consumers)
+    if (chosen.has('scripts') || chosen.has('app-engineering') || files.some(file =>
+      !(testsOnly && file.startsWith('app/')) && consumers.some(glob => path.matchesGlob(file, glob)))) {
+      const selected = selectedToolModules(root, r, files, changes, { testsOnly, triggered: chosen.has('scripts') || chosen.has('app-engineering') })
+      if (selected.full) {
+        chosen.add('scripts'); reasons.scripts = [...new Set([...(reasons.scripts ?? []), selected.reason])]
+      } else {
+        chosen.delete('scripts'); delete reasons.scripts
+        for (const module of selected.modules) {
+          const name = 'tools-' + module
+          chosen.add(name); reasons[name] = [...files]
+        }
+      }
     }
   }
   if (profile === 'pull-request' || (profile==='change' && execution==='local'))
@@ -334,7 +367,7 @@ export function changeContents(root, files, base, head) {
     try { return git(root, 'show', revision + ':' + file).toString() }
     catch { return null }
   }
-  return new Map(files.filter(file => /\.(?:[cm]?[jt]sx?|vue|css|json)$/.test(file) ||
+  return new Map(files.filter(file => /\.(?:[cm]?[jt]sx?|vue|css|json|sql|py|sh|html|swift)$/.test(file) ||
     ['scripts/ios-app.mjs', 'scripts/lib/ios-ci-run.mjs', 'app/ios/App/UITests/DictionaryTouchTests.swift'].includes(file))
     .map(file => {
       const absolute = path.join(root, file)
