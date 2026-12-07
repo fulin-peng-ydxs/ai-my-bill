@@ -23,7 +23,7 @@ import { equivalentCaseInputs, equivalentSuiteInputs } from '../lib/ios-equivale
 import { previousSuiteInput } from '../lib/ios-success-path-compat.mjs'
 import { nonCapacityProbeInput } from '../lib/ios-capacity-scope.mjs'
 import { reviewedSuccessView } from '../lib/ios-reviewed-success-view.mjs'
-import { legacyEncodingActive } from '../lib/ios-execution-inputs.mjs'
+import { legacyEncodingActive, withLegacyEncoding } from '../lib/ios-execution-inputs.mjs'
 import { scaleProtocolFixture } from '../lib/ios-scale-test-fixture.mjs'
 import { simulatorPerformancePolicy } from '../lib/ios-simulator-performance.mjs'
 import { standaloneCompilerProofs, compilerStageRepairs } from '../lib/ios-local-gate.mjs'
@@ -90,10 +90,19 @@ test('已审查执行过渡只读还原原冻结输入，未知命令和策略�
     p.write('scripts/lib/ios-ci-plan.mjs',planner)
     const currentPlanner = fs.readFileSync(path.join(repository,'scripts/lib/ios-ci-plan.mjs'),'utf8')
     p.write('scripts/lib/ios-ci-plan.mjs',currentPlanner)
-    assert.equal(reviewedSuccessView(p.root,()=>true),true,'真实当前规划的只读分类调用必须可核验')
-    p.write('scripts/lib/ios-ci-plan.mjs',currentPlanner.replace('if (remoteSuite(suite))','if (unknownRoute(suite))'))
+    assert.equal(reviewedSuccessView(p.root,()=>true),undefined,'当前选测及固定范围校验已改变，不能自动承接旧冻结策略')
+    // 独立验证纯测量元数据的兼容，不把真实选测策略变化伪装成只读元数据。
+    const ts = createRequire(new URL('../../app/package.json',import.meta.url))('typescript')
+    const parsed = ts.createSourceFile('plan.mjs',planner,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
+    const prior = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'suitePlanMeasurement')
+    const baseline = prior ? planner.slice(0,prior.pos) + planner.slice(prior.end) : planner
+    const metadataOnly = baseline + '\nexport function suitePlanMeasurement(root,suite,source,range) {\n' +
+      'if (remoteSuite(suite)) return measurementInputs(root)\nreturn suiteMeasurement(root,suite)\n}\n'
+    p.write('scripts/lib/ios-ci-plan.mjs',metadataOnly)
+    assert.equal(reviewedSuccessView(p.root,()=>true),true,'冻结策略仅添加已知只读分类调用时仍可核验')
+    p.write('scripts/lib/ios-ci-plan.mjs',metadataOnly.replace('if (remoteSuite(suite))','if (unknownRoute(suite))'))
     assert.equal(reviewedSuccessView(p.root,()=>true),undefined,'未知分类调用仍拒绝')
-    p.write('scripts/lib/ios-ci-plan.mjs',currentPlanner.replace("=> ['secrets','quality','check','engineering','audit'].includes(suite.kind)",'=> unknownRoute(suite)'))
+    p.write('scripts/lib/ios-ci-plan.mjs',metadataOnly.replace("=> ['secrets','quality','check','engineering','audit'].includes(suite.kind)",'=> unknownRoute(suite)'))
     assert.equal(reviewedSuccessView(p.root,()=>true),undefined,'分类函数实现变化仍受原生产者约束')
     p.write('scripts/lib/ios-ci-plan.mjs',planner)
     assert.equal(fs.readFileSync(path.join(p.root,'scripts/lib/ios-success-path-compat.mjs'),'utf8'),policy)
@@ -472,6 +481,34 @@ test('专项粒度：本地与可信远端读相同差异，仍取基线/新策�
   const r = registry(p.root), weakened = structuredClone(r)
   weakened.rules = []; delete weakened.unknownSource
   assert.ok(requiredLocalFromPolicies(r,weakened,['app/src/api/expenses.ts']).some(s=>s.name==='ui-entry'))
+})
+
+test('启动证据绑定 CI 启动调度段，Linux 文档叶子不使证据失效，旧输入不自动升级', t => {
+  const p = fixture(t, true), file = 'scripts/lib/ios-ci-run.mjs'
+  const before = fs.readFileSync(path.join(repository, file), 'utf8')
+  p.write(file, before); p.commit()
+  const suite = { kind: 'environment' }, original = suiteMeasurement(p.root, suite)
+  const plan = createPlan(p.root, 'simulator-boot'), bytes = JSON.stringify(plan)
+  const native = suiteMeasurement(p.root, { kind: 'full', mode: 'ios-smoke' })
+  p.write(file, before.replace('documentTestArgs()', 'documentTestArgs({ changed: true })'))
+  p.write('scripts/lib/ios-document-checks.mjs', 'throw Error("Linux-only module must not load during boot")')
+  assert.equal(suiteMeasurement(p.root, suite), original)
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, plan, 'simulator-boot'))
+  assert.notEqual(suiteMeasurement(p.root, { kind: 'full', mode: 'ios-smoke' }), native)
+  for (const after of [before.replace("'create', '--boot'", "'create', '--changed-boot'"),
+    before.replace('if (session && !closeAttempted)', 'if (session && closeAttempted)'),
+    before.replace("!suites.some(item => item.kind === 'environment')", 'true')]) {
+    p.write(file, after)
+    assert.notEqual(suiteMeasurement(p.root, suite), original)
+    assert.throws(() => assertMeasuredPlan(p.root, plan, 'simulator-boot'), /失效/)
+  }
+  p.write(file, before)
+  const oldScope = withLegacyEncoding(() => suiteMeasurement(p.root, suite))
+  assert.notEqual(oldScope, original, '新增 CI 启动输入不能静默补入旧摘要')
+  const { id, ...body } = plan
+  body.measurementScopes = { ...body.measurementScopes, 'simulator-boot': oldScope }
+  assert.throws(() => assertMeasuredPlan(p.root, { ...body, id: digest(body) }, 'simulator-boot'), /失效/)
+  assert.equal(JSON.stringify(plan), bytes, '不修改旧计划、范围或成功声明')
 })
 
 test('专项粒度：新套件摘要按执行依赖复用，旧无摘要证据不追认、不允许改定义', t => {

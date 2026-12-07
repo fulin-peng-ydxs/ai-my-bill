@@ -39,6 +39,10 @@ export function suitePlanMeasurement(root, suite, source, range) {
     'scripts/lib/ios-audit.mjs'])
   if (suite.kind === 'quality') return contentHash(root, ['.github/workflows', '.github/actionlint.yaml',
     '.github/actionlint.yml', 'scripts/lib/ios-security.py'])
+  // 文档是这些检查的执行输入；不能沿用故意排除交付说明的原生测量摘要。
+  if (suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) return digest([measurementInputs(root),
+    contentHash(root, git(root, 'ls-files', '-co', '--exclude-standard', '-z').split('\0')
+      .filter(file => /\.md$/i.test(file))), contentHash(root, ['.github/workflows']), range ?? null])
   if (remoteSuite(suite)) return measurementInputs(root)
   return suiteMeasurement(root, suite)
 }
@@ -57,6 +61,8 @@ export function registry(root, document) {
   const r = document ?? JSON.parse(fs.readFileSync(path.join(root, registryPath), 'utf8'))
   if (r.schema !== 1 || !r.suites || !r.profiles || !Array.isArray(r.rules))
     throw new Error('CI 登记结构无效。')
+  if (r.ciBootScope !== undefined && ![1, 2].includes(r.ciBootScope))
+    throw new Error('CI 启动投影版本无效。')
   scriptSkipPolicy(r)
   const names = Object.keys(r.suites)
   const validateNames = (values) => {
@@ -74,8 +80,9 @@ export function registry(root, document) {
       !['linux', 'macos'].includes(s.runner) ||
       !s.description ||
       !['secrets', 'quality', 'check', 'engineering', 'full', 'ui', 'audit','scenario','installation','environment'].includes(s.kind) ||
-      (s.kind === 'check' && (!['script-tests','script-tests-macos'].includes(s.check) ||
-        s.check === 'script-tests-macos' && s.runner !== 'macos')) ||
+      (s.kind === 'check' && (!['script-tests','script-tests-macos','document-contracts','design-contract'].includes(s.check) ||
+        s.check === 'script-tests-macos' && s.runner !== 'macos' ||
+        ['document-contracts','design-contract'].includes(s.check) && s.runner !== 'linux')) ||
       (s.kind === 'engineering' && !['common', 'ios-build'].includes(s.mode)) ||
       (s.kind === 'full' && !['ios-smoke', 'ios-touch'].includes(s.mode)) ||
       (s.kind === 'ui' &&
@@ -118,7 +125,8 @@ export function registry(root, document) {
         (n) =>
           r.suites[n].runner !== r.suites[name].runner ||
           !(
-            (r.suites[name].kind === 'engineering' && r.suites[n].kind === 'check') ||
+            (r.suites[name].kind === 'engineering' && r.suites[n].kind === 'check' &&
+              ['script-tests', 'script-tests-macos'].includes(r.suites[n].check)) ||
             (r.suites[name].mode === 'ios-touch' && r.suites[n].kind === 'ui')
           )
       )
@@ -156,8 +164,8 @@ export function registry(root, document) {
             s.kind === key ||
             s.mode === key ||
             (s.kind === 'scenario' && s.scenario === key) ||
-            (key === 'script-linux' && s.kind === 'check' && s.runner === 'linux') ||
-            (key === 'script-macos' && s.kind === 'check' && s.runner === 'macos')
+            (key === 'script-linux' && s.kind === 'check' && s.check === 'script-tests' && s.runner === 'linux') ||
+            (key === 'script-macos' && s.kind === 'check' && ['script-tests','script-tests-macos'].includes(s.check) && s.runner === 'macos')
         )
       )
         throw new Error('CI 固定范围缺少必需门禁：' + profile + '/' + key)
@@ -250,7 +258,7 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
       if (hits.length)
         for (const name of rule.suites) {
           const relevant = remoteSuite(r.suites[name]) && r.suites[name].mode !== 'ios-build'
-            ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root, dependencies))
+            ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root, dependencies, r.ciBootScope ?? 1))
           if (!relevant.length) continue
           chosen.add(name)
           reasons[name] = [...new Set([...(reasons[name] ?? []), ...relevant])]
@@ -259,11 +267,13 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
   if (change && r.unknownSource) {
     const fallback = r.unknownSource
     for (const file of files) {
-      const known = r.rules.some(rule=>rule.suites.some(name=>!['secrets','app-common','scripts','scripts-macos'].includes(name)) &&
+      // 引用/设计检查不覆盖运行机制，不能取消 App 内未知资源的原生兜底。
+      const known = r.rules.some(rule=>rule.suites.some(name=>!['secrets','app-common','scripts','scripts-macos'].includes(name) &&
+        !(r.suites[name].kind === 'check' && ['document-contracts','design-contract'].includes(r.suites[name].check))) &&
         rule.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(rule.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
       if (!known && fallback.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(fallback.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
         for (const name of fallback.suites) {
-          if (!remoteSuite(r.suites[name]) && (retired.has(file) || !relevantChange(r.suites[name], file, changes, root))) continue
+          if (!remoteSuite(r.suites[name]) && (retired.has(file) || !relevantChange(r.suites[name], file, changes, root, dependencies, r.ciBootScope ?? 1))) continue
           chosen.add(name);reasons[name]=[...(reasons[name] ?? []),'unknown:'+file]
         }
     }

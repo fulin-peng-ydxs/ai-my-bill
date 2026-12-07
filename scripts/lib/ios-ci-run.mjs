@@ -267,6 +267,18 @@ export async function executeGroup(root, directory, group, { command = runComman
           })
           if (report.status !== 'passed')
             throw new Error(`依赖审计发现 ${report.findings.length} 项已知漏洞。`)
+        } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
+          suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) {
+          if (suite.check === 'document-contracts') {
+            const { documentTestArgs } = await import('./ios-document-checks.mjs')
+            await execute(root, process.execPath, ['scripts/ios-document-checks.mjs', JSON.stringify(plan.files),
+              path.join(dest, 'documents.json')], path.join(dest, 'documents.log'), remaining())
+            await execute(root, process.execPath, documentTestArgs(), path.join(dest, 'contracts.log'), remaining())
+          } else {
+            await execute(root, 'npm', ['--prefix', 'app', 'test', '--', 'src/app/designContract.spec.ts',
+              '--coverage=false', '--maxWorkers=2', '--reporter=json', '--outputFile=' + path.join(dest, 'design.json')],
+              path.join(dest, 'design.log'), remaining())
+          }
         } else if (suite.kind === 'quality') {
           await execute(root, 'python3', ['scripts/lib/ios-security.py', 'quality'], path.join(dest, 'quality.log'), remaining())
         } else if (suite.kind === 'secrets') {
@@ -389,6 +401,7 @@ export async function executeGroup(root, directory, group, { command = runComman
 // These bindings come from modules already loaded above; they add no producer
 // import effects and must not turn a reader-only fix into a device-startup change.
 import { measurementInputs } from './ios-evidence-inputs.mjs'
+import { registry, remoteSuite } from './ios-ci-plan.mjs'
 import { readOriginalFullCommon } from './ios-common-checks.mjs'
 import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
 
@@ -487,6 +500,20 @@ function validateReports(root, directory, suite, receipt,plan) {
       !Number.isFinite(Date.parse(result.checkedAt))
     )
       throw new Error('依赖审计覆盖不足或未通过。')
+    return
+  }
+  if (suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) {
+    // 只在消费文档报告时加载；ESM 顶层导入会使文档模块初始化进入启动路径。
+    const { documentChecks, assertDocumentCases, assertDesignReport } =
+      process.getBuiltinModule('module').createRequire(import.meta.url)('./ios-document-checks.mjs')
+    const required = suite.check === 'document-contracts' ? ['documents.json', 'documents.log', 'contracts.log'] : ['design.json', 'design.log']
+    if (required.some(file => !receipt.reports.some(report => report.path === file)))
+      throw new Error('文档检查缺少原始报告或日志。')
+    if (suite.check === 'document-contracts') {
+      if (!isDeepStrictEqual(read(path.join(directory, 'documents.json')), documentChecks(root, plan.files, registry(root), remoteSuite)))
+        throw new Error('文档引用或登记检查范围不符。')
+      assertDocumentCases(root, plainFile(path.join(directory, 'contracts.log')).toString(), receipt.platform)
+    } else assertDesignReport(read(path.join(directory, 'design.json')))
     return
   }
   if (suite.kind === 'quality') {

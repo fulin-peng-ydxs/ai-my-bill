@@ -1,13 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { registry, remoteSuite } from './ios-ci-plan.mjs'
 
 const begin = '<!-- ios-ci-registry:start -->'
 const end = '<!-- ios-ci-registry:end -->'
 const document = 'agent-works/testing/guide.md'
 
-/** Only the inventory is generated. Procedure and acceptance policy remain authored prose. */
-export function registryBlock(r) {
+/** Callers supply the same validated registry and routing classifier; importing this formatter loads no planner. */
+export function registryBlock(r, remoteSuite) {
   const rows = Object.entries(r.suites).map(([name, suite]) => {
     const profiles = Object.entries(r.profiles).filter(([, names]) => names.includes(name)).map(([p]) => p)
     const rules = r.rules.flatMap((rule, i) => rule.suites.includes(name) ? ['R' + (i + 1)] : [])
@@ -21,8 +20,8 @@ export function registryBlock(r) {
     `| 规则 | 路径 | 排除 | 命中套件 |\n| --- | --- | --- | --- |\n${rules.join('\n')}\n${end}`
 }
 
-export function registryDocumentation(root, write = false) {
-  const r = registry(root), block = registryBlock(r)
+export function registryDocumentation(root, write = false, r, remoteSuite) {
+  const block = registryBlock(r, remoteSuite)
   const file = path.join(root, document), content = fs.readFileSync(file, 'utf8')
   if (content.split(begin).length !== 2 || content.split(end).length !== 2 || content.indexOf(begin) > content.indexOf(end))
     throw new Error('套件文档必须包含唯一且有序的生成区。')

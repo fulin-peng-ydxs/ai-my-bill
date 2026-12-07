@@ -15,7 +15,7 @@
 | Swift、桥接、文件与外壳 | 对应 hosted XCTest | 原生呈现/实际触摸再选 XCUITest；升级中断使用成对场景 |
 | 验证脚本、选测、缓存及报告协议 | 对应 scripts/tests/ios-*.test.mjs 的定向回归 | 实际构建、安装、驱动或生命周期行为改变才补相关受管模拟器场景 |
 | 页面、样式与响应式 | 契约/组件检查及受影响状态的实际页面观察 | 共享布局、首次适配或最终复核再覆盖小/默认/大 iPhone 与方向矩阵 |
-| 纯文档 | 事实、有效要求、引用/锚点及机器消费格式检查 | 文档作为程序输入时补对应契约回归，不启动无关设备 |
+| 纯文档 | 事实/有效要求审查、documents 引用/锚点及指南契约检查 | DESIGN 另选 design-contract；随包或被代码加载的 Markdown 保留 App 检查，不按后缀豁免 |
 | 发布候选 | 固定 final、本地及远端门禁、候选人工验收 | 仅按明确范围增加实体系统或真机量化专项 |
 
 本地与远端共用登记、规划及结果校验。远端仅运行常规和可信元数据核验，不启动模拟器；平台受阻时本地独立工作可继续，合并及交付仍须取得实际门禁成功。
@@ -259,7 +259,11 @@ npm run ci:ios-app -- result --results "$IOS_CI_RESULTS"
 
 change 使用已核实完整 base SHA，head 为当前检出提交；本地规划同时包含未提交/新建/删除与改名双向路径。固定或单套件无需 base。远端手动 change 还须填写 base_revision；专用标签为 `ios-ci/<scripts|common|dependency-audit>/<唯一名称>` 或 `ios-ci/change/<完整base SHA>/<唯一名称>`，固定 SHA 后不重写。普通测试不会创建标签或等待远端。
 
-Linux 执行平台无关的完整工具回归、App 单测/覆盖率、类型和随包构建，以及命中的安全/工作流/审计；macOS 执行登记的平台敏感工具文件和真实 iPhone SDK 编译/资源检查，不重复 Linux 的 App 单测和整套工具回归。平台敏感文件清单由 config/ios-ci.json 的 macosScriptFiles 维护；仅显式登记为 commonOnlyScriptFiles 的平台无关文件在 macOS 省略；未知新文件默认双平台运行，已登记为公共专属的文件出现显式平台分支时拒绝省略。Linux 的成功不能登记为 macOS 原生通过。
+`simulator-boot` 按启动可达路径选测，并以同一投影绑定证据输入；仅文档等 Linux 叶子变化不要求启动模拟器。共享启动/超时/进程、会话归属、取消或收尾变化以及无法判定的分流仍保留检查。回归见 [可信选测](../../scripts/tests/ios-trusted-selection.test.mjs)及[输入测量](../../scripts/tests/ios-measurement.test.mjs)。旧证据不自动升级，可信基线仍要求的门禁不得由候选自行豁免；`ciBootScope=2` 在可信基线生效前，旧基线的完整生产者判据继续进入本地待验及签发范围。
+
+仓库根目录与 agent-works 下的普通说明文档仅选 Linux 的 `documents`、secret 和工作流静态检查；DESIGN 另选 `design-contract`，不连带构建、覆盖率或完整工具回归。`documents` 检查根目录及 architecture/testing 正文、本轮其他未归档 Markdown 的仓库引用/锚点、套件生成区，并运行指南命令、可信依赖说明及制品引用保护这三项定向契约；外部链接和私有制品不联网或读盘验证。事实、有效约束及职责编排仍需审查。实现见 [ios-document-checks.mjs](../../scripts/lib/ios-document-checks.mjs)，可用 `plan documents` 或 `plan design-contract` 后按上述 run/result 入口验证。
+
+混合代码改动仍按命中规则叠加完整检查；App 目录内 Markdown 保守保留 App 检查及未知运行源码的原生兜底；文档专项不视为运行机制覆盖，人工验收继续按真实生产输入判断。Linux 按选测执行平台无关工具回归、App 单测/覆盖率、类型、随包构建及安全/工作流/审计；macOS 执行登记的平台敏感工具文件和真实 iPhone SDK 编译/资源检查，不重复 Linux 的 App 单测和整套工具回归。平台敏感文件清单由 config/ios-ci.json 的 macosScriptFiles 维护；仅显式登记为 commonOnlyScriptFiles 的平台无关文件在 macOS 省略；未知新文件默认双平台运行，已登记为公共专属的文件出现显式平台分支时拒绝省略。Linux 的成功不能登记为 macOS 原生通过。
 
 result 必须对账计划、实际套件/用例、阶段、原始日志、平台、源码、范围及同一 attempt，失败/取消/TODO/空执行/缺报告/非法跳过/篡改均拒绝；组收尾和外层终态也须成功。Linux 只接受登记的精确 macOS 专用 SKIP 名称及数量，macOS 不允许跳过。独立恢复、公共检查及局部目标的新失败不能被旧成功覆盖。套件报告未生成时仍保留入口/阶段日志；仅 final 全部必需项及清理成功才能称完整候选。
 
@@ -313,12 +317,14 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 | secrets-history | 显式固定 Gitleaks 全部已获取 Git 历史扫描 | linux；本地/远端常规 | final | 显式选择 |
 | ui-recovery-snapshot | 内部快照恢复 | macos；仅本地按变更 | 单套件/按变更 | R22 |
 | ui-recovery-startup | 启动失败恢复 | macos；仅本地按变更 | 单套件/按变更 | R22 |
+| documents | 文档引用、锚点、登记生成区及指南/制品保护定向契约 | linux；本地/远端常规 | 单套件/按变更 | R25<br>R27 |
+| design-contract | DESIGN 页面与组件登记的定向契约，不构建 App | linux；本地/远端常规 | 单套件/按变更 | R26<br>R27 |
 
 | 规则 | 路径 | 排除 | 命中套件 |
 | --- | --- | --- | --- |
-| R1 | scripts/**, .github/**, .githooks/**, config/ios-ci.json, package.json, .nvmrc, AGENTS.md, README.md, agent-works/testing/**, agent-works/architecture/environment-configuration.md, config/ios-security-exceptions.json, config/ios-measurement-v1.json | 无 | scripts, scripts-macos |
+| R1 | scripts/**, .github/**, .githooks/**, config/ios-ci.json, package.json, .nvmrc, agent-works/testing/**, config/ios-security-exceptions.json, config/ios-measurement-v1.json | agent-works/testing/**/*.[mM][dD] | scripts, scripts-macos |
 | R2 | scripts/lib/ios-processes.mjs, scripts/lib/ios-process-scope.mjs, scripts/lib/ios-process-launch.sh, scripts/lib/ios-process-launch.mjs, scripts/ios-app.mjs, scripts/lib/ios-app-full.sh, scripts/lib/ios-host-diagnostics.py, scripts/lib/ios-simctl.mjs, scripts/lib/ios-simctl-sync.mjs, scripts/lib/ios-boot-proof.mjs, scripts/lib/ios-ci-run.mjs | 无 | simulator-boot |
-| R3 | app/**, DESIGN.md | 无 | app-common |
+| R3 | app/** | 无 | app-common |
 | R4 | app/package*.json, app/**/Package.resolved, app/capacitor.config.ts, app/ios/**, scripts/normalize-capacitor-spm.mjs, scripts/ios-storage-policy.mjs, scripts/toolchain.sh | **/*.spec.ts | native-build, native-sqlite |
 | R5 | app/data/**, app/src/data/**, app/src/platform/**, app/native-tests/**, app/test-support/**, app/src/app/**, app/src/router/** | **/*.spec.ts | native-sqlite |
 | R6 | app/index.html, app/src/main.ts, app/src/App.vue, app/src/stores/bootstrap.ts | 无 | native-sqlite, ui-dictionary-0 |
@@ -340,6 +346,9 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 | R22 | app/src/components/LedgerRecoveryDialog.vue, app/src/components/DataManagementActions.vue, app/src/platform/recoveryState.ts, app/src/platform/ledgerTransfers.ts, app/src/data/management/**, app/src/data/ledgerDatabase.ts, app/src/stores/bootstrap.ts, app/src/App.vue, app/ios/App/App/LedgerDataFiles.swift, app/ios/App/App/LedgerFilesPlugin.swift, app/src/components/AppShell.vue, app/src/components/AppDialog.vue, app/src/components/BottomNavigation.vue, app/src/components/ScrollRegion.vue, app/src/components/CompactSelect.vue, app/src/components/DateTimeControl.vue, app/src/components/DictionaryPicker.vue, app/src/components/FundingChannelPicker.vue, app/src/components/UnsavedChangesDialog.vue, app/src/styles/**, app/ios/App/UITests/**, app/ios/App/NativeTests/OwnedSimulatorTestContext.swift, app/src/components/AppStateBlock.vue, app/src/components/AppAsyncRegion.vue, app/src/components/AppRequestError.vue, app/src/components/CachedPageView.vue, app/src/components/AppToast.vue, app/src/components/ComboboxField.vue, app/src/components/DictionaryCombobox.vue, app/src/components/AnchoredDropdown.vue, app/src/components/PageWorkspace.vue, app/src/components/AppDrawer.vue, app/src/components/FormField.vue, app/src/composables/useDialogController.ts, app/src/composables/useKeyboardViewport.ts, app/src/components/AppOverlayContent.vue | **/*.spec.ts, **/*.d.ts | ui-recovery-snapshot, ui-recovery-startup |
 | R23 | config/ios-release.json, config/ios-release-baseline.json, scripts/ios-release.mjs, scripts/lib/ios-release.mjs | 无 | scripts, scripts-macos, app-common |
 | R24 | config/ios-simulator-performance.json, scripts/lib/ios-simulator-performance.mjs | 无 | scripts, scripts-macos, scale-10000, scale-100000 |
+| R25 | **/*.[mM][dD] | 无 | documents |
+| R26 | DESIGN.md | 无 | design-contract |
+| R27 | config/ios-ci.json, scripts/lib/ios-document-checks.mjs, scripts/lib/ios-ci-docs.mjs, scripts/tests/ios-artifact-initialization.test.mjs, scripts/tests/ios-measurement.test.mjs, scripts/tests/ios-artifacts.test.mjs, scripts/ios-document-checks.mjs | 无 | documents, design-contract |
 | F | app/src/** | **/*.spec.ts, **/*.d.ts, app/src/api/generated/** | native-sqlite, scale-10000, scale-100000 |
 <!-- ios-ci-registry:end -->
 

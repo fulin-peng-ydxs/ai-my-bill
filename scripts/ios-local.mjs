@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { git, prepareLocalGate, sealEvidence, publishEnvelope, notesRef, requiredLocalSuites, pushSourceBranch, refreshPullRequest } from './lib/ios-local-delivery.mjs'
 import { registryBlock, registryDocumentation } from './lib/ios-ci-docs.mjs'
 import { createSigner, loadSigner } from './lib/ios-local-signing.mjs'
-import { createPlan, registry } from './lib/ios-ci-plan.mjs'
+import { createPlan, registry, remoteSuite } from './lib/ios-ci-plan.mjs'
 import { resultsDirectory, reconcile } from './lib/ios-ci-run.mjs'
 import { executeLocalGroup } from './lib/ios-local-delivery.mjs'
 import { writeJson } from './lib/ios-verification.mjs'
@@ -49,7 +49,7 @@ function checkStagedRegistry() {
   if (!names.some(n => ['config/ios-ci.json', 'agent-works/testing/guide.md', 'scripts/lib/ios-ci-docs.mjs'].includes(n))) return
   const r = registry(root, JSON.parse(git(root, 'show', ':config/ios-ci.json')))
   const text = git(root, 'show', ':agent-works/testing/guide.md')
-  const block = registryBlock(r)
+  const block = registryBlock(r, remoteSuite)
   if (!text.includes(block) || text.split('<!-- ios-ci-registry:start -->').length !== 2 || text.split('<!-- ios-ci-registry:end -->').length !== 2)
     throw new Error('暂存区的套件生成文档与登记不一致；生成并暂存后再提交。')
 }

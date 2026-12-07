@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { selection } from './ios-debug.mjs'
 import { assertNpmSources } from './ios-ci.mjs'
-import { ciProducerInput } from './ios-execution-inputs.mjs'
+import { bootCiProducerInput, ciProducerInput } from './ios-execution-inputs.mjs'
 import { swiftSelectionInput } from './ios-swift-selection.mjs'
 import { bootProgramInput } from './ios-boot-scope.mjs'
 import { cliWithoutCheckMetadata, failureOnlyVerificationChange } from './ios-success-path-compat.mjs'
@@ -55,7 +55,7 @@ export function runtimeEquivalent(file, before, after) {
 }
 
 /** Refine path matches, never remove common checks; unavailable source falls back to all matches. */
-export function relevantChange(suite, file, changes, root, dependencies) {
+export function relevantChange(suite, file, changes, root, dependencies, ciBootScope = 2) {
   if (suite.kind === 'environment' && file === 'scripts/lib/ios-app-full.sh') {
     const program = root && path.join(root, 'scripts/ios-app.mjs')
     const source = changes?.get('scripts/ios-app.mjs')?.after ??
@@ -75,8 +75,10 @@ export function relevantChange(suite, file, changes, root, dependencies) {
   if (suite.kind === 'environment' && file === 'scripts/lib/ios-verification.mjs' &&
       failureOnlyVerificationChange(change.before, change.after)) return false
   if (runtimeEquivalent(file, change.before, change.after)) return false
-  if (file === 'scripts/lib/ios-ci-run.mjs' && suite.kind === 'environment')
-    return ciProducerInput(change.before) !== ciProducerInput(change.after)
+  if (file === 'scripts/lib/ios-ci-run.mjs' && suite.kind === 'environment') {
+    const project = ciBootScope === 2 ? bootCiProducerInput : ciProducerInput
+    return project(change.before) !== project(change.after)
+  }
   if (file === swiftPath) {
     if (suite.kind === 'full' && suite.mode === 'ios-smoke') return false
     if (suite.kind === 'ui') {
