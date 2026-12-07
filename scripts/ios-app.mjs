@@ -292,7 +292,7 @@ async function runCheck(args) {
   const options = {}
   for (let i = 2; i < args.length; i += 2) {
     if (
-      !['--check', '--file', '--name', '--target', '--scheme', '--configuration'].includes(args[i]) ||
+      !['--check', '--file', '--name', '--target', '--scheme', '--configuration', '--script-files'].includes(args[i]) ||
       !args[i + 1] ||
       Object.hasOwn(options, args[i])
     )

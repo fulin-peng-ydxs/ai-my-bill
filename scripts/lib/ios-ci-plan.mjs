@@ -14,6 +14,7 @@ import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
 import { testOnlyAppChanges, linuxOnlyToolTest } from './ios-check-selection.mjs'
 import { toolModules, selectedToolModules } from './ios-tool-modules.mjs'
 import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
+import { scriptTestFiles } from './ios-script-files.mjs'
 
 export const digest = (value) =>
   createHash('sha256')
@@ -333,6 +334,18 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
   return consolidateRecovery(Object.keys(r.suites)
     .filter((name) => chosen.has(name))
     .map((name) => ({ name, ...r.suites[name], reasons: reasons[name] })))
+}
+
+/** Keep routing and the leaf's file set aligned. A named/full run has no change
+ * proof, so retain every common-only file; a change run may omit only files
+ * proven Linux-only on both sides. Missing/deleted files cannot be executed.
+ */
+export function requiredMacosTests(root, plan) {
+  const r = registry(root), files = scriptTestFiles(root)
+  const changes = plan.range ? changeContents(root, plan.files, plan.range.mergeBase ?? plan.range.base) : undefined
+  const unknown = !changes || plan.files.some(file => !/\.md$/i.test(file) && !r.commonOnlyScriptFiles.includes(file))
+  return files.filter(file => r.commonOnlyScriptFiles.includes(file) &&
+    (unknown || plan.files.includes(file) && !linuxOnlyToolTest(r, file, changes.get(file))))
 }
 
 /** Fixed semantic coverage, not a registry waiver: ios-smoke requires all three paired recovery stages.

@@ -310,11 +310,20 @@ export async function executeGroup(root, directory, group, { command = runComman
         } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
           suite.kind === 'check' && suite.check === 'app-test-suite') {
           // Load only in the App-test branch; boot-only execution never consumes this capability.
-          const { appTestCommands, appTestReports } = await import('./ios-app-test-checks.mjs')
-          for (const [program, args, log] of appTestCommands(dest))
-            await execute(root, program, args, path.join(dest, log), remaining())
-          for (const file of appTestReports.filter(file => file.includes('/')))
-            receipt.reports.push({ path: file, hash: digest(plainFile(path.join(dest, file))), role: 'command' })
+          const { appTestCommands, appTestReports, assertAppTestReports } = await import('./ios-app-test-checks.mjs')
+          const { selectedCheckAttempt } = await import('./ios-selected-checks.mjs')
+          const finish = process.env.GITHUB_ACTIONS === 'true' ? () => {} : selectedCheckAttempt(root, dest,
+            ['check/app-tests', 'check/app-coverage'], inputHash(root))
+          let passed = false, primary
+          try {
+            for (const [program, args, log] of appTestCommands(dest))
+              await execute(root, program, args, path.join(dest, log), remaining())
+            for (const file of appTestReports.filter(file => file.includes('/')))
+              receipt.reports.push({ path: file, hash: digest(plainFile(path.join(dest, file))), role: 'command' })
+            assertAppTestReports(root, dest, { ...receipt, reports: [...receipt.reports, ...appTestReports.map(path => ({ path }))] })
+            passed = true
+          } catch (error) { primary = error; throw error }
+          finally { finish(passed ? 'passed' : 'failed', primary) }
         } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
           suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) {
           if (suite.check === 'document-contracts') {
@@ -343,8 +352,11 @@ export async function executeGroup(root, directory, group, { command = runComman
             try { readCommonChecks(root, commonSource) }
             catch { commonSource = undefined } // stale outputs require real checks, never a synthetic cache hit
           }
-          if (suite.kind === 'check')
-            proof = marker(await exec(['debug', 'check', '--check', suite.check]), 'EVIDENCE')
+          if (suite.kind === 'check') {
+            const extra = suite.check === 'script-tests-macos'
+              ? ['--script-files', JSON.stringify(requiredMacosTests(root, plan))] : []
+            proof = marker(await exec(['debug', 'check', '--check', suite.check, ...extra]), 'EVIDENCE')
+          }
           if (suite.kind === 'engineering') proof = marker(await exec([suite.mode,
             ...(commonSource ? ['--common-from', commonSource] : [])]), 'CI_RESULT')
           if (suite.kind === 'scenario') proof = marker(await exec(['debug','run','--session',await ensureSession(),'--scenario',suite.scenario]),'EVIDENCE')
@@ -435,6 +447,7 @@ export async function executeGroup(root, directory, group, { command = runComman
       schema: 1,
       plan: plan.id,
       startedAt: groupStartedAt,
+      completedAt: Date.now(),
       status: error ? 'failed' : 'passed',
       error: error ? errorMessage(error) : undefined,
       failureCategory: classifyFailure(error),
@@ -449,7 +462,7 @@ export async function executeGroup(root, directory, group, { command = runComman
 // These bindings come from modules already loaded above; they add no producer
 // import effects and must not turn a reader-only fix into a device-startup change.
 import { measurementInputs } from './ios-evidence-inputs.mjs'
-import { registry, remoteSuite } from './ios-ci-plan.mjs'
+import { registry, remoteSuite, requiredMacosTests } from './ios-ci-plan.mjs'
 import { readOriginalFullCommon } from './ios-common-checks.mjs'
 import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
 
@@ -607,6 +620,12 @@ function validateReports(root, directory, suite, receipt,plan) {
   )
     throw new Error('局部检查回执范围不符。')
   if (suite.kind === 'check') {
+    if (suite.check === 'script-tests-macos') {
+      const required = JSON.stringify(requiredMacosTests(root, plan))
+      if (result.options?.['script-files'] !== required || result.command?.program !== path.basename(process.execPath) ||
+          !isDeepStrictEqual(result.command.args, ['scripts/lib/ios-checks.mjs', 'run-macos-tests', required]))
+        throw new Error('macOS 工具回归遗漏本次必须执行的测试文件。')
+    }
     const report = receipt.reports.find(
       (r) => r.role === 'primary' && r.path.endsWith('-check.log')
     )
@@ -824,6 +843,9 @@ function legacyAuditRouting(text) {
  */
 function assertAuditFailureBarrier(root, directory, suite, receipt) {
   if (suite.kind !== 'audit') return
+  const validTime = time => Number.isSafeInteger(time) && time > 0 && time <= Date.now()
+  if (!validTime(receipt.startedAt) || !validTime(receipt.completedAt))
+    throw new Error('审计时间无效，不能以未来时间修复失败。')
   const base = path.join(root, '.local/ios/tmp/ai-agent')
   const names = fs.readdirSync(base).filter(name => /^ios-ci-[A-Za-z0-9-]+$/.test(name))
   if (names.length > 10000) throw new Error('审计历史超过有界范围，保留失败状态。')
@@ -831,17 +853,16 @@ function assertAuditFailureBarrier(root, directory, suite, receipt) {
     const candidate = path.join(base,name)
     if (candidate === directory) continue
     const file = path.join(candidate,suite.name,'receipt.json')
-    let later, recordError
+    let later, recordError, groupOnly = false
     try {
       if (fs.existsSync(file)) later = read(file)
       else {
         const groupFile = path.join(candidate,'group-audit.json')
         if (!fs.existsSync(groupFile)) continue
-        const unfinished = read(groupFile)
-        later = {startedAt:unfinished.startedAt,status:'running'}
+        later = read(groupFile)
+        groupOnly = true
       }
       if (!Number.isSafeInteger(later.startedAt) || later.startedAt <= 0) throw new Error('审计历史时间损坏。')
-      if (later.startedAt <= receipt.startedAt) continue
     } catch (error) { recordError = error }
     const plan = read(path.join(candidate,'ci-plan.json'))
     if (plan.execution !== 'local') continue
@@ -851,10 +872,26 @@ function assertAuditFailureBarrier(root, directory, suite, receipt) {
     catch (error) { if (error.code === 'IOS_MEASUREMENT_CHANGED') continue; throw error }
     if (recordError) throw recordError
     const group = read(suiteGroupFile(root,candidate,plan,measured))
+    // Start order does not order concurrent outcomes. An unfinished peer cannot
+    // be repaired yet; a finished negative needs a real run begun after its end.
+    if (groupOnly) {
+      // A missing leaf is never a success. Only a subsequent real run can repair
+      // a closed group; a legacy group without its finish time stays unresolved.
+      if (group.plan === plan.id && ['passed', 'failed', 'cancelled'].includes(group.status) &&
+          validTime(group.completedAt) && group.completedAt >= group.startedAt && receipt.startedAt > group.completedAt) continue
+      throw new Error('审计存在较新的失败、取消或未完成，不能复用旧成功。')
+    }
     if (later.plan !== plan.id || group.plan !== plan.id || later.suite !== suite.name ||
         later.definition !== digest(measured) || !isDeepStrictEqual(later.source,plan.source) ||
-        later.status !== 'passed' || later.exit !== 0 || group.status !== 'passed' || later.cancelled ||
-        !Number.isSafeInteger(later.completedAt) || later.completedAt < later.startedAt || later.completedAt > Date.now())
+        !['passed', 'failed', 'cancelled'].includes(later.status) || !['passed', 'failed', 'cancelled'].includes(group.status) ||
+        !validTime(later.startedAt) ||
+        !validTime(later.completedAt) || later.completedAt < later.startedAt ||
+        (group.completedAt !== undefined || group.status !== 'passed') &&
+          (!validTime(group.completedAt) || group.completedAt < later.completedAt))
+      throw new Error('审计存在较新的失败、取消或未完成，不能复用旧成功。')
+    const completedAt = group.completedAt ?? later.completedAt
+    if (receipt.startedAt > completedAt) continue
+    if (later.status !== 'passed' || later.exit !== 0 || group.status !== 'passed' || later.cancelled)
       throw new Error('审计存在较新的失败、取消或未完成，不能复用旧成功。')
     const report = later.reports?.find(item => item.path === 'audit.json')
     const bytes = plainFile(path.join(candidate,suite.name,'audit.json'))
