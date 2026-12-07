@@ -882,6 +882,63 @@ test('并发审计屏障：先开始后失败、取消、未完成及外层失�
   assert.throws(() => validateSuiteEvidence(p.root, future.directory, future.plan, future.plan.suites[0]), /审计时间无效/)
 })
 
+test('新审计仅承接已结束旧终态，不复用无法重建的旧输入或丢弃并发屏障', t => {
+  const p = fixture(t), time = Date.now() - 2000
+  p.write('scripts/lib/ios-ci-plan.mjs', 'export function executionMatrix(plan) { return { include: [...new Set(plan.suites.map((s) => s.runner))].map(group => ({ group, runner: group })) } }')
+  p.commit()
+  const prepared = prepare(p, 'dependency-audit', 'old-unreconstructable-audit')
+  const { id, measurementFormat, ...body } = prepared.plan
+  // 原计划保留自洽摘要，但整份输入不能由提交重建；它不能作为成功来源复用。
+  const legacyBody = { ...body, measurementInput: 'f'.repeat(64) }
+  const legacy = { ...prepared, plan: { ...legacyBody, id: digest(legacyBody) } }
+  const relative = path.relative(p.root, legacy.directory)
+  p.write(relative + '/ci-plan.json', legacy.plan)
+  assert.throws(() => assertMeasuredPlan(p.root, legacy.plan, 'dependency-audit'), /完整重现/)
+  const current = prepare(p, 'dependency-audit', 'current-complete-audit')
+  writeAuditProof(p, current, time + 100, { completedAt: time + 200 })
+  const consume = () => validateSuiteEvidence(p.root, current.directory, current.plan, current.plan.suites[0], { reuse: true })
+  for (const status of ['passed', 'failed', 'cancelled']) {
+    writeAuditProof(p, legacy, time, { status, completedAt: time + 99 })
+    const receipt = fs.readFileSync(path.join(legacy.directory, 'dependency-audit/receipt.json'))
+    assert.doesNotThrow(consume, status + ' 的已结束旧终态由之后实际开始的新审计承接')
+    assert.deepEqual(fs.readFileSync(path.join(legacy.directory, 'dependency-audit/receipt.json')), receipt)
+  }
+  writeAuditProof(p, legacy, time, { completedAt: time + 99 })
+  fs.unlinkSync(path.join(legacy.directory, 'group-audit.json'))
+  p.write(relative + '/group-linux.json', { plan: legacy.plan.id, status: 'passed', startedAt: time })
+  assert.doesNotThrow(consume, '已证明旧 Linux 分组的成功终态保留原结束时间例外')
+  p.write(relative + '/group-audit.json', { plan: legacy.plan.id, status: 'failed', startedAt: time, completedAt: time + 99 })
+  fs.unlinkSync(path.join(legacy.directory, 'dependency-audit/receipt.json'))
+  assert.doesNotThrow(consume, '已结束但叶子丢失的旧组仍可由之后的新完整审计承接')
+  for (const options of [
+    { status: 'running', completedAt: time + 99 },
+    { status: 'failed', completedAt: time + 100 },
+    { status: 'cancelled', completedAt: time + 300 },
+    { completedAt: time + 99, groupStatus: 'running' },
+    { completedAt: time + 99, groupStatus: 'failed', groupCompletedAt: time + 300 }
+  ]) {
+    writeAuditProof(p, legacy, time, options)
+    assert.throws(consume, /完整重现|未完成/, JSON.stringify(options))
+  }
+  for (const mutate of [
+    (leaf, group) => { delete group.completedAt; group.status = 'failed' },
+    (leaf, group) => { group.completedAt = leaf.completedAt - 1 },
+    leaf => { leaf.completedAt = leaf.startedAt - 1 },
+    leaf => { leaf.source = { ...leaf.source, commit: 'a'.repeat(40) } },
+    leaf => { leaf.definition = '0'.repeat(64) }
+  ]) {
+    writeAuditProof(p, legacy, time, { status: 'failed', completedAt: time + 99 })
+    const leafFile = path.join(legacy.directory, 'dependency-audit/receipt.json')
+    const groupFile = path.join(legacy.directory, 'group-audit.json')
+    const leaf = JSON.parse(fs.readFileSync(leafFile)), group = JSON.parse(fs.readFileSync(groupFile))
+    mutate(leaf, group)
+    p.write(path.relative(p.root, leafFile), leaf)
+    p.write(path.relative(p.root, groupFile), group)
+    assert.throws(consume, /完整重现|未完成/, '终态时间或归属不完整不得承接')
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(legacy.directory, 'ci-plan.json'))), legacy.plan)
+})
+
 test('最终汇总复用完整专项且保留原时间、原件和终态绑定', async t => {
   const p = fixture(t), original = prepare(p, 'secrets', 'original')
   await executeGroup(p.root, original.directory, 'linux')

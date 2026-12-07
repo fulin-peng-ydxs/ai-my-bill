@@ -868,6 +868,26 @@ function assertAuditFailureBarrier(root, directory, suite, receipt) {
     if (plan.execution !== 'local') continue
     const measured = plan.suites.find(item => item.name === suite.name)
     if (!measured) throw new Error('审计历史缺少原计划范围。')
+    // 新的完整审计可承接更早已结束的终态；这不消费旧成功，也不要求重建旧执行输入。
+    // 无法证明终态/归属/严格先后时仍走下面的相关性及失败屏障校验。
+    const { id, ...body } = plan
+    if (!recordError && plan.schema === 1 && id === digest(body) && measured.kind === 'audit' &&
+        (plan.measurementFormat === undefined || plan.measurementFormat === 2)) {
+      let group
+      try { group = read(suiteGroupFile(root, candidate, plan, measured)) }
+      catch { /* 快路径不能证明已结束；由下方严格校验保留错误。 */ }
+      const terminal = group?.plan === plan.id && ['passed', 'failed', 'cancelled'].includes(group.status)
+      const bound = groupOnly
+        ? validTime(group?.startedAt) && validTime(group?.completedAt) && group.completedAt >= group.startedAt
+        : later.plan === plan.id && later.suite === suite.name && later.definition === digest(measured) &&
+          isDeepStrictEqual(later.source, plan.source) && ['passed', 'failed', 'cancelled'].includes(later.status) &&
+          validTime(later.startedAt) && validTime(later.completedAt) && later.completedAt >= later.startedAt &&
+          (group?.startedAt === undefined || validTime(group.startedAt) && group.startedAt <= later.startedAt) &&
+          ((group?.completedAt === undefined && group?.status === 'passed') ||
+            validTime(group?.completedAt) && group.completedAt >= later.completedAt)
+      const endedAt = group?.completedAt ?? (groupOnly ? undefined : later.completedAt)
+      if (terminal && bound && validTime(endedAt) && receipt.startedAt > endedAt) continue
+    }
     try { assertMeasuredPlan(root,plan,suite.name) }
     catch (error) { if (error.code === 'IOS_MEASUREMENT_CHANGED') continue; throw error }
     if (recordError) throw recordError
