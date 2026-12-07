@@ -7,7 +7,7 @@ import { selection } from './ios-debug.mjs'
 import { compatibilityProducerPinsDigest } from './ios-execution-compat-policy.mjs'
 import { scopedSource, interactionCase, legacyProducerSource, isolatedInteraction } from './ios-scenario-dependencies.mjs'
 import { capacityModules, capacityModuleInput, capacityExecutionIsolated, nonCapacityProbeInput } from './ios-capacity-scope.mjs'
-import { bootProgramInput } from './ios-boot-scope.mjs'
+import { bootProgramInput, bootGroupInput } from './ios-boot-scope.mjs'
 import { uiSourceScope, uiPageSeeds, uiScopePolicyInput } from './ios-ui-dependencies.mjs'
 import { nativeDependencyInput } from './ios-dependency-inputs.mjs'
 import { dependencyUsage } from './ios-dependency-usage.mjs'
@@ -132,6 +132,12 @@ export function ciProducerInput(source) {
     if (name !== 'validateReports' && new RegExp('\\b' + name + '\\b').test(producer)) return source
   return producer
 }
+
+/** Selection and boot evidence share one projection. An unknown boundary stays fully bound. */
+export function bootCiProducerInput(source) {
+  const producer = ciProducerInput(source)
+  return producer === source ? source : bootGroupInput(producer) ?? producer
+}
 const requireParser = createRequire(new URL('../../app/package.json', import.meta.url))
 let parser
 const verificationCache = new Map()
@@ -187,7 +193,8 @@ function trustedScopePolicy(root) {
 
 function filesInput(root, inputs, omit = () => false, interaction = false, capacity = false, boot = false, scope, ui = false, projectDependencies = false, dependencyContext) {
   const trusted = trustedScopePolicy(root), isolated = trusted && isolatedInteraction(root)
-  const projection = legacyProjection(root, inputs), rows = []
+  // New boot evidence binds the CI startup frame too. Never retrofit this scope into old v1 receipts.
+  const projection = boot && !legacyView ? undefined : legacyProjection(root, inputs), rows = []
   const isolatedCapacity = !projection && !capacity && capacityExecutionIsolated(root)
   dependencyContext ??= projectDependencies ? { root, usage: dependencyUsage({ root }) } : undefined
   const visit = relative => {
@@ -207,7 +214,8 @@ function filesInput(root, inputs, omit = () => false, interaction = false, capac
         if (scope.globals.has(relative)) rows.push([relative, stat.mode & 0o111, JSON.stringify(scope.globals.get(relative))])
         return
       }
-      const raw = projection?.[relative] ? Buffer.from(projection[relative].content) : relative === ciProducerPath ? ciProducerBytes(root)
+      const raw = projection?.[relative] ? Buffer.from(projection[relative].content) : relative === ciProducerPath
+        ? boot && !legacyView ? Buffer.from(bootCiProducerInput(bytes(file).toString('utf8'))) : ciProducerBytes(root)
         : relative === verificationPath ? Buffer.from(verificationProducerInput(fs.readFileSync(file, 'utf8'))) : fs.readFileSync(file)
       let scoped = trusted ? scopedSource(relative, raw, interaction) : raw
       if (!legacyView && !capacity && relative === 'app/native-tests/iosReviewProbe.ts')
@@ -273,7 +281,8 @@ export function suiteMeasurement(root, suite) {
   const program = path.join(root, 'scripts/ios-app.mjs')
   const isolatedBoot = boot && fs.existsSync(program) && bootProgramInput(fs.readFileSync(program, 'utf8')) !== undefined
   const inputs = boot
-    ? [...common.filter(file => !(isolatedBoot && file === 'scripts/lib/ios-app-full.sh')), 'scripts/lib/ios-boot-proof.mjs']
+    ? [...common.filter(file => !(isolatedBoot && file === 'scripts/lib/ios-app-full.sh')), 'scripts/lib/ios-boot-proof.mjs',
+      ...(legacyView ? [] : [ciProducerPath])]
     : [...common, 'app/src', 'app/public', 'app/index.html', 'app/ios/App', 'app/native-tests',
       'app/test-support', 'app/vitest.config.ts', 'scripts/fixtures', 'scripts/lib/ios-ci-run.mjs',
       'scripts/lib/ios-common-checks.mjs',

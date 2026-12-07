@@ -30,7 +30,7 @@ const guardRemote = directory => {
 try {
   if (args[0] === 'docs') {
     if (args.length > 2 || (args[1] && args[1] !== '--write')) throw new Error('docs 仅接受 --write。')
-    console.log(JSON.stringify(registryDocumentation(root, args[1] === '--write')))
+    console.log(JSON.stringify(registryDocumentation(root, args[1] === '--write', registry(root), remoteSuite)))
   } else {
   const mode = args.shift(),
     options = {},

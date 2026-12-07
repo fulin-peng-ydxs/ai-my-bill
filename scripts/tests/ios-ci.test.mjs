@@ -23,7 +23,8 @@ import {
   registry,
   selectSuites,
   changedPaths,
-  requiredLocalFromPolicies
+  requiredLocalFromPolicies,
+  remoteSuite
 } from '../lib/ios-ci-plan.mjs'
 import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
   aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence, prepareDependencies, archiveGroup } from '../lib/ios-ci-run.mjs'
@@ -182,13 +183,13 @@ test('文档报告拒绝空执行、遗漏、跳过、范围扩大和设计契�
 test('文档执行回执逐项对账，改写范围和缺失原报告拒绝消费，内容变化使旧证据失效', async t => {
   const p = fixture(t)
   p.write('README.md', '# 文档')
-  p.write('agent-works/testing/guide.md', registryBlock(registry(p.root)))
+  p.write('agent-works/testing/guide.md', registryBlock(registry(p.root), remoteSuite))
   const { directory, plan } = prepare(p, 'documents', 'document-contracts')
   const commands = []
   await executeGroup(p.root, directory, 'linux', { command: async (_root, program, args, log) => {
     commands.push([program, args])
-    if (args[0] === 'scripts/lib/ios-document-checks.mjs') {
-      fs.writeFileSync(args[2], JSON.stringify(documentChecks(p.root, plan.files)))
+    if (args[0] === 'scripts/ios-document-checks.mjs') {
+      fs.writeFileSync(args[2], JSON.stringify(documentChecks(p.root, plan.files, registry(p.root), remoteSuite)))
       fs.writeFileSync(log, '')
     } else fs.writeFileSync(log, documentCases.map(([, name], i) => `ok ${i + 1} - ${name}`).join('\n') +
       '\n# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n')
@@ -3325,13 +3326,13 @@ test('自动本地门禁：Git notes 正常快进发布、回读、历史保留�
 test('自动本地门禁：登记文档生成幂等、仅维护生成区，陈旧/缺失/重复标记拒绝，定时仅审计', t => {
   const p = fixture(t)
   const file = p.write('agent-works/testing/guide.md', 'authored before\n<!-- ios-ci-registry:start -->\nold\n<!-- ios-ci-registry:end -->\nauthored after\n')
-  assert.throws(() => registryDocumentation(p.root), /过期/)
-  assert.equal(registryDocumentation(p.root, true).updated, true)
-  assert.equal(registryDocumentation(p.root, true).updated, false)
+  assert.throws(() => registryDocumentation(p.root, false, registry(p.root), remoteSuite), /过期/)
+  assert.equal(registryDocumentation(p.root, true, registry(p.root), remoteSuite).updated, true)
+  assert.equal(registryDocumentation(p.root, true, registry(p.root), remoteSuite).updated, false)
   assert.match(fs.readFileSync(file, 'utf8'), /^authored before[\s\S]*authored after\n$/)
-  assert.ok(fs.readFileSync(file, 'utf8').includes(registryBlock(registry(p.root))))
+  assert.ok(fs.readFileSync(file, 'utf8').includes(registryBlock(registry(p.root), remoteSuite)))
   fs.appendFileSync(file, '<!-- ios-ci-registry:start -->')
-  assert.throws(() => registryDocumentation(p.root), /唯一/)
+  assert.throws(() => registryDocumentation(p.root, false, registry(p.root), remoteSuite), /唯一/)
   assert.deepEqual(requestedScope('schedule', {}), { profile: 'dependency-audit' })
   const trusted = fs.readFileSync(path.join(repository, '.github/workflows/local-evidence.yml'), 'utf8')
   assert.match(trusted, /pull_request_target:/)
@@ -3344,7 +3345,7 @@ test('自动本地门禁：登记文档生成幂等、仅维护生成区，陈�
 test('自动本地门禁：真实提交/推送 hook 只检查实际提交，暂存一致性与既有拒绝保留，不启动模拟器', t => {
   const p = processFixture(t)
   p.write('scripts/ios-local.mjs', fs.readFileSync(path.join(repository, 'scripts/ios-local.mjs'), 'utf8'))
-  p.write('agent-works/testing/guide.md', registryBlock(registry(p.root)))
+  p.write('agent-works/testing/guide.md', registryBlock(registry(p.root), remoteSuite))
   p.git('branch', '-M', 'main')
   p.commit()
   const remote = path.join(p.root, '.local/hooks-remote.git')
@@ -3375,7 +3376,7 @@ test('自动本地门禁：真实提交/推送 hook 只检查实际提交，暂�
   p.write('config/ios-ci.json', staged); p.git('add', 'config/ios-ci.json')
   p.write('config/ios-ci.json', before)
   assert.equal(invoke('pre-commit').status, 1, '工作树正确不能掩盖暂存区文档过期')
-  p.write('agent-works/testing/guide.md', registryBlock(staged)); p.git('add', 'agent-works/testing/guide.md')
+  p.write('agent-works/testing/guide.md', registryBlock(staged, remoteSuite)); p.git('add', 'agent-works/testing/guide.md')
   assert.equal(invoke('pre-commit').status, 0, '只核验暂存版本，未暂存差异不误拦')
   const gh = p.write('bin/gh', '#!/bin/sh\ncase "$2" in *"/pulls?"*) printf \'[{"number":3}]\\n\';; repos/example/bill) printf \'{"default_branch":"legacy"}\\n\';; *) exit 2;; esac\n')
   fs.chmodSync(gh, 0o755)

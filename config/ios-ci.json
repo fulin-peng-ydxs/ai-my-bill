@@ -798,7 +798,8 @@
         "scripts/lib/ios-ci-docs.mjs",
         "scripts/tests/ios-artifact-initialization.test.mjs",
         "scripts/tests/ios-measurement.test.mjs",
-        "scripts/tests/ios-artifacts.test.mjs"
+        "scripts/tests/ios-artifacts.test.mjs",
+        "scripts/ios-document-checks.mjs"
       ],
       "suites": [
         "documents",

@@ -259,6 +259,8 @@ npm run ci:ios-app -- result --results "$IOS_CI_RESULTS"
 
 change 使用已核实完整 base SHA，head 为当前检出提交；本地规划同时包含未提交/新建/删除与改名双向路径。固定或单套件无需 base。远端手动 change 还须填写 base_revision；专用标签为 `ios-ci/<scripts|common|dependency-audit>/<唯一名称>` 或 `ios-ci/change/<完整base SHA>/<唯一名称>`，固定 SHA 后不重写。普通测试不会创建标签或等待远端。
 
+`simulator-boot` 按启动可达路径选测，并以同一投影绑定证据输入；仅文档等 Linux 叶子变化不要求启动模拟器。共享启动/超时/进程、会话归属、取消或收尾变化以及无法判定的分流仍保留检查。回归见 [可信选测](../../scripts/tests/ios-trusted-selection.test.mjs)及[输入测量](../../scripts/tests/ios-measurement.test.mjs)。旧证据不自动升级，可信基线仍要求的门禁不得由候选自行豁免。
+
 仓库根目录与 agent-works 下的普通说明文档仅选 Linux 的 `documents`、secret 和工作流静态检查；DESIGN 另选 `design-contract`，不连带构建、覆盖率或完整工具回归。`documents` 检查根目录及 architecture/testing 正文、本轮其他未归档 Markdown 的仓库引用/锚点、套件生成区，并运行指南命令、可信依赖说明及制品引用保护这三项定向契约；外部链接和私有制品不联网或读盘验证。事实、有效约束及职责编排仍需审查。实现见 [ios-document-checks.mjs](../../scripts/lib/ios-document-checks.mjs)，可用 `plan documents` 或 `plan design-contract` 后按上述 run/result 入口验证。
 
 混合代码改动仍按命中规则叠加完整检查；App 目录内 Markdown 保守保留 App 检查及未知运行源码的原生兜底；文档专项不视为运行机制覆盖，人工验收继续按真实生产输入判断。Linux 按选测执行平台无关工具回归、App 单测/覆盖率、类型、随包构建及安全/工作流/审计；macOS 执行登记的平台敏感工具文件和真实 iPhone SDK 编译/资源检查，不重复 Linux 的 App 单测和整套工具回归。平台敏感文件清单由 config/ios-ci.json 的 macosScriptFiles 维护；仅显式登记为 commonOnlyScriptFiles 的平台无关文件在 macOS 省略；未知新文件默认双平台运行，已登记为公共专属的文件出现显式平台分支时拒绝省略。Linux 的成功不能登记为 macOS 原生通过。
@@ -346,7 +348,7 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 | R24 | config/ios-simulator-performance.json, scripts/lib/ios-simulator-performance.mjs | 无 | scripts, scripts-macos, scale-10000, scale-100000 |
 | R25 | **/*.[mM][dD] | 无 | documents |
 | R26 | DESIGN.md | 无 | design-contract |
-| R27 | config/ios-ci.json, scripts/lib/ios-document-checks.mjs, scripts/lib/ios-ci-docs.mjs, scripts/tests/ios-artifact-initialization.test.mjs, scripts/tests/ios-measurement.test.mjs, scripts/tests/ios-artifacts.test.mjs | 无 | documents, design-contract |
+| R27 | config/ios-ci.json, scripts/lib/ios-document-checks.mjs, scripts/lib/ios-ci-docs.mjs, scripts/tests/ios-artifact-initialization.test.mjs, scripts/tests/ios-measurement.test.mjs, scripts/tests/ios-artifacts.test.mjs, scripts/ios-document-checks.mjs | 无 | documents, design-contract |
 | F | app/src/** | **/*.spec.ts, **/*.d.ts, app/src/api/generated/** | native-sqlite, scale-10000, scale-100000 |
 <!-- ios-ci-registry:end -->
 

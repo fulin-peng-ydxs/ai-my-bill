@@ -2,6 +2,86 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(new URL('../../app/package.json', import.meta.url))
 
+/** Exclude only an explicit Linux leaf in a group proven to contain no environment suite.
+ * Keep the entire shared frame, imports, startup/ownership checks and finally cleanup.
+ * Unknown syntax, dispatch, mutable/escaped routing bindings retain the complete producer.
+ */
+export function bootGroupInput(text) {
+  try {
+    const ts = require('typescript'), source = ts.createSourceFile('ci-producer.mjs', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+    if (source.parseDiagnostics.length) return undefined
+    const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && node.name?.text === 'executeGroup')
+    if (functions.length !== 1 || functions[0].parameters[2]?.getText(source) !== 'group') return undefined
+    const fn = functions[0], statements = fn.body?.statements ?? []
+    const compact = node => {
+      if (!node) return undefined
+      const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, node.getText(source))
+      let value = ''
+      while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) value += scanner.getTokenText()
+      return value
+    }
+    const declarations = statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : [])
+    const suites = declarations.filter(node => node.name.getText(source) === 'suites')
+    if (suites.length !== 1 || compact(suites[0].initializer) !== 'plan.suites.filter((s)=>executionGroup(s)===group)' ||
+        !(suites[0].parent.flags & ts.NodeFlags.Const)) return undefined
+    const loops = [], environment = [], leaves = []
+    const prefix = "group==='linux'&&!suites.some(item=>item.kind==='environment')"
+    const contains = (node, name) => {
+      let found = false
+      const visit = child => { if (ts.isIdentifier(child) && child.text === name) found = true; ts.forEachChild(child, visit) }
+      visit(node); return found
+    }
+    const inspect = node => {
+      if (ts.isForOfStatement(node) && compact(node.expression) === 'suites' && compact(node.initializer) === 'constsuite') loops.push(node)
+      if (ts.isIfStatement(node) && compact(node.expression) === "suite.kind==='environment'") environment.push(node)
+      // These bindings must remain local and immutable. Array aliases/unknown calls could change membership.
+      if (ts.isIdentifier(node) && node.text === 'suites' && node !== suites[0].name &&
+          !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
+        const parent = node.parent
+        if (!(ts.isPropertyAccessExpression(parent) && parent.expression === node && ['some','length'].includes(parent.name.text)) &&
+            !(ts.isForOfStatement(parent) && parent.expression === node)) throw new Error('Unknown suites alias')
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+          ['group','suites','suite'].some(name => contains(node.left, name))) throw new Error('Mutable routing')
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+          ['group','suites','suite'].some(name => contains(node.operand, name)) &&
+          [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) throw new Error('Mutable routing')
+      if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer) &&
+          ['group','suites'].some(name => contains(node.initializer, name))) throw new Error('Mutable routing loop')
+      if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node) ||
+          ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node)) && node.name &&
+          ['group','suites'].some(name => contains(node.name, name)) && node !== suites[0] && node !== fn.parameters[2])
+        throw new Error('Shadowed routing')
+      // Reject capability references too: `(eval)(...)` and aliased constructors evade call-name checks.
+      if (ts.isIdentifier(node) && ['eval','Function'].includes(node.text))
+        throw new Error('Dynamic routing')
+      if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) &&
+          ['globalThis','global','window','self'].includes(node.expression.text)) throw new Error('Computed global routing')
+      if (ts.isIfStatement(node) && ts.isBinaryExpression(node.expression) &&
+          node.expression.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        // The leftmost two conditions alone prove this branch cannot run for an environment group.
+        let left = node.expression
+        while (ts.isBinaryExpression(left) && left.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && compact(left) !== prefix)
+          left = left.left
+        if (compact(left) === prefix) leaves.push(node)
+      }
+      ts.forEachChild(node, inspect)
+    }
+    inspect(fn)
+    if (loops.length !== 1 || environment.length !== 1 || environment[0].pos <= loops[0].pos ||
+        environment[0].end >= loops[0].end || !leaves.every(node =>
+      node.pos > loops[0].pos && node.end < loops[0].end && node.pos > environment[0].pos)) return undefined
+    const transformed = ts.transform(source, [context => {
+      const visit = node => leaves.includes(node) ? (node.elseStatement ? ts.visitNode(node.elseStatement, visit) : ts.factory.createEmptyStatement())
+        : ts.visitEachChild(node, visit, context)
+      return node => ts.visitNode(node, visit)
+    }])
+    try { return ts.createPrinter({ removeComments: true }).printFile(transformed.transformed[0]) }
+    finally { transformed.dispose() }
+  } catch { return undefined }
+}
+
 /** Only the CLI's proven debug-create route can exclude the App test body and full Shell runner.
  * Unknown dispatch, additional references or parse errors retain the complete input.
  */

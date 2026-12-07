@@ -1,9 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-import { registryDocumentation } from './ios-ci-docs.mjs'
 import { assertScriptReport } from './ios-test-reports.mjs'
+import { registryDocumentation } from './ios-ci-docs.mjs'
 
 // 保留真实消费者的原测试；名称和报告逐项对账，不能将完整工具回归的部分执行记为通过。
 export const documentCases = [
@@ -86,9 +85,9 @@ export function documentReferences(root, changed = []) {
   return { files: checked, links }
 }
 
-export function documentChecks(root, changed = []) {
+export function documentChecks(root, changed, r, remoteSuite) {
   const references = documentReferences(root, changed)
-  const registry = registryDocumentation(root)
+  const registry = registryDocumentation(root, false, r, remoteSuite)
   return { schema: 1, status: 'passed', references, registry }
 }
 
@@ -100,11 +99,4 @@ export function assertDesignReport(report) {
       results[0].status !== 'passed' || results[0].assertionResults?.length !== report.numTotalTests ||
       results[0].assertionResults.some(test => test.status !== 'passed'))
     throw new Error('设计契约报告缺失、范围错误、失败或未完整执行。')
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv.length !== 4) throw new Error('文档检查需要变更文件 JSON 和报告路径。')
-  const changed = JSON.parse(process.argv[2])
-  if (!Array.isArray(changed) || changed.some(file => typeof file !== 'string')) throw new Error('文档变更路径无效。')
-  fs.writeFileSync(process.argv[3], JSON.stringify(documentChecks(process.cwd(), changed)), { flag: 'wx', mode: 0o600 })
 }

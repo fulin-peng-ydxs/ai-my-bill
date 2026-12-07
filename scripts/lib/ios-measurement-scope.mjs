@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { selection } from './ios-debug.mjs'
 import { assertNpmSources } from './ios-ci.mjs'
-import { ciProducerInput } from './ios-execution-inputs.mjs'
+import { bootCiProducerInput } from './ios-execution-inputs.mjs'
 import { swiftSelectionInput } from './ios-swift-selection.mjs'
 import { bootProgramInput } from './ios-boot-scope.mjs'
 import { cliWithoutCheckMetadata, failureOnlyVerificationChange } from './ios-success-path-compat.mjs'
@@ -76,7 +76,7 @@ export function relevantChange(suite, file, changes, root, dependencies) {
       failureOnlyVerificationChange(change.before, change.after)) return false
   if (runtimeEquivalent(file, change.before, change.after)) return false
   if (file === 'scripts/lib/ios-ci-run.mjs' && suite.kind === 'environment')
-    return ciProducerInput(change.before) !== ciProducerInput(change.after)
+    return bootCiProducerInput(change.before) !== bootCiProducerInput(change.after)
   if (file === swiftPath) {
     if (suite.kind === 'full' && suite.mode === 'ios-smoke') return false
     if (suite.kind === 'ui') {
