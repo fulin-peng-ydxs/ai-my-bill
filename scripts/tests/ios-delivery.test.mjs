@@ -212,6 +212,25 @@ const temporary = t => {
   return root
 }
 
+test('完整原生主 XCTest 的实际回读解除旧回读失败，不扩展其他阶段或套件', () => {
+  const suite = { kind: 'full', mode: 'ios-smoke' }
+  const main = { stage: 'test', status: 'passed', startedAt: 200,
+    coverage: ['native-startup/App/Debug'], log: '/original/native/test.log' }
+  const original = { mode: 'ios-smoke', status: 'passed', timings: [main] }
+  assert.deepEqual(measuredStageProofs(suite, original), {
+    'native-startup/App/Debug': 200, 'native-readback/App/Debug': 200
+  })
+  for (const timing of [
+    { ...main, status: 'failed' }, { ...main, stage: 'initialize' },
+    { ...main, log: '/original/native/recovery.log' },
+    { ...main, coverage: ['native-startup/DictionaryTouch/Release'] },
+    { ...main, startedAt: 0 }
+  ]) assert.equal(measuredStageProofs(suite, { ...original, timings: [timing] })['native-readback/App/Debug'], undefined)
+  for (const definition of [{ kind: 'ui' }, { kind: 'full', mode: 'ios-touch' }])
+    assert.equal(measuredStageProofs(definition, original)['native-readback/App/Debug'], undefined)
+  assert.equal(measuredStageProofs(suite, { ...original, status: 'failed' })['native-readback/App/Debug'], undefined)
+})
+
 test('完整触摸读取已验证阶段，不要求局部扁平字段且不把 hosted 安装扩成 runner', () => {
   const proofs = measuredStageProofs({ kind: 'full', mode: 'ios-touch' }, {
     mode: 'ios-touch', status: 'passed', timings: [

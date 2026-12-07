@@ -31,6 +31,11 @@ export function measuredStageProofs(suite, original) {
       // It cannot certify a separate UI runner or another scheme/configuration.
       if (fullNative && timing.stage === 'install' && key === 'native-install/App/Debug')
         proofs[key + '/app'] = Math.max(proofs[key + '/app'] ?? 0, timing.startedAt)
+      // The validated complete XCTest main run includes its native/SQL readback
+      // assertions. Unlike UI runs, it has no separate external readback phase.
+      if (fullNative && timing.stage === 'test' && key === 'native-startup/App/Debug' &&
+          timing.log?.endsWith('/test.log'))
+        proofs['native-readback/App/Debug'] = Math.max(proofs['native-readback/App/Debug'] ?? 0, timing.startedAt)
     }
   }
   return { ...proofs, ...uiPreparationStages(original) }

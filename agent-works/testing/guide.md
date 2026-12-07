@@ -121,6 +121,8 @@ npm run check:ios-app:touch -- --from "$IOS_REPAIR_EVIDENCE" --common-from "$COM
 
 本地门禁与归档共用[阶段判据](../architecture/ci-verification.md#机制结果登记封存与失败屏障)：完整 hosted XCTest 只证明 App/Debug 安装；UI runner、设备准备、启动及业务/回读须分别具有对应原件，准备成功不解除业务或数据错误。
 
+完整原生主 XCTest 内含 SQL 与文件回读断言，核验全部必需用例的原日志后，其主测试阶段同时证明 App/Debug 回读；UI 的外部回读仍须独立核验，不由原生成功替代。
+
 公共来源用 `--common-from`；原生/UI 局部成功已有真实编译阶段时可直接复用，也可用 `debug check` 定向补失败阶段，无需另跑独立编译。消费按[编译修复机制](../architecture/ci-verification.md#机制执行输入与场景依赖)和[公共复用](../architecture/ci-verification.md#机制公共检查复用)核验原日志、封存、输入与外层终态；缓存命中或延后完成时间不算修复。编译不代替单测、恢复或业务验收，登记损坏不得删除状态或修改报告放行。
 
 标准 `check:ios-app:simulator` 使用 `--common-from` 且完整成功，但尚未进入 CI 套件登记时，可复核后登记，不能为补登记重复执行。参考目录必须是同输入的既有本地 CI 计划，含 `native-sqlite` 及同一公共前置；新目录仅汇总原件，不更新执行时间或取得完整候选资格。缺少该关联或核验失败时保持未登记，规则见上述 CI 结果机制。
