@@ -1095,10 +1095,37 @@ function isRunningProcess(pid) {
   const result = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' })
   return result.status === 0 && !result.stdout.trim().startsWith('Z')
 }
-function killOwnedGroup(pid) {
+function killOwnedGroup(pid, { signal = process.kill, snapshot = () =>
+  spawnSync('ps', ['-axo', 'pgid=,stat='], { encoding: 'utf8' }) } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return
-  try { process.kill(-pid, 'SIGKILL') } catch (e) { if (e.code !== 'ESRCH') throw e }
+  try { signal(-pid, 'SIGKILL') } catch (error) {
+    if (error.code === 'ESRCH') return
+    if (error.code === 'EPERM') {
+      // Darwin can retain an empty/zombie-only group after the asserted exit.
+      // Never swallow a permission error for live members or an unknown snapshot.
+      const result = snapshot()
+      const rows = typeof result.stdout === 'string' ? result.stdout.trim().split('\n').filter(Boolean) : undefined
+      if (result.status === 0 && !result.error && rows?.every(row => /^\s*\d+\s+\S+\s*$/.test(row)) &&
+          !rows.some(row => {
+            const [group, state] = row.trim().split(/\s+/)
+            return Number(group) === pid && !state.startsWith('Z')
+          })) return
+    }
+    throw error
+  }
 }
+
+test('受管测试收尾仅容忍已无存活成员的 EPERM，真实权限或快照失败仍保留', () => {
+  const denied = Object.assign(new Error('controlled EPERM'), { code: 'EPERM' })
+  const signal = () => { throw denied }
+  for (const stdout of ['', ' 91 Z\n 42 S\n'])
+    assert.doesNotThrow(() => killOwnedGroup(91, { signal, snapshot: () => ({ status: 0, stdout }) }))
+  for (const result of [{ status: 0, stdout: '91 S\n' }, { status: 1, stdout: '' },
+    { status: 0, stdout: 'unknown' }, { status: 0 }, { status: 0, stdout: '', error: new Error('ps failed') }])
+    assert.throws(() => killOwnedGroup(91, { signal, snapshot: () => result }), error => error === denied)
+  assert.doesNotThrow(() => killOwnedGroup(91, { signal: () => { throw Object.assign(new Error(), { code: 'ESRCH' }) },
+    snapshot: () => { throw new Error('must not read ps') } }))
+})
 
 /** 取消验收从 abort 前计时，命令终态和 PID 退出共用截止点，不能等执行超时兜底。 */
 async function abortAndWait(controller, outcome, pid) {
@@ -2235,6 +2262,7 @@ test('CI 取消后新补偿组仍归外层清理，登记前后中断不放行�
         'before-publish', 'before-publish-node', 'after-publish', 'bind-failure']) {
         await t.test(mode, async (t) => {
           const p = processFixture(t), initial = path.join(p.root, 'initial.json'), late = path.join(p.root, 'late.pid')
+          const innerReady = path.join(p.root, 'inner.pid')
           const gate = path.join(p.root, 'gate.json'), sealFailure = path.join(p.root, 'seal-failure.json')
           const workerResult = path.join(p.root, 'worker-result.json')
           const launcherProbe = p.write('launcher-probe.cjs', `
@@ -2262,6 +2290,7 @@ elif [ "$2" = 'create' ]; then
   while :; do sleep 1; done
 elif [ "$3" = 'devices' ]; then
   trap '' TERM
+  ${mode === 'timeout' ? 'sleep 0.65;' : ''}
   printf '%s' "$$" > ${JSON.stringify(late)}
   while :; do sleep 1; done
 else exit 2
@@ -2271,7 +2300,9 @@ fi
           const xcode = p.write('bin/xcodebuild', '#!/bin/sh\nprintf "Xcode 27.0\\n"\n')
           fs.chmodSync(xcode, 0o755)
           // 平台及工具链都由夹具提供；Linux 也执行相同控制器回归，不把它算作原生 SDK 验收。
-          const platform = p.write('.local/controlled-platform.mjs', "Object.defineProperty(process,'platform',{value:'darwin'});\n" +
+          const platform = p.write('.local/controlled-platform.mjs',
+            `process.getBuiltinModule('fs').writeFileSync(${JSON.stringify(innerReady)},String(process.pid));\n` +
+            "Object.defineProperty(process,'platform',{value:'darwin'});\n" +
             (mode === 'before-publish-node' ? "import fs from 'node:fs';const exists=fs.existsSync;fs.existsSync=(file)=>file==='/bin/zsh'?false:exists(file);\n" : ''))
           let preload
           if (mode.endsWith('publish') || mode === 'before-publish-node' || mode === 'bind-failure') {
@@ -2334,7 +2365,14 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
           const started = Date.now()
           try {
             await waitForProcessState(() => fs.existsSync(initial))
-            // 取消从创建进程实际就绪后开始；真实超时场景仍由执行器自己的执行预算触发。
+            // Establish the compensation window before testing its outer cleanup.
+            // Startup scheduling is not required to fit inside a 500ms kill grace.
+            const innerPid = Number(fs.readFileSync(innerReady))
+            assert.ok(Number.isSafeInteger(innerPid) && innerPid > 1 && isRunningProcess(innerPid))
+            process.kill(innerPid, 'SIGTERM')
+            await waitForProcessState(() => fs.existsSync(preload ? gate : late))
+            if (!preload) assert.ok(isRunningProcess(Number(fs.readFileSync(late))), '补偿工具实际就绪后才触发外层停止')
+            // The original execution clock keeps running; timeout remains 5000ms.
             const cancelRequestedAt = Date.now()
             if (mode !== 'timeout') worker.kill('SIGTERM')
             assert.equal(await ended, 1)

@@ -562,15 +562,7 @@ final class DictionaryTouchTests: XCTestCase {
         openKind("商品")
         tap("管理Touch Created")
         tap("修改名称")
-        let field = nameField()
-        field.tap()
-        // WebKit 聚焦可能将光标放在开头；通过系统编辑菜单全选，不能假定删除键位于末尾。
-        field.press(forDuration: 1.2)
-        let selectAll = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["全选", "Select All"])).firstMatch
-        XCTAssertTrue(selectAll.waitForExistence(timeout: 10), "没有显示系统全选菜单")
-        selectAll.tap()
-        field.typeText("Touch Renamed")
-        expectValue(field, "Touch Renamed")
+        replaceEntryField("dictionary-name", "名称", "Touch Renamed")
         tap("保存名称")
         appears("Touch Renamed")
         tap("关闭")
