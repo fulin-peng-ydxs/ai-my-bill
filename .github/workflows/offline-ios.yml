@@ -112,7 +112,7 @@ jobs:
           test -d "$DEVELOPER_DIR"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-      - if: matrix.group != 'audit'
+      - if: needs.plan.outputs.profile != 'dependency-audit'
         run: npm run ci:ios-app -- dependencies
       - uses: actions/download-artifact@v4
         with:

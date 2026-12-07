@@ -1926,7 +1926,7 @@ test('启动归属和构建消费回归由常规 CI 自动发现，远端仍不�
   assert.ok(!selected.some(s=>s.kind==='ui'||s.kind==='scenario'||s.kind==='environment'||s.kind==='full'))
 })
 
-test('远端规划、执行与对账先准备同一锁定解析器，审计各触发入口仍不安装依赖', t => {
+test('远端按计划范围准备同一锁定解析器，组合计划的审计组不漏装且纯审计不安装', t => {
   const p = fixture(t)
   const workflow = fs.readFileSync(path.join(repository, '.github/workflows/offline-ios.yml'), 'utf8')
   const planning = workflow.slice(workflow.indexOf('\n  plan:'), workflow.indexOf('\n  checks:'))
@@ -1936,7 +1936,8 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
   assert.match(receipt, /needs: plan/)
   assert.doesNotMatch(workflow, /MYBILL_EXECUTION_DEADLINE|Start shared execution deadline|timeout-minutes: 240/)
   assert.match(planning, /if: steps\.request\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
-  assert.match(execution, /if: matrix\.group != 'audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.match(execution, /if: needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.doesNotMatch(execution, /if: matrix\.group != 'audit'/)
   assert.match(result, /if: needs\.plan\.result == 'success' && needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
   assert.ok(planning.indexOf('npm run ci:ios-app -- dependencies') < planning.indexOf('npm run ci:ios-app -- prepare'))
   assert.ok(result.indexOf('npm run ci:ios-app -- dependencies') < result.indexOf('npm run ci:ios-app -- result'))
@@ -1959,6 +1960,10 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
     })
     assert.equal(actual.status, 0, actual.stderr)
     assert.equal(fs.readFileSync(output, 'utf8'), `profile=${profile}\n`, name)
+    const prepare = /if: needs\.plan\.outputs\.profile != '([^']+)'\n        run: npm run ci:ios-app -- dependencies/.exec(execution)
+    assert.ok(prepare)
+    for (const group of ['linux', 'macos', 'audit'])
+      assert.equal(profile !== prepare[1], profile !== 'dependency-audit', `${name}/${profile}/${group}`)
   }
 })
 

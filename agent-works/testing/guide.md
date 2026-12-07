@@ -194,6 +194,8 @@ npm run ci:ios-app -- register --results "$IOS_NEW_RESULTS" \
 
 干净 runner 的 `dependencies` 入口必须能在尚未安装解析器时启动；解析器在实际语法分析时加载。依赖准备失败仍为失败，不以本机已有依赖证明干净检出可用。
 
+组合计划须在所有执行组准备锁定解析器，包括 audit 组，以便复核同一计划；只有独立 `dependency-audit` 计划豁免安装，不以矩阵组名判断。
+
 ```bash
 # 变量来自各次实际输出的结果目录；COMMON_CI 为 common 范围，HISTORY_CI 为 secrets-history。
 npm run ci:ios-app -- assemble-final --results "$FINAL_DIRECTORY" \
