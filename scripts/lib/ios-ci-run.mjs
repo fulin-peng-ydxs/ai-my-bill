@@ -268,6 +268,14 @@ export async function executeGroup(root, directory, group, { command = runComman
           if (report.status !== 'passed')
             throw new Error(`依赖审计发现 ${report.findings.length} 项已知漏洞。`)
         } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
+          suite.kind === 'check' && suite.check === 'app-test-suite') {
+          // Load only in the App-test branch; boot-only execution never consumes this capability.
+          const { appTestCommands, appTestReports } = await import('./ios-app-test-checks.mjs')
+          for (const [program, args, log] of appTestCommands(dest))
+            await execute(root, program, args, path.join(dest, log), remaining())
+          for (const file of appTestReports.filter(file => file.includes('/')))
+            receipt.reports.push({ path: file, hash: digest(plainFile(path.join(dest, file))), role: 'command' })
+        } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
           suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) {
           if (suite.check === 'document-contracts') {
             const { documentTestArgs } = await import('./ios-document-checks.mjs')
@@ -514,6 +522,11 @@ function validateReports(root, directory, suite, receipt,plan) {
         throw new Error('文档引用或登记检查范围不符。')
       assertDocumentCases(root, plainFile(path.join(directory, 'contracts.log')).toString(), receipt.platform)
     } else assertDesignReport(read(path.join(directory, 'design.json')))
+    return
+  }
+  if (suite.kind === 'check' && suite.check === 'app-test-suite') {
+    const { assertAppTestReports } = process.getBuiltinModule('module').createRequire(import.meta.url)('./ios-app-test-checks.mjs')
+    assertAppTestReports(root, directory, receipt)
     return
   }
   if (suite.kind === 'quality') {

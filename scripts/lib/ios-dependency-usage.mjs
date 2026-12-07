@@ -52,8 +52,8 @@ function viteConfig(args) {
 }
 
 /** Read sources as data on both sides of a change. No package script or PR module is executed. */
-export function dependencyUsage({ root, changes, side = 'after', onUnknown = () => { }, analysisLimits } = {}, suppliedManifest) {
-  const used = new Set(), unknown = () => ({ packages: new Set(testPackages), testScript: true })
+export function dependencyUsage({ root, changes, side = 'after', onUnknown = () => { }, analysisLimits, fileScope = false } = {}, suppliedManifest) {
+  const used = new Set(), unknown = () => ({ packages: new Set(testPackages), testScript: true, files: null })
   if (!root) return unknown()
   try {
     root = path.resolve(root)
@@ -81,7 +81,7 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
     const lock = JSON.parse(text('app/package-lock.json') ?? '{}')
     const packages = new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.devDependencies ?? {}),
     ...Object.keys(manifest.optionalDependencies ?? {}), ...Object.keys(lock.packages ?? {}).map(file => file.split('node_modules/').at(-1))])
-    const scripts = manifest.scripts ?? {}, visited = new Set(), scriptNames = new Set()
+    const scripts = manifest.scripts ?? {}, visited = new Set(), scriptNames = new Set(), viteConfigs = new Set()
     const formats = new Map()
     const moduleFormat = file => {
       if (/\.(?:mjs|mts|vue)$/.test(file)) return 'module'
@@ -103,10 +103,12 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
       }
     }
     let testScript = false
-    const module = (from, specifier) => {
+    const module = (from, specifier, config = viteConfigs.has(from)) => {
       const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]
       if (testPackages.has(name)) used.add(name)
       if (!specifier.startsWith('.') && !specifier.startsWith('@/')) {
+        if (fileScope && config && !['vite', '@vitejs/plugin-vue', 'node:url', 'url'].includes(specifier))
+          throw new Error('未知 Vite 配置消费者。')
         if (!specifier.startsWith('node:') && !builtinModules.includes(specifier) && !packages.has(name))
           throw new Error('未知构建模块别名。')
         return
@@ -118,6 +120,11 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
       const target = [base, ...['.ts', '.d.ts', '.js', '.mjs', '.cjs', '.vue', '.json', '/index.ts', '/index.js'].map(ext => base + ext)]
         .find(file => text(file) !== null)
       if (!target) throw new Error('构建依赖缺失：' + from + ' → ' + specifier)
+      if (fileScope && config) {
+        if (visited.has(target) && !viteConfigs.has(target)) throw new Error('配置与业务模块交叉消费，无法证明测试专属。')
+        if (!/\.[cm]?[jt]s$/.test(target)) throw new Error('未知 Vite 配置数据入口。')
+        viteConfigs.add(target)
+      }
       visit(target)
     }
     const visit = file => {
@@ -127,6 +134,12 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
       visited.add(file)
       const raw = text(file)
       if (raw === null) throw new Error('构建依赖缺失。')
+      // File exemptions require stronger proof than package reachability. App loaders
+      // that enumerate files or read arbitrary bytes may consume a test as an asset.
+      if (fileScope && (file.startsWith('app/') || viteConfigs.has(file)) && /\bglob(?:Sync)?\b|\b(?:readFile|readdir|readFileSync|readdirSync)\b|(?:node:)?fs(?:\/promises)?['"]|\bnode_modules\b/.test(raw))
+        throw new Error('构建存在未解析的文件消费。')
+      if (fileScope && /\.(?:vue|css|html)$/.test(file) && /\.spec\.ts\b|\bnode_modules\b/.test(raw))
+        throw new Error('模板或样式可能消费测试源码或依赖资源。')
       if (!/\.(?:[cm]?[jt]sx?|vue)$/.test(file)) return
       let sources = [raw]
       if (file.endsWith('.vue')) {
@@ -137,6 +150,8 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
       for (const source of [sources.join('\n')]) {
         const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
         if (tree.parseDiagnostics.length) throw new Error('未知构建语法。')
+        if (fileScope && viteConfigs.has(file) && tree.statements.filter(node => ts.isExportAssignment(node) && !node.isExportEquals).length !== 1)
+          throw new Error('未知 Vite 配置导出。')
         // Triple-slash directives are source-file metadata, not AST child nodes.
         // Follow real declarations without treating ordinary comment/string text as imports.
         for (const reference of tree.referencedFiles)
@@ -149,9 +164,45 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
             module(file, packages.has(types) ? types : name)
           }
         }
-        for (const specifier of moduleLoads(ts, tree, { format: moduleFormat(file), budget })) module(file, specifier)
+        let loads
+        try { loads = moduleLoads(ts, tree, { format: moduleFormat(file), budget }) }
+        catch (error) { throw new Error(file + '：' + error.message, { cause: error }) }
+        for (const specifier of loads) module(file, specifier)
         const walk = node => {
           budget.step()
+          if (fileScope && (file.startsWith('app/') || viteConfigs.has(file))) {
+            if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword &&
+                !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && ['url', 'hot', 'env'].includes(node.parent.name.text)))
+              throw new Error('未知 import.meta 文件消费：' + file)
+            if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL' &&
+                (!node.arguments?.[0] || !ts.isStringLiteralLike(node.arguments[0])))
+              throw new Error('动态 URL 构建输入。')
+            // Track the actual --config entry and its local imports, not just a
+            // conventional filename. Unsupported object construction stays full.
+            if (viteConfigs.has(file)) {
+              const staticArrow = ts.isArrowFunction(node) && node.parameters.length === 0 && ts.isStringLiteralLike(node.body) &&
+                ts.isPropertyAssignment(node.parent) && node.parent.name.getText(tree) === 'fileName'
+              if (ts.isComputedPropertyName(node) || ts.isSpreadAssignment(node) || ts.isFunctionLike(node) && !staticArrow)
+                throw new Error('动态 Vite 配置对象。')
+              const literalStringify = ts.isCallExpression(node) && node.expression.getText(tree) === 'JSON.stringify' &&
+                node.arguments.length === 1 && ts.isStringLiteralLike(node.arguments[0])
+              if (ts.isCallExpression(node) && (!ts.isIdentifier(node.expression) ||
+                  !['defineConfig', 'vue', 'fileURLToPath'].includes(node.expression.text)) && !literalStringify)
+                throw new Error('未知 Vite 配置求值：' + file)
+              if (ts.isExportAssignment(node) && !ts.isObjectLiteralExpression(node.expression) &&
+                  !(ts.isCallExpression(node.expression) && node.expression.expression.getText(tree) === 'defineConfig' &&
+                    node.expression.arguments.length === 1 && ts.isObjectLiteralExpression(node.expression.arguments[0])))
+                throw new Error('未知 Vite 配置导出。')
+            }
+            if (viteConfigs.has(file) && ts.isPropertyAssignment(node) &&
+                ['entry', 'input'].includes(node.name.getText(tree).replace(/^['"]|['"]$/g, ''))) {
+              const input = node.initializer
+              if (ts.isStringLiteralLike(input)) module('app/package.json', './' + input.text.replace(/^\.\//, ''))
+              else if (!(ts.isCallExpression(input) && ts.isIdentifier(input.expression) && input.expression.text === 'fileURLToPath' &&
+                  ts.isNewExpression(input.arguments[0]) && input.arguments[0].expression.getText(tree) === 'URL'))
+                throw new Error('未知 Vite 文件入口。')
+            }
+          }
           if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
             if (!ts.isStringLiteral(node.moduleSpecifier)) throw new Error('未知构建导入。')
             module(file, node.moduleSpecifier.text)
@@ -169,8 +220,13 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
           }
           if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL' &&
             node.arguments?.[0] && ts.isStringLiteralLike(node.arguments[0]) &&
-            /^\..*\.(?:[cm]?[jt]sx?|vue)(?:[?#].*)?$/.test(node.arguments[0].text))
-            module(file, node.arguments[0].text)
+            /\.(?:[cm]?[jt]sx?|vue)(?:[?#].*)?$/.test(node.arguments[0].text) &&
+            (fileScope || node.arguments[0].text.startsWith('.'))) {
+            const url = node.arguments[0].text
+            if (fileScope && /^(?:[a-z]+:|\/)/i.test(url)) throw new Error('构建 URL 越界。')
+            // A URL names a build input, not configuration code to evaluate.
+            module(file, url.startsWith('.') ? url : './' + url, false)
+          }
           ts.forEachChild(node, walk)
         }
         walk(tree)
@@ -193,14 +249,22 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
         if (program === 'npm' && args[0] === 'run' && args[1]) {
           if (args.length !== 2) throw new Error('转发构建参数无法确认。')
           npmScript(args[1])
-        } else if (program === 'node' && args[0] && !args[0].startsWith('-')) module('app/package.json', args[0].startsWith('.') ? args[0] : './' + args[0])
+        } else if (program === 'node' && args[0] && !args[0].startsWith('-')) {
+          const file = path.posix.normalize(path.posix.join('app', args[0]))
+          if (fileScope && !['scripts/ios-release.mjs', 'scripts/normalize-capacitor-spm.mjs'].includes(file))
+            throw new Error('未知构建脚本的文件消费。')
+          module('app/package.json', args[0].startsWith('.') ? args[0] : './' + args[0])
+        }
         else if (program === 'vite') {
           const config = viteConfig(args)
-          if (config !== undefined) module('app/package.json', './' + config.replace(/^\.\//, ''))
+          if (config !== undefined) module('app/package.json', './' + config.replace(/^\.\//, ''), true)
           else {
             const file = ['js', 'mjs', 'ts', 'cjs', 'mts', 'cts'].map(ext => 'app/vite.config.' + ext)
               .find(file => text(file) !== null)
-            if (file) visit(file)
+            if (file) {
+              if (fileScope) viteConfigs.add(file)
+              visit(file)
+            }
           }
         } else if (!['tsc', 'vue-tsc', 'cap'].includes(program)) throw new Error('未知构建工具。')
       }
@@ -229,8 +293,32 @@ export function dependencyUsage({ root, changes, side = 'after', onUnknown = () 
     collect('app/src')
     for (const file of changes?.keys() ?? []) if (file.startsWith('app/src/') && !testFile(file)) files.add(file)
     for (const file of files) if (text(file) !== null) visit(file)
+    if (fileScope) {
+      const html = text('app/index.html')
+      if (html === null) throw new Error('构建入口缺失。')
+      if (/\.spec\.ts\b|\bnode_modules\b/.test(html)) throw new Error('HTML 可能消费测试源码或依赖资源。')
+      for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+        const src = match[1].match(/\bsrc\s*=\s*['"]([^'"]+)['"]/i)?.[1]
+        if (!src || /^(?:[a-z]+:|\/\/)/i.test(src)) throw new Error('未知 HTML 构建入口。')
+        module('app/package.json', './' + src.replace(/^\//, ''))
+      }
+      // CSS can load source bytes as assets, outside the JS import graph.
+      const inspectAssets = directory => {
+        if (!fs.existsSync(path.join(root, directory))) return
+        for (const name of fs.readdirSync(path.join(root, directory))) {
+          budget.step()
+          const file = directory + '/' + name, stat = fs.lstatSync(path.join(root, file))
+          if (stat.isSymbolicLink()) throw new Error('资源链接。')
+          if (stat.isDirectory()) inspectAssets(file)
+          else if (/\.(css|vue|html)$/.test(file) && /\.spec\.ts\b|\bnode_modules\b/.test(text(file)))
+            throw new Error('模板、样式或 HTML 可能消费测试源码或依赖资源。')
+        }
+      }
+      inspectAssets('app/src')
+      inspectAssets('app/public')
+    }
     budget.step(0)
-    return { packages: used, testScript }
+    return { packages: used, testScript, files: visited }
   } catch (error) {
     onUnknown(error)
     return unknown()

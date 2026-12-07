@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "ciBootScope": 2,
+  "ciCheckScope": 2,
   "suites": {
     "secrets": {
       "kind": "secrets",
@@ -29,6 +30,12 @@
       "mode": "common",
       "runner": "linux",
       "description": "App 单测、类型、随包构建与资源门禁"
+    },
+    "app-tests": {
+      "kind": "check",
+      "check": "app-test-suite",
+      "runner": "linux",
+      "description": "测试专属改动：类型、全部 App 单测及同次覆盖率"
     },
     "native-build": {
       "kind": "engineering",

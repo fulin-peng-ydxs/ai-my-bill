@@ -170,6 +170,7 @@ npm run ci:ios-app -- register --results "$IOS_NEW_RESULTS" \
 | `pull-request` 或 `change --execution remote` | 只运行常规，必要本地专项列在 localRequired，未执行范围列在 deferred，不记为通过 |
 | `scripts` | 工具回归、Gitleaks、actionlint；不编译 App、不启动设备 |
 | `app-common` | 全部 App 单测与覆盖率、工具回归、类型/随包/探针构建、资源及设计门禁 |
+| `app-tests` | 测试专属改动的类型检查、全部 App 单测及同次覆盖率；不取得完整工程或候选资格 |
 | `common` | 固定常规、未签名 iPhone SDK 编译及依赖审计；无设备 |
 | `app` | 本地工程、iPhone 构建及原生 SQLite，不含完整页面触摸 |
 | `final` | 本地固定完整候选：工程、Release 构建、原生 SQLite/成对恢复、完整触摸、两种规模、依赖和历史密钥审计；不能删除固定最小项或由局部拼接代替 |
@@ -263,7 +264,12 @@ change 使用已核实完整 base SHA，head 为当前检出提交；本地规�
 
 仓库根目录与 agent-works 下的普通说明文档仅选 Linux 的 `documents`、secret 和工作流静态检查；DESIGN 另选 `design-contract`，不连带构建、覆盖率或完整工具回归。`documents` 检查根目录及 architecture/testing 正文、本轮其他未归档 Markdown 的仓库引用/锚点、套件生成区，并运行指南命令、可信依赖说明及制品引用保护这三项定向契约；外部链接和私有制品不联网或读盘验证。事实、有效约束及职责编排仍需审查。实现见 [ios-document-checks.mjs](../../scripts/lib/ios-document-checks.mjs)，可用 `plan documents` 或 `plan design-contract` 后按上述 run/result 入口验证。
 
-混合代码改动仍按命中规则叠加完整检查；App 目录内 Markdown 保守保留 App 检查及未知运行源码的原生兜底；文档专项不视为运行机制覆盖，人工验收继续按真实生产输入判断。Linux 按选测执行平台无关工具回归、App 单测/覆盖率、类型、随包构建及安全/工作流/审计；macOS 执行登记的平台敏感工具文件和真实 iPhone SDK 编译/资源检查，不重复 Linux 的 App 单测和整套工具回归。平台敏感文件清单由 config/ios-ci.json 的 macosScriptFiles 维护；仅显式登记为 commonOnlyScriptFiles 的平台无关文件在 macOS 省略；未知新文件默认双平台运行，已登记为公共专属的文件出现显式平台分支时拒绝省略。Linux 的成功不能登记为 macOS 原生通过。
+`ciCheckScope=2` 对按变更范围作两项细分，固定 `scripts/common/app/final` 的能力下限不变：
+
+- App 改动仅含 `app/src/**/*.spec.ts`、`app/vitest.config.ts` 或已证明仅供测试的依赖差异时，选择 `app-tests`。测试源码/配置须在变更前后均不被构建消费；显式 Vite 配置及其本地导入、模板/样式/HTML 资源引用也纳入判断，动态配置、加载、文件枚举、未知入口或依赖分析失败保留 `app-common`。全部单测、类型及同次覆盖率仍实际执行并对账，不能用过滤执行或旧覆盖率替代。共享夹具、探针、生产源码、构建配置及其他代码混改仍保留完整检查。
+- 工具改动仅命中已登记 `commonOnlyScriptFiles` 的既有测试，且前后均无平台逻辑、导入/加载范围不变且可解析时，该改动不触发无关 macOS 回归；Linux 工具仍整组执行。新增/删除测试、未知文件、平台或加载变化、共享工具及编排变化继续双平台。
+
+App 目录内 Markdown 保守保留 App 检查及未知运行源码的原生兜底；文档专项不视为运行机制覆盖，人工验收继续按真实生产输入判断。Linux 按选测执行工具回归、App 检查及安全/工作流/审计；macOS 执行登记的平台敏感工具文件和真实 iPhone SDK 编译/资源检查，不重复 Linux 的 App 单测和整套工具回归。平台清单由 config/ios-ci.json 的 macosScriptFiles/commonOnlyScriptFiles 维护；未知新文件默认双平台，公共专属文件出现显式平台分支时拒绝省略。Linux 成功不能登记为 macOS 原生通过。未登记 `ciCheckScope=2` 的策略保留旧选测；可信基线与候选的本地必需项继续取并集，候选不能自行豁免基线门禁。
 
 result 必须对账计划、实际套件/用例、阶段、原始日志、平台、源码、范围及同一 attempt，失败/取消/TODO/空执行/缺报告/非法跳过/篡改均拒绝；组收尾和外层终态也须成功。Linux 只接受登记的精确 macOS 专用 SKIP 名称及数量，macOS 不允许跳过。独立恢复、公共检查及局部目标的新失败不能被旧成功覆盖。套件报告未生成时仍保留入口/阶段日志；仅 final 全部必需项及清理成功才能称完整候选。
 
@@ -276,7 +282,7 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 下列区块由 `npm run ci:ios-app -- docs --write` 更新，普通 docs、pre-commit 及远端规划检查实际版本；不手工维护生成区；生成器不自动暂存，核对后随登记提交，不把表存在当作路径覆盖已完备。
 
 <!-- ios-ci-registry:start -->
-变更固定基础：secrets, workflow-quality；F 仅用于尚未命中已知专项的运行期源码。路径先命中下表，再由可信差异分析排除普通 TS 的局部纯类型变化（AST 识别的导出契约及默认赋值导出保守保留）、按 Swift 用例及共享辅助的实际依赖细分；未知或无法解析时保守保留。常规检查不被该细分取消。
+变更固定基础：secrets, workflow-quality；F 仅用于尚未命中已知专项的运行期源码。路径先命中下表，再由可信差异分析排除普通 TS 的局部纯类型变化（AST 识别的导出契约及默认赋值导出保守保留）、按 Swift 用例及共享辅助的实际依赖细分；未知或无法解析时保守保留。这些运行期细分不取消常规检查；测试专属 App 与公共专属工具测试另按 ciCheckScope 细分，固定完整范围不变。
 
 | 套件 | 能力 | 执行环境 | 固定范围 | 影响规则 |
 | --- | --- | --- | --- | --- |
@@ -285,6 +291,7 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 | simulator-boot | 独立模拟器启动与关闭，不编译或验收 App | macos；仅本地按变更 | 单套件/按变更 | R2 |
 | scripts-macos | macOS 编排与隔离回归 | macos；本地/远端常规 | scripts | R1<br>R23<br>R24 |
 | app-common | App 单测、类型、随包构建与资源门禁 | linux；本地/远端常规 | common, app, final | R3<br>R23 |
+| app-tests | 测试专属改动：类型、全部 App 单测及同次覆盖率 | linux；本地/远端常规 | 单套件/按变更 | 测试专属细分 |
 | native-build | macOS 专项工具回归与未签名 iPhone Release 构建 | macos；本地/远端常规 | common, app, final | R4 |
 | native-sqlite | 原生 SQLite、升级、文件快照与桥接集成 | macos；仅本地按变更 | app, final | R4<br>R5<br>R6 |
 | touch | 完整原页面触摸与 SQLite 回读 | macos；本地按需/最终 | final | 显式选择 |

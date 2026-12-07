@@ -11,6 +11,7 @@ import { relevantChange, suiteMeasurement } from './ios-measurement-scope.mjs'
 import { equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { retiredStyleChanges } from './ios-retired-styles.mjs'
 import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
+import { testOnlyAppChanges, linuxOnlyToolTest } from './ios-check-selection.mjs'
 import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
 
 export const digest = (value) =>
@@ -63,6 +64,8 @@ export function registry(root, document) {
     throw new Error('CI 登记结构无效。')
   if (r.ciBootScope !== undefined && ![1, 2].includes(r.ciBootScope))
     throw new Error('CI 启动投影版本无效。')
+  if (r.ciCheckScope !== undefined && ![1, 2].includes(r.ciCheckScope))
+    throw new Error('CI 常规选测版本无效。')
   scriptSkipPolicy(r)
   const names = Object.keys(r.suites)
   const validateNames = (values) => {
@@ -80,9 +83,9 @@ export function registry(root, document) {
       !['linux', 'macos'].includes(s.runner) ||
       !s.description ||
       !['secrets', 'quality', 'check', 'engineering', 'full', 'ui', 'audit','scenario','installation','environment'].includes(s.kind) ||
-      (s.kind === 'check' && (!['script-tests','script-tests-macos','document-contracts','design-contract'].includes(s.check) ||
+      (s.kind === 'check' && (!['script-tests','script-tests-macos','document-contracts','design-contract','app-test-suite'].includes(s.check) ||
         s.check === 'script-tests-macos' && s.runner !== 'macos' ||
-        ['document-contracts','design-contract'].includes(s.check) && s.runner !== 'linux')) ||
+        ['document-contracts','design-contract','app-test-suite'].includes(s.check) && s.runner !== 'linux')) ||
       (s.kind === 'engineering' && !['common', 'ios-build'].includes(s.mode)) ||
       (s.kind === 'full' && !['ios-smoke', 'ios-touch'].includes(s.mode)) ||
       (s.kind === 'ui' &&
@@ -246,6 +249,9 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
   const retired = change ? retiredStyleChanges(root, files, changes) : new Set()
   const dependencies = new Map(files.filter(file => ['app/package.json', 'app/package-lock.json'].includes(file) && changes?.has(file))
     .map(file => [file, testOnlyDependencyChange(file, changes.get(file).before, changes.get(file).after, { root, changes })]))
+  // Capability is policy-local: an older base keeps its original requirements.
+  const refineChecks = r.ciCheckScope === 2
+  const testsOnly = change && refineChecks && testOnlyAppChanges(files, changes, root, dependencies)
   const chosen = new Set(change ? r.changeBase : (r.profiles[profile] ?? [profile]))
   const reasons = Object.fromEntries([...chosen].map((n) => [n, [profile]]))
   if (change)
@@ -257,11 +263,19 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
       )
       if (hits.length)
         for (const name of rule.suites) {
-          const relevant = remoteSuite(r.suites[name]) && r.suites[name].mode !== 'ios-build'
+          const matched = remoteSuite(r.suites[name]) && r.suites[name].mode !== 'ios-build'
             ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root, dependencies, r.ciBootScope ?? 1))
+          const relevant = refineChecks && r.suites[name].kind === 'check' && r.suites[name].runner === 'macos' &&
+              ['script-tests', 'script-tests-macos'].includes(r.suites[name].check)
+            ? matched.filter(file => !linuxOnlyToolTest(r, file, changes?.get(file))) : matched
           if (!relevant.length) continue
-          chosen.add(name)
-          reasons[name] = [...new Set([...(reasons[name] ?? []), ...relevant])]
+          const selected = testsOnly && name === 'app-common' ? 'app-tests' : name
+          // A lowered/legacy registry cannot silently replace the full capability.
+          if (!r.suites[selected] || selected === 'app-tests' &&
+              (r.suites[selected].kind !== 'check' || r.suites[selected].check !== 'app-test-suite' || r.suites[selected].runner !== 'linux'))
+            throw new Error('测试专属检查能力未登记。')
+          chosen.add(selected)
+          reasons[selected] = [...new Set([...(reasons[selected] ?? []), ...relevant])]
         }
     }
   if (change && r.unknownSource) {

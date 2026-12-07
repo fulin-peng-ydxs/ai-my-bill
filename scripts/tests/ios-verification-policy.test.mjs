@@ -186,9 +186,12 @@ test('依赖选测：纯测试版本与脚本不启动原生，编译/运行/未
   const changes = new Map([[file, { before: JSON.stringify(before), after: JSON.stringify(after) }]])
   for (const profile of ['change', 'pull-request']) {
     const selected = selectSuites(r, profile, [file], { execution: profile === 'change' ? 'local' : 'remote', changes, root: repository }).map(s => s.name)
-    assert.ok(selected.includes('app-common') && selected.includes('dependency-audit'))
+    assert.ok(selected.includes('app-tests') && selected.includes('dependency-audit'))
+    assert.ok(!selected.includes('app-common'))
     assert.ok(!selected.includes('native-build') && !selected.includes('native-sqlite'))
   }
+  const legacy = { ...r }; delete legacy.ciCheckScope
+  assert.ok(selectSuites(legacy, 'pull-request', [file], { changes, root: repository }).some(s => s.name === 'app-common'))
   // Version/lock-graph boundaries use an explicit small build, not repeated full
   // App AST scans. The real App's two routing profiles and npm graph stay below.
   const p = fixture(t), context = { root: p.root }
