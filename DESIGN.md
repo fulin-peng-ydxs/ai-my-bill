@@ -16,7 +16,7 @@ sources:
 
 > 本文是“我的账单”前端视觉、交互、响应式、组件复用和页面设计约束的长期事实源。实际代码和自动化测试是机器事实源，并与本文同步维护。
 
-实现入口：[App 主题 token](app/src/styles/tokens.css)、[页面登记](app/src/app/pageRegistry.ts)、[路由](app/src/router/index.ts)。原生机制见[总体架构](agent-works/architecture/architecture-decisions.md#机制离线-ios-原生入口)；工程检查和终端复测见[开发验证规范](agent-works/testing/guide.md)。旧 Web、管理端及 PWA 已退役；历史设计从文档索引的固定基线追溯。
+实现入口：[App 主题 token](app/src/styles/tokens.css)、[页面登记](app/src/app/pageRegistry.ts)、[路由](app/src/router/index.ts)。原生机制见[总体架构](agent-works/architecture/architecture-decisions.md#机制离线-ios-原生入口)；工程检查和终端复测见[开发验证规范](agent-works/testing/guide.md)。旧 Web、管理端及 PWA 已退役。
 
 适用范围：离线 App 仅支持 iPhone、iOS 27.0 起，使用随包 WKWebView；沿用原页面布局、导航、组件、交互和主题，不重新设计。当前不含登录、角色、管理端、PWA 安装或跨设备同步。共享组件登记仍由下文统一维护；App 的个人页面登记只包含六个个人页面，不含 login 或 admin。
 

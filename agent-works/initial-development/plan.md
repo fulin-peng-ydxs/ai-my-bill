@@ -87,7 +87,7 @@
 
 ## 4. 技术方案
 
-本节及 §5、§8 保留已批准的实施方案与任务输入，用于解释实施依赖；当前实现机制和配置消费链以[技术架构](../README.md#技术架构)、[环境架构](../architecture/environment-configuration.md)为准，页面契约以 [DESIGN](../../DESIGN.md) 为准。后续改动在责任文档维护稳定细则，本计划只同步受影响任务、依赖及状态。
+本节及 §5、§8 保留已批准的实施方案与任务输入，用于解释实施依赖；当前实现机制和配置消费链以[系统架构](../architecture/architecture-decisions.md)、[环境架构](../architecture/environment-configuration.md)为准，页面契约以 [DESIGN](../../DESIGN.md) 为准。后续改动在责任文档维护稳定细则，本计划只同步受影响任务、依赖及状态。
 
 ### 4.1 工程结构与模块边界
 

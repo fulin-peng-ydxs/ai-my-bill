@@ -78,4 +78,4 @@ final 可由本机有效的完整套件汇总；汇总记录绑定原计划、�
 
 ## 验证入口与已知限制
 
-[发布回归](../../scripts/tests/ios-release.test.mjs)与[协议回归](../../scripts/tests/ios-verification-policy.test.mjs)验证版本分配、拒绝及归档机制，工具夹具不证明真实签名或安装。功能交付按[设备选择](../testing/guide.md#离线-app-设备选择)绑定候选及人工反馈；当前交付与待办由 [README](../../README.md)维护，历史范围从[归档索引](../README.md#历史归档)追溯。
+[发布回归](../../scripts/tests/ios-release.test.mjs)与[协议回归](../../scripts/tests/ios-verification-policy.test.mjs)验证版本分配、拒绝及归档机制，工具夹具不证明真实签名或安装。功能交付按[设备选择](../testing/guide.md#离线-app-设备选择)绑定候选及人工反馈；当前交付与待办由 [README](../../README.md)维护。

@@ -4,10 +4,10 @@
 
 本文件约束整个仓库；子目录如新增 AGENTS.md，按就近且更具体规则执行。
 
-- 业务以已确认需求及用户后续变更为准；归档不取消未被明确变更的业务约束。当前实现、契约与历史依据有冲突时回查确认来源，不以代码缺失删除需求；历史材料从[文档索引](agent-works/README.md#历史归档)定位。
+- 业务以已确认需求及用户后续变更为准，不以当前实现缺失取消有效需求。
 - UI 任务读取 [DESIGN.md](DESIGN.md) 的相关契约。本地数据契约由 [ledgerContracts.d.ts](app/src/domain/ledgerContracts.d.ts) 与真实服务共同维护。
-- 当前实现机制见[技术架构](agent-works/README.md#技术架构)，变量与加载规则见[环境架构](agent-works/architecture/environment-configuration.md)。
-- [README](README.md)负责使用入口，[文档索引](agent-works/README.md)负责目录归属；CLAUDE只链接本文件，不重复规则。
+- 当前实现机制见[文档导航](README.md#代码入口与文档导航)，变量与加载规则见[环境架构](agent-works/architecture/environment-configuration.md)。
+- [README](README.md)维护使用入口与文档职责；CLAUDE 只链接本文件，不重复规则。
 
 ## 代码与文档定位
 
@@ -16,10 +16,10 @@
 | app/src、app/ios | 离线 iPhone 页面、本地业务/数据管理、原生 SQLite 与 Xcode 工程；当前机制见总体架构 |
 | app/native-tests、app/test-support、app/ios/App/NativeTests、app/ios/App/UITests | Node SQLite 辅助、共享数据场景、hosted XCTest 探针及外部 XCUITest；测试资源不进入生产 App |
 | scripts、config/ios-ci.json、.github/workflows | 本地工具、套件登记、常规检查与可信回执 |
-| agent-works | architecture 放当前技术事实，testing 放验证规范；归档及退役材料由文档索引定位 |
+| agent-works | architecture 放当前技术事实，testing 放验证规范 |
 | .local、node_modules、app/dist、app/.native-test、app/ios/App/CapApp-SPM | 本机私密数据、依赖和生成产物，不提交；SPM 生成适配通过脚本维护，Package.resolved 提交锁定 |
 
-文档职责由[文档索引](agent-works/README.md)维护。初始开发资料不追加后续任务；用户要求保存后续过程文档时，放所属模块的本次改动子目录。
+文档职责见 [README 导航](README.md#代码入口与文档导航)。
 
 未获用户明确要求，不新建或追加需求、计划、验收、自审或过程文档；这不影响 README、架构、DESIGN 和本地契约的事实维护。
 

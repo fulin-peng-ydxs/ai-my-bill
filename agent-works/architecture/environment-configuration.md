@@ -6,6 +6,8 @@
 
 App 配置位于 app/capacitor.config.ts，资源来自本包 dist，不配置远程 server.url 或热更新服务。正式偏好、默认项、草稿和数据管理状态保存在原生 SQLite，按账本数据集隔离；配置保护与升级规则见[总体架构](architecture-decisions.md)。根 `.env` 和旧 `.local/web` 不参与 App 配置加载，运行不需要业务服务器。
 
+`.local/ios/` 供 iOS 使用；`.local/web/` 与 `server/.local/web/` 保存旧端私密资料，不加载或清理，不跨端共用。源码退役不删除这些资料、凭据、证书私钥、真实账本或外部实例。
+
 ## 开发与工具链变量
 
 | 输入 | 作用与加载边界 |

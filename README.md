@@ -2,7 +2,11 @@
 
 仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite，保留原页面布局和交互。收支、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，无需账号或业务服务器。
 
-当前已归档交付版为 0.2.1/build5：免费签名 Release 包已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，并由用户确认业务验收通过。原生 SQLite、完整页面触摸及 1 万条完整容量验收已通过，10 万条完整扩展观测已完成，均纳入 final；当前模拟器性能判据通过。有数据覆盖升级与独立新装已在隔离的同型号 / iOS 27.0 模拟器验证，覆盖数据保留、继续写入、新装默认配置及收支持久化回读。付费签名仍未验证，模拟器结果不代表真机量化或严格 device 汇总通过。范围见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)，历史见[文档索引](agent-works/README.md#历史归档)。
+当前已归档交付版为 0.2.1/build5：免费签名 Release 包已覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1，并由用户确认业务验收通过。
+
+原生 SQLite、完整页面触摸及 1 万条完整容量验收已通过，10 万条完整扩展观测已完成，均纳入 final；当前模拟器性能判据通过。有数据覆盖升级与独立新装已在隔离的同型号 / iOS 27.0 模拟器验证，覆盖数据保留、继续写入、新装默认配置及收支持久化回读。
+
+付费签名仍未验证，模拟器结果不代表真机量化或严格 device 汇总通过。范围见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)。
 
 ## 离线 iOS App 开发入口
 
@@ -115,7 +119,16 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 | `app/src/platform`、`app/ios/App/App` | 原生桥接、生命周期、文件与外观能力 |
 | `app/test-support`、`app/native-tests`、`app/ios/App/NativeTests`、`app/ios/App/UITests` | 隔离合成场景、原生 SQLite 与 XCUITest；不进入生产包 |
 | `scripts`、`config/ios-ci.json`、`.github/workflows` | 本地工具、套件登记与远端常规/可信回执门禁 |
-| [文档索引](agent-works/README.md) | 设计、协作、架构、环境、测试及历史资料入口 |
+| [AGENTS](AGENTS.md) | 项目特有约束、目录边界及规则读取时机 |
+| [DESIGN](DESIGN.md) | 保留原页面的视觉、交互、组件与响应式契约 |
+| [系统架构](agent-works/architecture/architecture-decisions.md) | 模块关系、运行链路、本地账本与数据恢复机制 |
+| [CI 与验证工具架构](agent-works/architecture/ci-verification.md) | 规划、输入依赖、隔离缓存、可信结果与进程生命周期 |
+| [版本与发布架构](agent-works/architecture/release-architecture.md) | 版本分配、随包构建、签名候选与交付归档机制 |
+| [环境配置](agent-works/architecture/environment-configuration.md) | 工具链、测试配置、私密材料与证据位置 |
+| [开发验证规范](agent-works/testing/guide.md) | 局部验证、失败锁、模拟器与真机边界 |
+| [CI 选测与维护](agent-works/testing/guide.md#统一套件按需-ci-与最终验收) | 套件登记、触发/维护、公共检查复用、本地与远端双门禁及最终验收 |
+
+代码、迁移、锁文件及实际报告是事实依据。旧 Web、服务器部署与 OpenAPI 不再是当前工程入口。
 
 本地资料按[环境配置](agent-works/architecture/environment-configuration.md)隔离；真实账本、证书、凭据及备份不提交 Git。
 
