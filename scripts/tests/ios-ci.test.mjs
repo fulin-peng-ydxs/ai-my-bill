@@ -2,7 +2,6 @@ import { performance } from 'node:perf_hooks'
 import { localGate } from '../lib/ios-local-gate.mjs'
 import { automaticLocalGate, prepareLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef, pushSourceBranch, refreshPullRequest } from '../lib/ios-local-delivery.mjs'
 import { manualRequirement } from '../lib/ios-manual-acceptance.mjs'
-import { registryBlock, registryDocumentation } from '../lib/ios-ci-docs.mjs'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { installLocalHooks } from '../lib/ios-local-hooks.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
@@ -514,13 +513,13 @@ test('文档报告拒绝空执行、遗漏、跳过、范围扩大和设计契�
 test('文档执行回执逐项对账，改写范围和缺失原报告拒绝消费，内容变化使旧证据失效', async t => {
   const p = fixture(t)
   p.write('README.md', '# 文档')
-  p.write('agent-works/testing/guide.md', registryBlock(registry(p.root), remoteSuite))
+  p.write('agent-works/testing/guide.md', '# 验证说明\n')
   const { directory, plan } = prepare(p, 'documents', 'document-contracts')
   const commands = []
   await executeGroup(p.root, directory, 'linux', { command: async (_root, program, args, log) => {
     commands.push([program, args])
     if (args[0] === 'scripts/ios-document-checks.mjs') {
-      fs.writeFileSync(args[2], JSON.stringify(documentChecks(p.root, plan.files, registry(p.root), remoteSuite)))
+      fs.writeFileSync(args[2], JSON.stringify(documentChecks(p.root, plan.files, registry(p.root))))
       fs.writeFileSync(log, '')
     } else fs.writeFileSync(log, documentCases.map(([, name], i) => `ok ${i + 1} - ${name}`).join('\n') +
       '\n# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n')
@@ -3656,16 +3655,30 @@ test('自动本地门禁：Git notes 正常快进发布、回读、历史保留�
   assert.throws(() => publishEnvelope(p.root, 'origin', second), /历史已更新/, '并发更新不能覆盖')
 })
 
-test('自动本地门禁：登记文档生成幂等、仅维护生成区，陈旧/缺失/重复标记拒绝，定时仅审计', t => {
+test('CI 查询直接读取配置，配置合法性与完整范围下限保留；定时仍仅审计', t => {
   const p = fixture(t)
-  const file = p.write('agent-works/testing/guide.md', 'authored before\n<!-- ios-ci-registry:start -->\nold\n<!-- ios-ci-registry:end -->\nauthored after\n')
-  assert.throws(() => registryDocumentation(p.root, false, registry(p.root), remoteSuite), /过期/)
-  assert.equal(registryDocumentation(p.root, true, registry(p.root), remoteSuite).updated, true)
-  assert.equal(registryDocumentation(p.root, true, registry(p.root), remoteSuite).updated, false)
-  assert.match(fs.readFileSync(file, 'utf8'), /^authored before[\s\S]*authored after\n$/)
-  assert.ok(fs.readFileSync(file, 'utf8').includes(registryBlock(registry(p.root), remoteSuite)))
-  fs.appendFileSync(file, '<!-- ios-ci-registry:start -->')
-  assert.throws(() => registryDocumentation(p.root, false, registry(p.root), remoteSuite), /唯一/)
+  fs.cpSync(path.join(repository, 'scripts'), path.join(p.root, 'scripts'), { recursive: true })
+  const file = p.write('agent-works/testing/guide.md', '# 手写验证说明\n')
+  const invoke = command => spawnSync(process.execPath, ['scripts/ios-ci.mjs', command], {
+    cwd: p.root, encoding: 'utf8' })
+  const checked = invoke('check'), listed = invoke('list')
+  assert.equal(checked.status, 0, checked.stderr)
+  assert.deepEqual(JSON.parse(checked.stdout), { status: 'passed', suites: 50 })
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.deepEqual(JSON.parse(listed.stdout), registry(p.root).suites)
+  assert.equal(fs.readFileSync(file, 'utf8'), '# 手写验证说明\n')
+  fs.unlinkSync(file)
+  assert.equal(invoke('check').status, 0, '配置检查不依赖文档副本')
+  const before = registry(p.root), invalid = structuredClone(before)
+  invalid.profiles.common = invalid.profiles.common.filter(name => name !== 'app-common')
+  p.write('config/ios-ci.json', invalid)
+  const missing = invoke('check')
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /固定范围缺少必需门禁/)
+  p.write('config/ios-ci.json', { ...before, schema: 99 })
+  const malformed = invoke('list')
+  assert.equal(malformed.status, 1)
+  assert.match(malformed.stderr, /登记结构无效/)
   assert.deepEqual(requestedScope('schedule', {}), { profile: 'dependency-audit' })
   const trusted = fs.readFileSync(path.join(repository, '.github/workflows/local-evidence.yml'), 'utf8')
   assert.match(trusted, /pull_request_target:/)
@@ -3675,10 +3688,10 @@ test('自动本地门禁：登记文档生成幂等、仅维护生成区，陈�
   assert.match(trusted, /cancel-in-progress: false/)
 })
 
-test('自动本地门禁：真实提交/推送 hook 只检查实际提交，暂存一致性与既有拒绝保留，不启动模拟器', t => {
+test('自动本地门禁：真实提交/推送 hook 保留暂存配置校验、完整范围与既有拒绝，不启动模拟器', t => {
   const p = processFixture(t)
   p.write('scripts/ios-local.mjs', fs.readFileSync(path.join(repository, 'scripts/ios-local.mjs'), 'utf8'))
-  p.write('agent-works/testing/guide.md', registryBlock(registry(p.root), remoteSuite))
+  p.write('agent-works/testing/guide.md', '# 验证说明\n')
   p.git('branch', '-M', 'main')
   p.commit()
   const remote = path.join(p.root, '.local/hooks-remote.git')
@@ -3707,10 +3720,30 @@ test('自动本地门禁：真实提交/推送 hook 只检查实际提交，暂�
   const before = registry(p.root), staged = structuredClone(before)
   staged.suites.secrets.description += ' staged'
   p.write('config/ios-ci.json', staged); p.git('add', 'config/ios-ci.json')
-  p.write('config/ios-ci.json', before)
-  assert.equal(invoke('pre-commit').status, 1, '工作树正确不能掩盖暂存区文档过期')
-  p.write('agent-works/testing/guide.md', registryBlock(staged, remoteSuite)); p.git('add', 'agent-works/testing/guide.md')
-  assert.equal(invoke('pre-commit').status, 0, '只核验暂存版本，未暂存差异不误拦')
+  p.write('config/ios-ci.json', { ...before, schema: 99 })
+  assert.equal(invoke('pre-commit').status, 0, '有效暂存配置不依赖工作树配置或生成文档')
+  const rejects = [
+    ['{ invalid JSON', /JSON|property name/],
+    [{ ...before, schema: 99 }, /登记结构无效/],
+    [{ ...before, changeBase: ['unknown-suite'] }, /未知、重复或空套件/]
+  ]
+  for (const [scope, missing] of [['scripts', 'scripts-macos'], ['common', 'dependency-audit'],
+    ['app', 'native-sqlite'], ['final', 'scale-100000']]) {
+    const invalid = structuredClone(before)
+    invalid.profiles[scope] = invalid.profiles[scope].filter(name => name !== missing)
+    rejects.push([invalid, /固定范围缺少必需门禁/])
+  }
+  for (const [invalid, message] of rejects) {
+    p.write('config/ios-ci.json', invalid); p.git('add', 'config/ios-ci.json')
+    p.write('config/ios-ci.json', before)
+    const rejected = invoke('pre-commit')
+    assert.equal(rejected.status, 1, '正确工作树不能掩盖非法暂存配置')
+    assert.match(rejected.stderr, message)
+  }
+  p.git('add', 'config/ios-ci.json')
+  p.git('rm', '--cached', 'config/ios-ci.json')
+  assert.equal(invoke('pre-commit').status, 1, '提交中删除必需配置不能靠工作树副本放行')
+  p.git('add', 'config/ios-ci.json')
   const gh = p.write('bin/gh', '#!/bin/sh\ncase "$2" in *"/pulls?"*) printf \'[{"number":3}]\\n\';; repos/example/bill) printf \'{"default_branch":"legacy"}\\n\';; *) exit 2;; esac\n')
   fs.chmodSync(gh, 0o755)
   const bootstrapPush = spawnSync(process.execPath, ['scripts/ios-local.mjs', 'push'], { cwd: p.root, encoding: 'utf8',

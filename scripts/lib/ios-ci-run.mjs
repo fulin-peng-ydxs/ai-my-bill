@@ -558,7 +558,7 @@ function validateReports(root, directory, suite, receipt,plan) {
     if (required.some(file => !receipt.reports.some(report => report.path === file)))
       throw new Error('文档检查缺少原始报告或日志。')
     if (suite.check === 'document-contracts') {
-      if (!isDeepStrictEqual(read(path.join(directory, 'documents.json')), documentChecks(root, plan.files, registry(root), remoteSuite)))
+      if (!isDeepStrictEqual(read(path.join(directory, 'documents.json')), documentChecks(root, plan.files, registry(root))))
         throw new Error('文档引用或登记检查范围不符。')
       assertDocumentCases(root, plainFile(path.join(directory, 'contracts.log')).toString(), receipt.platform)
     } else assertDesignReport(read(path.join(directory, 'design.json')))

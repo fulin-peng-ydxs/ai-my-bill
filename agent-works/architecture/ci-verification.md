@@ -12,7 +12,7 @@
 
 | 单元 | 入口与职责 |
 | --- | --- |
-| 登记/规划 | [ios-ci.json](../../config/ios-ci.json)、[ios-ci-plan](../../scripts/lib/ios-ci-plan.mjs)：固定集合、影响路径、平台及去重，生成唯一套件清单 |
+| 登记/规划 | [ios-ci.json](../../config/ios-ci.json)、[ios-ci-plan](../../scripts/lib/ios-ci-plan.mjs)：固定集合、影响路径、平台及去重，生成本次执行计划 |
 | 执行/对账 | [ios-ci-run](../../scripts/lib/ios-ci-run.mjs)、[App 调度器](../../scripts/ios-app.mjs)：运行原检查、阶段/原件与清理核验 |
 | 执行策略 | [ios-execution-policy](../../scripts/lib/ios-execution-policy.mjs)：业务耗时观察与失败分类；只对明确系统协议保留终止期限，Agent 总时限不由程序控制 |
 | 推送准备 | [ios-push-readiness](../../scripts/lib/ios-push-readiness.mjs)、[本地交付](../../scripts/lib/ios-local-delivery.mjs)：深度结果交接、签名快验及失效检查 |
@@ -36,7 +36,7 @@ flowchart LR
 
 箭头表示调用与数据流。远端不启动模拟器；上传签名元数据，不上传私钥、真实账本或设备 UDID。
 
-登记/执行器和原始报告分别定义计划与实际结果，[验证状态](../../scripts/lib/ios-verification.mjs)保留尝试、失败和修复关系。[环境配置](environment-configuration.md)维护工具链、权限及私密位置；生成清单只从登记更新，不建立第二份手工规则。
+登记/执行器和原始报告分别定义计划与实际结果，[验证状态](../../scripts/lib/ios-verification.mjs)保留尝试、失败和修复关系。[环境配置](environment-configuration.md)维护工具链、权限及私密位置；套件和路径统一从配置读取，文档维护选测原则与操作入口。
 
 ## 核心机制
 
@@ -204,7 +204,7 @@ ios-ci、ios-full-simctl 及 ios-verification 通过真实受控子进程验证�
 
 新测试进入已有自动发现；新专项维护机器登记、前置、实际依赖、夹具/回读和拒绝回归。未知保守保留，已证明无关才排除；不改固定摘要、原报告或数据基线恢复绿色。
 
-规划、执行、封存或屏障改变时，同时核对本地、--from、汇总、正式对账、可信远端和发布消费；生成清单随登记更新，不能由单侧策略降低要求。工具具体反例由代码测试维护，操作及验收口径只在测试规范维护。
+规划、执行、封存或屏障改变时，同时核对本地、--from、汇总、正式对账、可信远端和发布消费；规划器校验配置合法性及固定完整范围下限，不能由单侧策略降低要求。工具具体反例由代码测试维护，操作及验收口径只在测试规范维护。
 
 ## 验证入口与已知限制
 
