@@ -10,6 +10,7 @@ import { assertEvidenceTerminal, assertTerminalRecord } from './ios-evidence-ter
 import { standaloneCompilerProofs, verifiedCompilerProofs, compilerFailures } from './ios-compiler-proofs.mjs'
 import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 import { readTouchInputs } from './ios-touch-inputs.mjs'
+import { selectedCheckFailures } from './ios-selected-checks.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const host = () => [process.version, process.platform, process.arch, release()].join('/')
@@ -103,7 +104,7 @@ export function assertCommonFailureBarrier(root, result, currentInput = inputHas
   const state = readState(root)
   const repairs = []
   let compilers
-  const failures = [...engineeringFailures(root, state),
+  const failures = [...engineeringFailures(root, state), ...selectedCheckFailures(root),
     ...Object.values(state.localFailures).filter(f=>!f.compilerInput), ...compilerFailures(root,currentInput), ...state.history
     .filter(attempt => attempt.status !== 'passed' && attempt.failure?.required?.length)
     .map(attempt => ({

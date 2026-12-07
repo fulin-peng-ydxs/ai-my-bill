@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "ciBootScope": 2,
-  "ciCheckScope": 2,
+  "ciCheckScope": 3,
   "suites": {
     "secrets": {
       "kind": "secrets",
@@ -236,6 +236,75 @@
       "runner": "linux",
       "description": "DESIGN 页面与组件登记的定向契约，不构建 App",
       "check": "design-contract"
+    },
+    "app-engineering": {
+      "kind": "check",
+      "check": "app-engineering",
+      "runner": "linux",
+      "description": "按变更的 App 工程：全单测/覆盖率、类型/生产及探针构建、资源与退役门禁"
+    },
+    "tools-app-boundaries": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "app-boundaries",
+      "runner": "linux",
+      "description": "Linux 工具模块：app-boundaries"
+    },
+    "tools-resources": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "resources",
+      "runner": "linux",
+      "description": "Linux 工具模块：resources"
+    },
+    "tools-dependencies": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "dependencies",
+      "runner": "linux",
+      "description": "Linux 工具模块：dependencies"
+    },
+    "tools-planning": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "planning",
+      "runner": "linux",
+      "description": "Linux 工具模块：planning"
+    },
+    "tools-evidence": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "evidence",
+      "runner": "linux",
+      "description": "Linux 工具模块：evidence"
+    },
+    "tools-processes": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "processes",
+      "runner": "linux",
+      "description": "Linux 工具模块：processes"
+    },
+    "tools-artifacts": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "artifacts",
+      "runner": "linux",
+      "description": "Linux 工具模块：artifacts"
+    },
+    "tools-release": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "release",
+      "runner": "linux",
+      "description": "Linux 工具模块：release"
+    },
+    "tools-scenarios": {
+      "kind": "check",
+      "check": "script-module",
+      "module": "scenarios",
+      "runner": "linux",
+      "description": "Linux 工具模块：scenarios"
     }
   },
   "profiles": {
@@ -817,7 +886,16 @@
   ],
   "supersedes": {
     "app-common": [
-      "scripts"
+      "scripts",
+      "tools-app-boundaries",
+      "tools-resources",
+      "tools-dependencies",
+      "tools-planning",
+      "tools-evidence",
+      "tools-processes",
+      "tools-artifacts",
+      "tools-release",
+      "tools-scenarios"
     ],
     "native-build": [
       "scripts-macos"
@@ -845,6 +923,17 @@
       "ui-ios-interaction",
       "ui-recovery-snapshot",
       "ui-recovery-startup"
+    ],
+    "scripts": [
+      "tools-app-boundaries",
+      "tools-resources",
+      "tools-dependencies",
+      "tools-planning",
+      "tools-evidence",
+      "tools-processes",
+      "tools-artifacts",
+      "tools-release",
+      "tools-scenarios"
     ]
   },
   "scriptSkips": {
@@ -913,5 +1002,186 @@
     "scripts/tests/ios-touch-checkpoints.test.mjs",
     "scripts/tests/ios-touch-inputs.test.mjs",
     "scripts/tests/ios-trusted-selection.test.mjs"
-  ]
+  ],
+  "toolModules": {
+    "app-boundaries": {
+      "tests": [
+        "scripts/tests/ios-retirement.test.mjs"
+      ],
+      "consumers": [
+        "scripts/lib/ios-retirement.mjs"
+      ],
+      "entries": [
+        "scripts/lib/ios-retirement.mjs"
+      ]
+    },
+    "resources": {
+      "tests": [
+        "scripts/tests/ios-resources.test.mjs"
+      ],
+      "consumers": [
+        "scripts/verify-ios-resources.mjs",
+        "scripts/ios-storage-policy.mjs"
+      ],
+      "entries": [
+        "scripts/verify-ios-resources.mjs"
+      ]
+    },
+    "dependencies": {
+      "tests": [
+        "scripts/tests/ios-capacitor-template.test.mjs",
+        "scripts/tests/ios-security.test.mjs"
+      ],
+      "consumers": [
+        "scripts/lib/ios-security.py",
+        "scripts/tests/ios-security-cases.py",
+        "config/ios-security-exceptions.json",
+        "app/ios/App/UITests/**"
+      ],
+      "entries": []
+    },
+    "planning": {
+      "tests": [
+        "scripts/tests/ios-ci.test.mjs",
+        "scripts/tests/ios-scope.test.mjs",
+        "scripts/tests/ios-retired-styles.test.mjs",
+        "scripts/tests/ios-trusted-selection.test.mjs"
+      ],
+      "consumers": [
+        "app/src/**",
+        "app/native-tests/**",
+        "app/test-support/**",
+        "app/ios/**",
+        "app/index.html",
+        "app/public/**",
+        "config/ios-artifacts.json"
+      ],
+      "entries": [
+        "scripts/ios-ci.mjs",
+        "scripts/ios-local.mjs",
+        "scripts/ios-evidence.mjs",
+        "scripts/ios-app.mjs"
+      ]
+    },
+    "evidence": {
+      "tests": [
+        "scripts/tests/ios-measurement.test.mjs",
+        "scripts/tests/ios-verification-policy.test.mjs",
+        "scripts/tests/ios-execution-policy.test.mjs"
+      ],
+      "consumers": [
+        "app/src/**",
+        "app/native-tests/**",
+        "app/test-support/**",
+        "app/ios/**",
+        "app/index.html",
+        "app/public/**",
+        "config/ios-artifacts.json",
+        "config/ios-release*.json",
+        "config/ios-simulator-performance.json",
+        "scripts/fixtures/**",
+        "config/ios-measurement-v1.json",
+        "scripts/tests/fixtures/**"
+      ],
+      "entries": [
+        "scripts/ios-app.mjs",
+        "scripts/ios-evidence.mjs",
+        "scripts/ios-local.mjs",
+        "scripts/ios-release.mjs"
+      ]
+    },
+    "processes": {
+      "tests": [
+        "scripts/tests/ios-debug.test.mjs",
+        "scripts/tests/ios-verification.test.mjs",
+        "scripts/tests/ios-full-simctl.test.mjs"
+      ],
+      "consumers": [
+        "app/src/data/migrations/**",
+        "app/native-tests/**",
+        "app/test-support/**",
+        "app/ios/App/UITests/**",
+        "scripts/ios-app.sh",
+        "scripts/lib/ios-app-full.sh",
+        "scripts/lib/ios-host-diagnostics.py",
+        "config/ios-artifacts.json",
+        "app/ios/**",
+        "app/src/components/BottomNavigation.vue",
+        "app/src/components/DictionaryFilterPicker.vue",
+        "app/src/components/ComboboxField.vue"
+      ],
+      "entries": [
+        "scripts/ios-app.mjs"
+      ]
+    },
+    "artifacts": {
+      "tests": [
+        "scripts/tests/ios-artifact-initialization.test.mjs",
+        "scripts/tests/ios-artifacts.test.mjs",
+        "scripts/tests/ios-cache.test.mjs"
+      ],
+      "consumers": [
+        "config/ios-artifacts.json",
+        "app/src/data/migrations/**",
+        "app/ios/**",
+        "app/native-tests/**",
+        "app/test-support/**",
+        "scripts/fixtures/**"
+      ],
+      "entries": [
+        "scripts/ios-app.mjs",
+        "scripts/normalize-capacitor-spm.mjs",
+        "scripts/ios-release.mjs"
+      ]
+    },
+    "release": {
+      "tests": [
+        "scripts/tests/ios-release.test.mjs",
+        "scripts/tests/ios-signing.test.mjs",
+        "scripts/tests/ios-manual-acceptance.test.mjs",
+        "scripts/tests/ios-delivery.test.mjs"
+      ],
+      "consumers": [
+        "config/ios-release*.json",
+        "app/ios/**",
+        "app/src/components/LedgerRecoveryDialog.vue",
+        "app/src/platform/recoveryState.ts",
+        "app/src/components/AppDrawer.vue",
+        "app/src/components/AppDialog.vue",
+        "app/src/components/AppOverlayContent.vue",
+        "app/src/composables/useDialogController.ts",
+        "app/src/styles/components.css",
+        "config/ios-artifacts.json"
+      ],
+      "entries": [
+        "scripts/ios-release.mjs",
+        "scripts/ios-local.mjs",
+        "scripts/ios-signing-check.mjs",
+        "scripts/ios-install-gate.mjs",
+        "scripts/ios-app.mjs"
+      ]
+    },
+    "scenarios": {
+      "tests": [
+        "scripts/tests/ios-capacity.test.mjs",
+        "scripts/tests/ios-simulator-performance.test.mjs",
+        "scripts/tests/ios-swift-evidence.test.mjs",
+        "scripts/tests/ios-swift-selection.test.mjs",
+        "scripts/tests/ios-touch-checkpoints.test.mjs",
+        "scripts/tests/ios-touch-inputs.test.mjs"
+      ],
+      "consumers": [
+        "config/ios-simulator-performance.json",
+        "app/src/data/migrations/**",
+        "app/native-tests/**",
+        "app/test-support/**",
+        "app/ios/**",
+        "scripts/fixtures/**",
+        "scripts/lib/ios-app-full.sh"
+      ],
+      "entries": [
+        "scripts/ios-capacity-report.mjs"
+      ]
+    }
+  }
 }

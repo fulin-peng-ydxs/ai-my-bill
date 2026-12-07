@@ -22,8 +22,8 @@ export function appTestCommands(directory) {
 /** Validate actual test files/assertions and raw counters, including unimported
  * source files. A subset, skipped test, missing report or forged summary fails.
  */
-export function assertAppTestReports(root, directory, receipt) {
-  if (appTestReports.some(file => !receipt.reports.some(report => report.path === file)))
+export function assertAppTestReports(root, directory, receipt, { typecheck = 'typecheck.log' } = {}) {
+  if (appTestReports.map(file => file === 'typecheck.log' ? typecheck : file).some(file => !receipt.reports.some(report => report.path === file)))
     throw new Error('App 测试检查缺少类型、单测或同次覆盖率原件。')
   const read = file => JSON.parse(fs.readFileSync(path.join(directory, file), 'utf8'))
   const report = read('app-tests.json'), files = []

@@ -23,6 +23,7 @@ import {
   registry,
   selectSuites,
   changedPaths,
+  changeContents,
   requiredLocalFromPolicies,
   remoteSuite
 } from '../lib/ios-ci-plan.mjs'
@@ -42,8 +43,166 @@ import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 import { documentReferences, markdownAnchors, documentChecks, documentCases, assertDocumentCases, assertDesignReport } from '../lib/ios-document-checks.mjs'
 import { verifyReadiness } from '../lib/ios-push-readiness.mjs'
 import { appTestReports, assertAppTestReports } from '../lib/ios-app-test-checks.mjs'
+import { selectedToolModules, toolModules, assertModuleReports, moduleTestFiles } from '../lib/ios-tool-modules.mjs'
+import { selectedCheckAttempt, selectedCheckFailures } from '../lib/ios-selected-checks.mjs'
+import { assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
+import { measurementInputs } from '../lib/ios-evidence-inputs.mjs'
+import { suitePlanMeasurement } from '../lib/ios-ci-plan.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+
+test('模块选测：App 工程与工具分离，CLI/SQL/配置消费者保留，未知与共享核心仍整组', () => {
+  const r = registry(repository)
+  const select = (file, policy = r, after) => {
+    const before = fs.readFileSync(path.join(repository, file), 'utf8')
+    const changes = new Map([[file, { before, after: after ?? before + '\n// audit change\n' }]])
+    return selectSuites(policy, 'pull-request', [file], { root: repository, changes }).map(s => s.name)
+  }
+  for (const file of ['scripts/ios-storage-policy.mjs', 'scripts/verify-ios-resources.mjs', 'scripts/tests/ios-resources.test.mjs']) {
+    assert.ok(select(file).includes('tools-resources'), file)
+    assert.ok(!select(file).includes('scripts'), file)
+  }
+  const app = select('app/src/domain/money.ts')
+  assert.ok(app.includes('app-engineering') && app.includes('tools-planning') && app.includes('tools-evidence'))
+  assert.ok(!app.includes('app-common') && !app.includes('scripts') && !app.includes('tools-release') && !app.includes('tools-artifacts'))
+  const sql = 'app/src/data/migrations/0001_initial.sql'
+  const migration = select(sql)
+  assert.ok(migration.includes('app-engineering') && migration.includes('tools-processes') && migration.includes('tools-scenarios') && migration.includes('tools-artifacts'))
+  assert.ok(migration.includes('tools-release'), '迁移 SQL 也是发布冻结夹具的真实输入')
+  for (const file of ['app/src/components/BottomNavigation.vue', 'app/src/components/DictionaryFilterPicker.vue', 'app/src/components/ComboboxField.vue']) {
+    const selected = select(file, r, fs.readFileSync(path.join(repository, file), 'utf8') + '\n<!-- audit -->\n')
+    assert.ok(selected.includes('tools-processes') && !selected.includes('scripts'), file)
+  }
+  for (const [file, expected] of [['scripts/ios-app.mjs', ['planning', 'release']],
+    ['scripts/ios-release.mjs', ['artifacts', 'evidence']], ['scripts/fixtures/ios_interaction.py', ['evidence']]]) {
+    const change = new Map([[file, { before: fs.readFileSync(path.join(repository, file), 'utf8'), after: fs.readFileSync(path.join(repository, file), 'utf8') }]])
+    const selected = selectedToolModules(repository, r, [file], change, { triggered: true })
+    for (const module of expected) assert.ok(selected.full || selected.modules.includes(module), file + '/' + module)
+  }
+  assert.ok(select('scripts/lib/ios-app-full.sh').includes('tools-scenarios'))
+  assert.ok(select('config/ios-artifacts.json').includes('tools-artifacts'))
+  const baseline = 'config/ios-release-baseline.json', pinned = 'app/src/domain/money.ts'
+  const policy = fs.readFileSync(path.join(repository, baseline), 'utf8'), beforePolicy = JSON.parse(policy)
+  beforePolicy.files[pinned] = 'test-pin'
+  const text = fs.readFileSync(path.join(repository, pinned), 'utf8')
+  const pinnedChanges = new Map([[pinned, { before: text, after: text + '\n// changed\n' }],
+    [baseline, { before: JSON.stringify(beforePolicy), after: policy }]])
+  const priorPin = selectedToolModules(repository, r, [pinned], pinnedChanges, { triggered: true })
+  assert.equal(priorPin.full, false)
+  assert.ok(priorPin.modules.includes('release'), '删除冻结项仍保留旧侧消费者')
+  pinnedChanges.set(baseline, { before: policy, after: '{ invalid policy' })
+  assert.ok(selectedToolModules(repository, r, [pinned], pinnedChanges, { triggered: true }).full)
+  for (const file of ['scripts/lib/ios-ci-plan.mjs', 'scripts/lib/ios-test-reports.mjs', 'scripts/lib/ios-tool-modules.mjs', 'config/ios-ci.json'])
+    assert.ok(select(file).includes('scripts'), file)
+  const legacy = { ...r, ciCheckScope: 2 }
+  assert.ok(select('app/src/domain/money.ts', legacy).includes('app-common'))
+  assert.ok(select('scripts/ios-storage-policy.mjs', legacy).includes('scripts'))
+  for (const profile of ['common', 'app', 'final']) assert.ok(selectSuites(r, profile).some(s => s.mode === 'common'))
+  assert.ok(selectSuites(r, 'scripts').some(s => s.check === 'script-tests'))
+  const lowered = structuredClone(r)
+  lowered.profiles.common = lowered.profiles.common.map(name => name === 'app-common' ? 'app-engineering' : name)
+  assert.throws(() => registry(repository, lowered), /common\/common/)
+  const duplicate = structuredClone(r)
+  duplicate.toolModules.resources.tests.push(duplicate.toolModules.dependencies.tests[0])
+  assert.throws(() => toolModules(duplicate), /重复/)
+})
+
+test('模块兜底：新文件、删除、缺源、陌生路径和语法不明保留整组，工具不能取消原生兜底', () => {
+  const r = registry(repository)
+  for (const file of ['scripts/tests/ios-new.test.mjs', 'scripts/new-tool.mjs', 'app/src/new-runtime.bin']) {
+    const changes = new Map([[file, { before: null, after: 'export {}' }]])
+    assert.ok(selectedToolModules(repository, r, [file], changes, { triggered: true }).full)
+  }
+  const file = 'scripts/ios-storage-policy.mjs', before = fs.readFileSync(path.join(repository, file), 'utf8')
+  for (const change of [{ before, after: null }, { before, after: 'invalid source {' },
+    { before, after: before + '\nconst unknown="./unknown-loader.mjs"; import(unknown)\n' },
+    { before, after: before + '\nimport "../../unknown-source.mjs"\n' },
+    { before, after: before + '\neval("import(dynamicPath)")\n' },
+    { before, after: before + '\nimport.meta.glob("./*.mjs")\n' }])
+    assert.ok(selectedToolModules(repository, r, [file], new Map([[file, change]]), { triggered: true }).full)
+  assert.ok(selectedToolModules(repository, r, [file], undefined, { triggered: true }).full)
+  const modified = structuredClone(r), source = 'app/src/unknown-runtime.ts'
+  modified.rules.push({ paths: [source], suites: ['tools-resources'] })
+  const changes = new Map([[source, { before: 'export const a=1', after: 'export const a=2' }]])
+  const local = selectSuites(modified, 'change', [source], { root: repository, changes, execution: 'local' })
+  assert.ok(local.some(s => s.name === 'native-sqlite'))
+  const base = structuredClone(r); base.ciCheckScope = 2
+  base.rules.push({ paths: [source], suites: ['native-sqlite'] })
+  assert.ok(requiredLocalFromPolicies(base, modified, [source], changes, repository).some(s => s.name === 'native-sqlite'))
+  const measurement = measurementInputs(repository)
+  for (const name of ['scripts', 'tools-resources', 'app-engineering'])
+    assert.equal(suitePlanMeasurement(repository, r.suites[name]), measurement, '证据摘要不缩减：' + name)
+})
+
+test('模块差异输入：SQL 与 Python 使用真实 Git 前后内容，非 import 消费者进入计划', t => {
+  const p = fixture(t)
+  fs.cpSync(path.join(repository, 'scripts'), path.join(p.root, 'scripts'), { recursive: true })
+  p.write('config/ios-release-baseline.json', fs.readFileSync(path.join(repository, 'config/ios-release-baseline.json'), 'utf8'))
+  const sql = 'app/src/data/migrations/0001_initial.sql', python = 'scripts/lib/ios-security.py'
+  p.write(sql, 'CREATE TABLE test(id TEXT);')
+  const base = p.commit()
+  p.write(sql, 'CREATE TABLE test(id TEXT PRIMARY KEY);')
+  p.write(python, fs.readFileSync(path.join(p.root, python), 'utf8') + '\n# changed assertion\n')
+  const changes = changeContents(p.root, [sql, python], base)
+  assert.match(changes.get(sql).before, /id TEXT\)/)
+  assert.match(changes.get(sql).after, /PRIMARY KEY/)
+  assert.ok(changes.get(python).before && changes.get(python).after)
+  const selected = selectedToolModules(p.root, registry(p.root), [sql, python], changes, { triggered: true })
+  assert.equal(selected.full, false)
+  for (const name of ['processes', 'scenarios', 'dependencies']) assert.ok(selected.modules.includes(name), name)
+})
+
+test('模块报告：选中文件/真实参数/平台/日志逐项绑定，子集、过滤、非法跳过和缺原件拒绝', t => {
+  const p = fixture(t), r = registry(repository), directory = path.join(p.root, 'module')
+  fs.mkdirSync(directory)
+  const files = moduleTestFiles(repository, r, 'resources'), log = 'ok 1 - resource\n# tests 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n'
+  p.write('module/module.log', log); p.write('module/tools.tap', log)
+  const now = Date.now(), report = { schema: 1, module: 'resources', files, args: ['--test', '--test-reporter=tap', ...files],
+    platform: process.platform, exit: 0, startedAt: now - 1, completedAt: now, logHash: digest(log) }
+  const receipt = { startedAt: now - 2, completedAt: now + 1, platform: process.platform,
+    reports: ['module.log', 'tools.tap', 'module.json'].map(path => ({ path })) }
+  const read = () => assertModuleReports(repository, directory, receipt, r, 'resources')
+  p.write('module/module.json', report); assert.doesNotThrow(read)
+  for (const change of [{ files: [] }, { args: [...report.args, '--test-name-pattern=one'] }, { platform: 'other' }, { exit: 1 }, { logHash: 'bad' }]) {
+    p.write('module/module.json', { ...report, ...change }); assert.throws(read, /范围|原件|终态/)
+  }
+  p.write('module/module.json', report)
+  const skipped = log.replace('ok 1 - resource', 'ok 1 - resource # SKIP hidden').replace('# pass 1', '# pass 0').replace('# skipped 0', '# skipped 1')
+  p.write('module/tools.tap', skipped); p.write('module/module.json', { ...report, logHash: digest(skipped) })
+  assert.throws(read, /为空|跳过|计数/)
+  assert.throws(() => assertModuleReports(repository, directory, { ...receipt, reports: [] }, r, 'resources'), /缺失/)
+})
+
+test('模块失败屏障：运行/失败阻断旧完整成功，后来的模块成功不能清除整组失败', t => {
+  const p = fixture(t), input = 'e'.repeat(64), startedAt = Date.now() - 10
+  const first = p.write('.local/ios/tmp/ai-agent/ios-ci-module-negative/placeholder', '')
+  const directory = path.dirname(first) + '/tools-resources'; fs.mkdirSync(directory)
+  const finish = selectedCheckAttempt(p.root, directory, ['check/script-tests'], input)
+  const parallel = path.dirname(first) + '/tools-evidence'; fs.mkdirSync(parallel)
+  const finishParallel = selectedCheckAttempt(p.root, parallel, ['check/script-tests'], input)
+  finishParallel('passed')
+  assert.equal(selectedCheckFailures(p.root).length, 2, '缺少套件与组终态时，叶子成功仍保留屏障')
+  p.write(path.relative(p.root, path.join(parallel, 'receipt.json')), { status: 'passed', exit: 0, plan: 'fixture' })
+  p.write(path.relative(p.root, path.join(path.dirname(first), 'group-linux.json')), { status: 'passed', plan: 'fixture' })
+  assert.equal(selectedCheckFailures(p.root).length, 1, '并行成功只结束自己的运行标记')
+  const old = { status: 'passed', run: 'old', finishedAt: Date.now(), timings: [{ status: 'passed',
+    coverage: ['check/script-tests'], startedAt, finishedAt: startedAt + 1 }] }
+  assert.throws(() => assertCommonFailureBarrier(p.root, old, input), /更新失败/)
+  finish('failed')
+  const next = path.dirname(first) + '/tools-planning'; fs.mkdirSync(next)
+  selectedCheckAttempt(p.root, next, ['check/script-tests'], input)('passed')
+  p.write(path.relative(p.root, path.join(next, 'receipt.json')), { status: 'passed', exit: 0, plan: 'fixture' })
+  assert.throws(() => assertCommonFailureBarrier(p.root, old, input), /更新失败/)
+  assert.equal(selectedCheckFailures(p.root)[0].status, 'failed')
+  assert.throws(() => selectedCheckAttempt(p.root, directory, ['check/script-tests'], input), /EEXIST/)
+  const failedRegistration = path.dirname(first) + '/tools-artifacts'; fs.mkdirSync(failedRegistration)
+  const finishBroken = selectedCheckAttempt(p.root, failedRegistration, ['check/script-tests'], input)
+  assert.throws(() => finishBroken('invalid', new Error('main failure')), error =>
+    error instanceof AggregateError && error.errors[0].message === 'main failure' && /登记损坏/.test(error.errors[1].message))
+  const catalog = path.join(p.root, '.local/ios/tmp/ai-agent/ios-ci-local-index')
+  p.write(path.relative(p.root, path.join(catalog, 'selected-' + 'f'.repeat(64) + '.json')), {})
+  assert.throws(() => assertCommonFailureBarrier(p.root, old, input), /登记损坏/)
+})
 
 function testApp(p) {
   p.write('app/package.json', { type: 'module', scripts: { build: 'vite build', typecheck: 'vue-tsc --noEmit', test: 'vitest run' },
@@ -1156,7 +1315,8 @@ test('PR 计划使用实际 head 和共同祖先，按变更专项且完整触�
   assert.deepEqual(plan.files, ['app/src/views/LedgerView.vue'])
   assert.ok(plan.localRequired.some(s => s.name === 'ui-query-input'))
   assert.ok(!plan.suites.some(s=>s.kind==='ui'))
-  assert.ok(plan.suites.some(s => s.name === 'app-common'))
+  assert.ok(plan.suites.some(s => s.name === 'app-engineering'))
+  assert.ok(plan.suites.some(s => s.name === 'scripts'), '夹具缺少工具依赖图时保留整组回归')
   assert.ok(plan.deferred.some(s => s.name === 'scale-10000'))
   assert.ok(plan.deferred.some(s => s.name === 'scale-100000'))
   assert.ok(plan.suites.every(s => !registry(p.root).onDemandSuites.includes(s.name)))
@@ -2762,6 +2922,7 @@ test('CI 普通 iOS 工具测试自动接入，同一叶子入口实际执行，
     fs.readFileSync(path.join(repository, 'scripts/lib/ios-checks.mjs'), 'utf8')
   )
   p.write('scripts/lib/ios-test-reports.mjs', fs.readFileSync(path.join(repository, 'scripts/lib/ios-test-reports.mjs'), 'utf8'))
+  p.write('scripts/lib/ios-script-files.mjs', fs.readFileSync(path.join(repository, 'scripts/lib/ios-script-files.mjs'), 'utf8'))
   p.write(
     'scripts/tests/ios-added.test.mjs',
     "import {test} from 'node:test';test('auto registered',()=>{});\n"
@@ -2797,7 +2958,7 @@ test('CI 普通 iOS 工具测试自动接入，同一叶子入口实际执行，
 
 test('工具回归叶子在未完成时实时保留进度，终态仍拒绝实际失败', async (t) => {
   const p = fixture(t)
-  for (const name of ['ios-checks.mjs', 'ios-test-reports.mjs'])
+  for (const name of ['ios-checks.mjs', 'ios-test-reports.mjs', 'ios-script-files.mjs'])
     p.write('scripts/lib/' + name, fs.readFileSync(path.join(repository, 'scripts/lib', name), 'utf8'))
   const release = path.join(p.root, 'release')
   p.write('scripts/tests/ios-progress.test.mjs', `

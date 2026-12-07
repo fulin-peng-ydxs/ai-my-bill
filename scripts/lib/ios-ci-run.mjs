@@ -268,6 +268,46 @@ export async function executeGroup(root, directory, group, { command = runComman
           if (report.status !== 'passed')
             throw new Error(`依赖审计发现 ${report.findings.length} 项已知漏洞。`)
         } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
+          suite.kind === 'check' && suite.check === 'app-engineering') {
+          const { engineeringCommands, engineeringReports, assertEngineeringReports } = await import('./ios-app-engineering.mjs')
+          const { selectedCheckAttempt } = await import('./ios-selected-checks.mjs')
+          const finish = process.env.GITHUB_ACTIONS === 'true' ? () => {} : selectedCheckAttempt(root, dest,
+            ['check/app-build', 'check/probe-build', 'check/app-tests', 'check/app-coverage', 'check/resources/source', 'check/script-tests'], inputHash(root))
+          let passed = false, primary
+          try {
+            for (const name of ['app-build', 'probe-build', 'resources']) {
+              const proof = marker(await exec(['debug', 'check', '--check', name]), 'EVIDENCE')
+              receipt.reports.push(...collectEvidence(root, dest, proof, name))
+              for (const [source, target] of [['check.log', name + '.log'], ['result.json', name + '.json']])
+                fs.writeFileSync(path.join(dest, target), plainFile(path.join(proof, source)), { flag: 'wx', mode: 0o600 })
+              const original = read(path.join(proof, 'result.json'))
+              if (!/^\.local\/ios\/tmp\/ai-agent\/ios-invocation-[A-Za-z0-9]+\/result.json$/.test(original.invocation ?? ''))
+                throw new Error('App 工程缺少受管命令终态。')
+              fs.writeFileSync(path.join(dest, name + '-terminal.json'), plainFile(path.join(root, original.invocation)), { flag: 'wx', mode: 0o600 })
+            }
+            for (const [program, args, log] of engineeringCommands(dest))
+              await execute(root, program, args, path.join(dest, log), remaining())
+            for (const file of engineeringReports.filter(file => file.includes('/')))
+              receipt.reports.push({ path: file, hash: digest(plainFile(path.join(dest, file))), role: 'command' })
+            assertEngineeringReports(root, dest, { ...receipt, reports: [...receipt.reports, ...engineeringReports.map(path => ({ path }))] })
+            passed = true
+          } catch (error) { primary = error; throw error }
+          finally { finish(passed ? 'passed' : 'failed', primary) }
+        } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
+          suite.kind === 'check' && suite.check === 'script-module') {
+          const { assertModuleReports } = await import('./ios-tool-modules.mjs')
+          const { selectedCheckAttempt } = await import('./ios-selected-checks.mjs')
+          const finish = process.env.GITHUB_ACTIONS === 'true' ? () => {} : selectedCheckAttempt(root, dest, ['check/script-tests'], inputHash(root))
+          let passed = false, primary
+          try {
+            await execute(root, process.execPath, ['scripts/lib/ios-script-module-run.mjs', suite.module, dest], path.join(dest, 'module.log'), remaining())
+            for (const file of ['tools.tap'])
+              receipt.reports.push({ path: file, hash: digest(plainFile(path.join(dest, file))), role: 'command' })
+            assertModuleReports(root, dest, { ...receipt, reports: [...receipt.reports, { path: 'module.log' }, { path: 'module.json' }] }, registry(root), suite.module)
+            passed = true
+          } catch (error) { primary = error; throw error }
+          finally { finish(passed ? 'passed' : 'failed', primary) }
+        } else if (group === 'linux' && !suites.some(item => item.kind === 'environment') &&
           suite.kind === 'check' && suite.check === 'app-test-suite') {
           // Load only in the App-test branch; boot-only execution never consumes this capability.
           const { appTestCommands, appTestReports } = await import('./ios-app-test-checks.mjs')
@@ -527,6 +567,16 @@ function validateReports(root, directory, suite, receipt,plan) {
   if (suite.kind === 'check' && suite.check === 'app-test-suite') {
     const { assertAppTestReports } = process.getBuiltinModule('module').createRequire(import.meta.url)('./ios-app-test-checks.mjs')
     assertAppTestReports(root, directory, receipt)
+    return
+  }
+  if (suite.kind === 'check' && suite.check === 'app-engineering') {
+    const { assertEngineeringReports } = process.getBuiltinModule('module').createRequire(import.meta.url)('./ios-app-engineering.mjs')
+    assertEngineeringReports(root, directory, receipt)
+    return
+  }
+  if (suite.kind === 'check' && suite.check === 'script-module') {
+    const { assertModuleReports } = process.getBuiltinModule('module').createRequire(import.meta.url)('./ios-tool-modules.mjs')
+    assertModuleReports(root, directory, receipt, registry(root), suite.module)
     return
   }
   if (suite.kind === 'quality') {

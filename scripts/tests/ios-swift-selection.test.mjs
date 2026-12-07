@@ -96,7 +96,7 @@ test('真实报表前置叶子只命中多维报表，不扩散到其他 UI 专�
   const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })
   assert.deepEqual(suites.filter(suite => !remoteSuite(suite)).map(suite => suite.name), ['ui-report-dimensions'])
   assert.ok(suites.some(suite => suite.name === 'native-build'), '工程编译没有被选测细分豁免')
-  assert.ok(suites.some(suite => suite.name === 'app-common'))
+  assert.ok(suites.some(suite => suite.name === 'app-engineering'))
   assert.equal(relevantChange({ kind: 'ui', case: 'DictionaryUITests/DictionaryTouchTests/testMissing' }, file, changes, root), true)
 })
 
@@ -116,7 +116,7 @@ test('真实横竖屏用例中的局部键盘闭包不扩散其他 UI 专项', (
   const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })
   assert.deepEqual(suites.filter(suite => !remoteSuite(suite)).map(suite => suite.name), ['ui-ios-interaction'])
   assert.ok(suites.some(suite => suite.name === 'native-build'))
-  assert.ok(suites.some(suite => suite.name === 'app-common'))
+  assert.ok(suites.some(suite => suite.name === 'app-engineering'))
   assert.notEqual(swiftSelectionInput(before, 'test51IosKeyboardNavigation'), swiftSelectionInput(after, 'test51IosKeyboardNavigation'))
   assert.equal(swiftSelectionInput(before, 'test00DebugKeyboardReady'), swiftSelectionInput(after, 'test00DebugKeyboardReady'))
 })

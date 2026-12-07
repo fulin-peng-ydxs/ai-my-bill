@@ -35,8 +35,9 @@ function fixture(t) {
 test('退役纯删除保留键盘交互和恢复消费者，常规检查与双策略核验不减少；可信检出消费 head blobs', t => {
   const f = fixture(t), r = registry(repository)
   const names = selectSuites(r, 'change', f.files, { root: f.root, changes: f.changes, execution: 'local' }).map(x => x.name)
-  assert.deepEqual(names.filter(n => !['secrets', 'workflow-quality', 'app-common', 'scripts', 'scripts-macos'].includes(n)), keyboardConsumers)
-  assert.ok(names.includes('app-common')); assert.ok(names.includes('workflow-quality'))
+  assert.deepEqual(names.filter(n => !['secrets', 'workflow-quality', 'app-engineering', 'scripts', 'scripts-macos'].includes(n)), keyboardConsumers)
+  assert.ok(names.includes('app-engineering')); assert.ok(names.includes('workflow-quality'))
+  assert.ok(names.includes('scripts'), '缺少工具依赖图时继续整组回归')
   assert.deepEqual(requiredLocalFromPolicies(r, r, f.files, f.changes, f.root).map(x => x.name), keyboardConsumers)
   for (const [file, change] of f.changes) f.write(file, change.after)
   f.git('add', '.'); f.git('commit', '-qm', 'cleanup'); const head = f.git('rev-parse', 'HEAD')
