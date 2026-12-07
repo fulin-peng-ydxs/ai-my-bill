@@ -41,8 +41,180 @@ import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 import { documentReferences, markdownAnchors, documentChecks, documentCases, assertDocumentCases, assertDesignReport } from '../lib/ios-document-checks.mjs'
 import { verifyReadiness } from '../lib/ios-push-readiness.mjs'
+import { appTestReports, assertAppTestReports } from '../lib/ios-app-test-checks.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+
+function testApp(p) {
+  p.write('app/package.json', { type: 'module', scripts: { build: 'vite build', typecheck: 'vue-tsc --noEmit', test: 'vitest run' },
+    devDependencies: { vite: '1', jsdom: '1' } })
+  p.write('app/package-lock.json', { lockfileVersion: 3, packages: {
+    '': { devDependencies: { vite: '1', jsdom: '1' } },
+    'node_modules/vite': { version: '1', dev: true }, 'node_modules/jsdom': { version: '1', dev: true }
+  } })
+  p.write('app/index.html', '<script type="module" src="/src/main.ts"></script>')
+  p.write('app/src/main.ts', 'export const main = 1')
+  p.write('app/src/main.spec.ts', 'export {}')
+  p.write('app/vite.config.ts', 'export default {}')
+  p.write('app/vitest.config.ts', 'export default {}')
+}
+
+test('测试专属选测：单测、Vitest 和测试依赖仅验类型/全单测/覆盖率，混改和未知影响保留完整', t => {
+  const p = fixture(t); testApp(p)
+  const r = registry(p.root), spec = 'app/src/main.spec.ts', config = 'app/vitest.config.ts'
+  const changes = new Map([[spec, { before: 'export {}', after: 'export const test = 1' }],
+    [config, { before: 'export default {}', after: 'export default {test:{}}' }]])
+  const names = (files, policy = r, input = changes) => selectSuites(policy, 'pull-request', files,
+    { root: p.root, changes: input }).map(s => s.name)
+  for (const files of [[spec], [config], [spec, 'README.md']]) {
+    const selected = names(files)
+    assert.ok(selected.includes('app-tests')); assert.ok(!selected.includes('app-common'))
+    assert.ok(selected.includes('secrets') && selected.includes('workflow-quality'))
+  }
+  for (const file of ['app/package.json', 'app/package-lock.json']) {
+    const before = fs.readFileSync(path.join(p.root, file), 'utf8'), value = JSON.parse(before)
+    if (file.endsWith('package.json')) value.devDependencies.jsdom = '2'
+    else { value.packages[''].devDependencies.jsdom = '2'; value.packages['node_modules/jsdom'].version = '2' }
+    const input = new Map([[file, { before, after: JSON.stringify(value) }]])
+    assert.ok(names([file], r, input).includes('app-tests'), file)
+    assert.ok(!names([file], r, input).includes('native-build'), file)
+    p.write('app/vite.config.ts', 'export default ()=>({})')
+    assert.ok(names([file], r, input).includes('app-common'), '测试依赖变化也须通过文件消费分析')
+    p.write('app/vite.config.ts', 'export default {}')
+    p.write('app/src/asset.css', '.asset{background:url("../node_modules/jsdom/asset.png")}')
+    assert.ok(names([file], r, input).includes('app-common'), '依赖被作为资源消费时不能豁免构建')
+    fs.unlinkSync(path.join(p.root, 'app/src/asset.css'))
+  }
+  for (const other of ['app/src/main.ts', 'app/test-support/fixture.ts', 'app/native-tests/probe.ts',
+    'app/tsconfig.json', 'scripts/ios-release.mjs', 'config/ios-release.json'])
+    assert.ok(names([spec, other]).includes('app-common'), other)
+  assert.ok(names([spec], r, new Map()).includes('app-common'))
+  const legacy = { ...r }; delete legacy.ciCheckScope
+  assert.ok(names([spec], legacy).includes('app-common'))
+  legacy.rules = [...r.rules, { paths: [spec], suites: ['native-sqlite'] }]
+  assert.ok(requiredLocalFromPolicies(legacy, r, [spec], changes, p.root).some(s => s.name === 'native-sqlite'),
+    '旧可信策略的本地要求继续进入并集')
+  for (const profile of ['common', 'app', 'final'])
+    assert.ok(selectSuites(r, profile, [spec], { root: p.root, changes }).some(s => s.mode === 'common'))
+  const lowered = structuredClone(r)
+  lowered.profiles.common = lowered.profiles.common.map(name => name === 'app-common' ? 'app-tests' : name)
+  assert.throws(() => registry(p.root, lowered), /common\/common/)
+  assert.throws(() => registry(p.root, { ...r, ciCheckScope: 99 }), /常规选测版本/)
+
+  for (const source of ['import "./main.spec"', 'const x = import.meta.glob("./*.ts")',
+    'const name="./main.spec.ts"; new URL(name, import.meta.url)', 'new URL("main.spec.ts", import.meta.url)',
+    'import fs from "node:fs";fs.readFileSync("./main.spec.ts")']) {
+    p.write('app/src/main.ts', source)
+    assert.ok(names([spec]).includes('app-common'), source)
+  }
+  p.write('app/src/main.ts', 'export const main = 1')
+  p.write('app/vite.config.ts', 'export default {build:{rollupOptions:{input:"src/main.spec.ts"}}}')
+  assert.ok(names([spec]).includes('app-common'), 'Vite 直接文件入口也属于构建消费')
+  p.write('app/vite.config.ts', 'const key="input"; export default {build:{rollupOptions:{[key]:"src/main.spec.ts"}}}')
+  assert.ok(names([spec]).includes('app-common'), '计算属性不能隐藏构建入口')
+  p.write('app/vite.config.ts', 'export default JSON.parse(\'{"build":{"rollupOptions":{"input":"src/main.spec.ts"}}}\')')
+  assert.ok(names([spec]).includes('app-common'), '未知配置求值保留完整检查')
+  p.write('app/vite.config.ts', 'export default {}')
+  const manifest = fs.readFileSync(path.join(p.root, 'app/package.json'), 'utf8'), alternate = JSON.parse(manifest)
+  alternate.scripts.build = 'vite build --config alternate.ts'
+  p.write('app/package.json', alternate)
+  p.write('app/alternate.ts', 'export default {build:{rollupOptions:{input:"src/main.spec.ts"}}}')
+  assert.ok(names([spec]).includes('app-common'), '自定义配置入口也必须识别')
+  p.write('app/alternate.ts', 'import options from "./build-options"; export default {build:{rollupOptions:options}}')
+  p.write('app/build-options.ts', 'export default {input:"src/main.spec.ts"}')
+  assert.ok(names([spec]).includes('app-common'), '配置的间接本地导入也属于消费者')
+  p.write('app/alternate.ts', 'import options from "./build-options.json"; export default {build:{rollupOptions:options}}')
+  p.write('app/build-options.json', { input: 'src/main.spec.ts' })
+  assert.ok(names([spec]).includes('app-common'), '未解析的配置数据不能授予豁免')
+  p.write('app/alternate.ts', 'import options from "../config/build-options"; export default {build:{rollupOptions:options}}')
+  p.write('config/build-options.ts', 'export default {input:"src/main.spec.ts"}')
+  assert.ok(names([spec]).includes('app-common'), 'App 外的配置辅助也必须核对')
+  p.write('app/package.json', manifest)
+  for (const [file, source] of [['app/src/Asset.vue', '<template><img src="./main.spec.ts"></template>'],
+    ['app/src/asset.css', '.asset{background:url("./main.spec.ts")}'],
+    ['app/public/help.html', '<script src="../src/main.spec.ts"></script>']]) {
+    p.write(file, source)
+    assert.ok(names([spec]).includes('app-common'), file)
+    fs.unlinkSync(path.join(p.root, file))
+  }
+  p.write('app/index.html', '<script type="module" src="/src/main.spec.ts"></script>')
+  assert.ok(names([spec]).includes('app-common'))
+  p.write('app/index.html', '<script type="module" src="/src/main.ts"></script>')
+  const beforeConsumer = new Map([...changes, ['app/src/main.ts', { before: 'import "./main.spec"', after: 'export {}' }]])
+  assert.ok(names([spec], r, beforeConsumer).includes('app-common'), '旧侧消费者也不能丢失')
+})
+
+test('工具平台选测：既有公共专属测试修改免跑无关 macOS，新增导入、平台逻辑及未知文件继续双平台', t => {
+  const p = fixture(t), r = registry(p.root), file = 'scripts/tests/ios-resources.test.mjs'
+  const before = fs.readFileSync(path.join(repository, file), 'utf8')
+  const changes = new Map([[file, { before, after: before + '\n// assertion maintenance\n' }]])
+  const names = (files, policy = r, input = changes) => selectSuites(policy, 'pull-request', files,
+    { root: p.root, changes: input }).map(s => s.name)
+  assert.ok(names([file]).includes('scripts'))
+  assert.ok(!names([file]).includes('scripts-macos'))
+  for (const after of [before + '\nimport "../lib/ios-processes.mjs"', before + '\nconsole.log(process.platform)',
+    before + '\nconst loader=import.meta.glob("./*.mjs")', 'invalid syntax {']) {
+    const input = new Map([[file, { before, after }]])
+    assert.ok(names([file], r, input).includes('scripts-macos'), after.slice(-70))
+  }
+  for (const other of ['scripts/tests/ios-new.test.mjs', 'scripts/lib/ios-processes.mjs', 'scripts/lib/ios-ci-plan.mjs',
+    '.github/workflows/offline-ios.yml', 'config/ios-ci.json'])
+    assert.ok(names([file, other]).includes('scripts-macos'), other)
+  assert.ok(names([file], r, new Map([[file, { before: null, after: before }]])).includes('scripts-macos'))
+  assert.ok(names([file], r, new Map([[file, { before, after: null }]])).includes('scripts-macos'))
+  const legacy = { ...r }; delete legacy.ciCheckScope
+  assert.ok(names([file], legacy).includes('scripts-macos'))
+  assert.ok(selectSuites(r, 'scripts', [file], { root: p.root, changes }).some(s => s.runner === 'macos'))
+})
+
+test('测试专属真实依赖：仓库单测修改能进入独立检查，构建依赖分析不得悄悄全部回退', () => {
+  const file = 'app/src/domain/businessTime.spec.ts', before = fs.readFileSync(path.join(repository, file), 'utf8')
+  const changes = new Map([[file, { before, after: before + '\n// hypothetical test maintenance\n' }]])
+  const names = selectSuites(registry(repository), 'pull-request', [file], { root: repository, changes }).map(s => s.name)
+  assert.ok(names.includes('app-tests')); assert.ok(!names.includes('app-common'))
+})
+
+test('测试专属执行：真实 CI 接线仅执行三阶段，原报告完整对账，局部或篡改覆盖率拒绝', async t => {
+  const p = fixture(t); testApp(p)
+  const { directory, plan } = prepare(p, 'app-tests', 'app-test-only'), commands = []
+  const source = path.join(p.root, 'app/src/main.ts'), spec = path.join(p.root, 'app/src/main.spec.ts')
+  const metrics = { lines: { total: 1, covered: 1, pct: 100 }, statements: { total: 1, covered: 1, pct: 100 },
+    functions: { total: 0, covered: 0, pct: 100 }, branches: { total: 0, covered: 0, pct: 100 } }
+  const coverage = { [source]: { path: source, s: { 0: 1 }, statementMap: { 0: { start: { line: 1, column: 0 }, end: { line: 1, column: 20 } } },
+    f: {}, fnMap: {}, b: {}, branchMap: {} } }, summary = { total: metrics, [source]: metrics }
+  const vitest = { success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0,
+    testResults: [{ name: spec, status: 'passed', assertionResults: [{ fullName: 'test', status: 'passed' }] }] }
+  await executeGroup(p.root, directory, 'linux', { command: async (_root, program, args, log) => {
+    commands.push([program, args]); fs.writeFileSync(log, 'actual stage log')
+    if (args.includes('test')) {
+      fs.mkdirSync(path.join(directory, 'app-tests/coverage'))
+      p.write(path.relative(p.root, path.join(directory, 'app-tests/app-tests.json')), vitest)
+      p.write(path.relative(p.root, path.join(directory, 'app-tests/coverage/coverage-final.json')), coverage)
+      p.write(path.relative(p.root, path.join(directory, 'app-tests/coverage/coverage-summary.json')), summary)
+    }
+    if (args[0] === 'scripts/ios-coverage.mjs')
+      p.write(path.relative(p.root, path.join(directory, 'app-tests/coverage/coverage-proof.json')), coverageReport(p.root, coverage, summary))
+    return ''
+  } })
+  assert.equal(commands.length, 3)
+  assert.deepEqual(commands[0].slice(1), [['--prefix', 'app', 'run', 'typecheck']])
+  assert.ok(commands[1][1].includes('--coverage'))
+  assert.ok(!commands.flat(2).some(value => /native:sync|probe:bundle|debug|xcodebuild/.test(value)))
+  assert.equal(reconcile(p.root, directory).status, 'passed')
+  const dest = path.join(directory, 'app-tests'), receipt = JSON.parse(fs.readFileSync(path.join(dest, 'receipt.json')))
+  for (const file of appTestReports)
+    assert.throws(() => assertAppTestReports(p.root, dest, { reports: receipt.reports.filter(item => item.path !== file) }), /缺少/)
+  p.write('app/src/other.spec.ts', 'export {}')
+  assert.throws(() => assertAppTestReports(p.root, dest, receipt), /遗漏/)
+  fs.unlinkSync(path.join(p.root, 'app/src/other.spec.ts'))
+  p.write(path.relative(p.root, path.join(dest, 'app-tests.json')), { ...vitest, numPendingTests: 1 })
+  assert.throws(() => assertAppTestReports(p.root, dest, receipt), /不完整/)
+  p.write(path.relative(p.root, path.join(dest, 'app-tests.json')), vitest)
+  p.write(path.relative(p.root, path.join(dest, 'coverage/coverage-proof.json')), {})
+  assert.throws(() => assertAppTestReports(p.root, dest, receipt), /覆盖率/)
+  assert.equal(reconcile(p.root, directory).status, 'incomplete')
+  assert.equal(plan.suites[0].check, 'app-test-suite')
+})
 
 test('文档选测：普通说明仅 Linux 轻量契约，DESIGN 增加定向检查，混改保留完整检查', t => {
   const p = fixture(t), r = registry(p.root)

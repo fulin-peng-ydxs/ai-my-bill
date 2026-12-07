@@ -17,6 +17,7 @@ test('CI 启动选测仅排除显式 Linux 且不含启动套件的叶子，原�
   assert.ok(bootGroupInput(ciProducerInput(before)))
   const boot = { kind: 'environment' }
   for (const after of [before.replace('documentTestArgs()', 'documentTestArgs({ changed: true })'),
+    before.replace('appTestCommands(dest)', 'appTestCommands(dest, { changed: true })'),
     before.replace('src/app/designContract.spec.ts', 'src/app/another.spec.ts'),
     before.replace('文档引用或登记检查范围不符。', '文档报告说明变化')]) {
     assert.notEqual(after, before)
