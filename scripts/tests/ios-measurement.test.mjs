@@ -90,10 +90,19 @@ test('已审查执行过渡只读还原原冻结输入，未知命令和策略�
     p.write('scripts/lib/ios-ci-plan.mjs',planner)
     const currentPlanner = fs.readFileSync(path.join(repository,'scripts/lib/ios-ci-plan.mjs'),'utf8')
     p.write('scripts/lib/ios-ci-plan.mjs',currentPlanner)
-    assert.equal(reviewedSuccessView(p.root,()=>true),true,'真实当前规划的只读分类调用必须可核验')
-    p.write('scripts/lib/ios-ci-plan.mjs',currentPlanner.replace('if (remoteSuite(suite))','if (unknownRoute(suite))'))
+    assert.equal(reviewedSuccessView(p.root,()=>true),undefined,'当前选测及固定范围校验已改变，不能自动承接旧冻结策略')
+    // 独立验证纯测量元数据的兼容，不把真实选测策略变化伪装成只读元数据。
+    const ts = createRequire(new URL('../../app/package.json',import.meta.url))('typescript')
+    const parsed = ts.createSourceFile('plan.mjs',planner,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
+    const prior = parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'suitePlanMeasurement')
+    const baseline = prior ? planner.slice(0,prior.pos) + planner.slice(prior.end) : planner
+    const metadataOnly = baseline + '\nexport function suitePlanMeasurement(root,suite,source,range) {\n' +
+      'if (remoteSuite(suite)) return measurementInputs(root)\nreturn suiteMeasurement(root,suite)\n}\n'
+    p.write('scripts/lib/ios-ci-plan.mjs',metadataOnly)
+    assert.equal(reviewedSuccessView(p.root,()=>true),true,'冻结策略仅添加已知只读分类调用时仍可核验')
+    p.write('scripts/lib/ios-ci-plan.mjs',metadataOnly.replace('if (remoteSuite(suite))','if (unknownRoute(suite))'))
     assert.equal(reviewedSuccessView(p.root,()=>true),undefined,'未知分类调用仍拒绝')
-    p.write('scripts/lib/ios-ci-plan.mjs',currentPlanner.replace("=> ['secrets','quality','check','engineering','audit'].includes(suite.kind)",'=> unknownRoute(suite)'))
+    p.write('scripts/lib/ios-ci-plan.mjs',metadataOnly.replace("=> ['secrets','quality','check','engineering','audit'].includes(suite.kind)",'=> unknownRoute(suite)'))
     assert.equal(reviewedSuccessView(p.root,()=>true),undefined,'分类函数实现变化仍受原生产者约束')
     p.write('scripts/lib/ios-ci-plan.mjs',planner)
     assert.equal(fs.readFileSync(path.join(p.root,'scripts/lib/ios-success-path-compat.mjs'),'utf8'),policy)

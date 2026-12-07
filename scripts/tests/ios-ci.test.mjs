@@ -22,7 +22,8 @@ import {
   assertMeasuredPlan,
   registry,
   selectSuites,
-  changedPaths
+  changedPaths,
+  requiredLocalFromPolicies
 } from '../lib/ios-ci-plan.mjs'
 import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
   aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence, prepareDependencies, archiveGroup } from '../lib/ios-ci-run.mjs'
@@ -37,9 +38,179 @@ import { commandScope } from '../lib/ios-process-scope.mjs'
 import { resolveSimctl } from '../lib/ios-simctl.mjs'
 import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
+import { documentReferences, markdownAnchors, documentChecks, documentCases, assertDocumentCases, assertDesignReport } from '../lib/ios-document-checks.mjs'
 import { verifyReadiness } from '../lib/ios-push-readiness.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+
+test('文档选测：普通说明仅 Linux 轻量契约，DESIGN 增加定向检查，混改保留完整检查', t => {
+  const p = fixture(t), r = registry(p.root)
+  const selected = files => selectSuites(r, 'pull-request', files).map(s => s.name).sort()
+  const light = ['secrets', 'workflow-quality', 'documents'].sort()
+  for (const file of ['README.md', 'README.MD', 'AGENTS.md', 'CLAUDE.md', 'agent-works/testing/guide.md',
+    'agent-works/architecture/environment-configuration.md', 'agent-works/architecture/architecture-decisions.md',
+    'agent-works/initial-development/plan.md']) {
+    assert.deepEqual(selected([file]), light, file)
+    assert.deepEqual(executionMatrix({ suites: selectSuites(r, 'pull-request', [file]) }).include,
+      [{ group: 'linux', runner: 'ubuntu-latest' }])
+  }
+  assert.deepEqual(selected(['DESIGN.md']), [...light, 'design-contract'].sort())
+  assert.deepEqual(selected(['README.md', 'app/src/domain/amount.ts']), [...light, 'app-common'].sort())
+  assert.deepEqual(selected(['README.md', 'scripts/lib/ios-checks.mjs']), [...light, 'scripts', 'scripts-macos'].sort())
+  // App 内 Markdown 保持保守范围；实际随包、加载或未知引用仍由既有生产输入规则判断。
+  for (const file of ['app/public/README.md', 'app/src/help/actual.md', 'app/ios/App/App/help.md'])
+    assert.ok(selected([file]).includes('app-common'), file)
+  for (const file of ['config/ios-ci.json', '.github/workflows/offline-ios.yml', 'scripts/lib/ios-ci-plan.mjs',
+    'agent-works/testing/fixture.json', 'agent-works/testing/nested/tool.mjs']) {
+    const names = selected([file])
+    assert.ok(names.includes('scripts') && names.includes('scripts-macos'), file)
+  }
+  const lowered = structuredClone(r)
+  lowered.profiles.scripts = lowered.profiles.scripts.map(name => name === 'scripts' ? 'documents' : name)
+  assert.throws(() => registry(p.root, lowered), /script-linux/)
+  const invalid = structuredClone(r)
+  invalid.suites.documents.runner = 'macos'
+  assert.throws(() => registry(p.root, invalid), /套件定义/)
+  const hidden = structuredClone(r)
+  hidden.supersedes['app-common'].push('documents')
+  assert.throws(() => registry(p.root, hidden), /套件替代/)
+})
+
+test('文档引用：入链、中文重复锚点、引用定义和更改的历史正文均核对，私有资料不读取', t => {
+  const p = fixture(t)
+  p.write('README.md', '[入口](agent-works/architecture/current.md#中文标题-1)\n[源码][src]\n[src]: app/source.ts\n[制品](.local/ios/releases/missing/test.log)\n')
+  p.write('app/source.ts', 'export {}')
+  p.write('agent-works/architecture/current.md', '# 中文标题\n# 中文标题\n<a id="manual"></a>\n')
+  p.write('agent-works/old/broken.md', '[旧路径](gone.md)')
+  assert.deepEqual([...markdownAnchors('# 中文标题\n# 中文标题\n<a id="manual"></a>')], ['中文标题', '中文标题-1', 'manual'])
+  assert.equal(documentReferences(p.root).links, 2)
+  assert.throws(() => documentReferences(p.root, ['agent-works/old/broken.md']), /目标不存在/)
+  p.write('agent-works/old/broken.md', '# 历史\n归档状态：已归档\n[旧路径](gone.md)')
+  assert.equal(documentReferences(p.root, ['agent-works/old/broken.md']).links, 2)
+  p.write('agent-works/architecture/marked.md', '归档状态：已归档\n[当前维护正文不能豁免](gone.md)')
+  assert.throws(() => documentReferences(p.root), /目标不存在/)
+  fs.unlinkSync(path.join(p.root, 'agent-works/architecture/marked.md'))
+  fs.unlinkSync(path.join(p.root, 'agent-works/architecture/current.md'))
+  assert.throws(() => documentReferences(p.root), /目标不存在/)
+  p.write('agent-works/architecture/current.md', '# 错误标题')
+  assert.throws(() => documentReferences(p.root), /锚点不存在/)
+  p.write('README.md', '[入口][missing]')
+  assert.equal(documentReferences(p.root).links, 0)
+  p.write('README.md', '[入口][missing]\n[missing]: absent.md')
+  assert.throws(() => documentReferences(p.root), /目标不存在/)
+  p.write('README.md', '# 正常\n```md\n[仅示例](absent.md)\n```')
+  assert.equal(documentReferences(p.root).links, 0)
+  fs.unlinkSync(path.join(p.root, 'README.md'))
+  fs.symlinkSync(path.join(p.root, 'app/source.ts'), path.join(p.root, 'README.md'))
+  assert.throws(() => documentReferences(p.root), /普通文件/)
+})
+
+test('文档改名/删除按双向路径选测，转入脚本或随包资源不因原文档身份豁免', t => {
+  const p = fixture(t)
+  p.write('README.md', '# 说明')
+  p.write('DESIGN.md', '# 设计')
+  const base = p.commit()
+  p.git('mv', 'README.md', 'NOTES.md')
+  const head = p.commit(), r = registry(p.root)
+  const docs = createPlan(p.root, 'pull-request', { base, head })
+  assert.deepEqual(docs.files, ['NOTES.md', 'README.md'])
+  assert.deepEqual(docs.suites.map(s => s.name), ['secrets', 'workflow-quality', 'documents'])
+  assert.deepEqual(docs.localRequired, [])
+  const basePolicy = JSON.parse(execFileSync('git', ['show', 'HEAD:config/ios-ci.json'], { cwd: repository, encoding: 'utf8' }))
+  assert.deepEqual(requiredLocalFromPolicies(basePolicy, r, docs.files, undefined, p.root), [])
+  fs.mkdirSync(path.join(p.root, 'app/public'), { recursive: true })
+  p.git('mv', 'NOTES.md', 'app/public/NOTES.md')
+  const bundled = createPlan(p.root, 'pull-request', { base: head, head: p.commit() })
+  assert.ok(bundled.suites.some(s => s.name === 'app-common'))
+  assert.equal(manualRequirement(p.root, head).required, true)
+  fs.unlinkSync(path.join(p.root, 'DESIGN.md'))
+  const deleted = createPlan(p.root, 'pull-request', { base: head, head: p.commit() })
+  assert.ok(deleted.suites.some(s => s.name === 'design-contract'))
+  fs.mkdirSync(path.join(p.root, 'scripts'), { recursive: true })
+  const beforeCode = p.git('rev-parse', 'HEAD')
+  p.git('mv', 'app/public/NOTES.md', 'scripts/note.mjs')
+  const code = createPlan(p.root, 'pull-request', { base: beforeCode, head: p.commit() })
+  assert.ok(code.suites.some(s => s.name === 'app-common'))
+  assert.ok(code.suites.some(s => s.name === 'scripts-macos'))
+})
+
+test('文档专项不能使未知 App Markdown 失去既有原生兜底及可信基线要求', t => {
+  const p = fixture(t), r = registry(p.root)
+  // 排除新增文档能力后重现旧影响规则；比较应保留的范围，而非只确认 App 单测仍在。
+  const previous = structuredClone(r)
+  previous.rules = previous.rules.filter(rule => !rule.suites.some(name => ['documents','design-contract'].includes(name)))
+  for (const file of ['app/src/help/actual.md', 'app/src/help/README.MD', 'app/src/unknown.ts']) {
+    const before = selectSuites(previous, 'change', [file])
+    const after = selectSuites(r, 'change', [file])
+    assert.deepEqual(after.filter(s => !['documents','design-contract'].includes(s.name)).map(s => s.name),
+      before.map(s => s.name), file)
+    assert.ok(after.some(s => s.name === 'native-sqlite'), file)
+    assert.ok(after.some(s => s.name === 'scale-10000'), file)
+    assert.ok(after.some(s => s.name === 'scale-100000'), file)
+    assert.ok(requiredLocalFromPolicies(previous, r, [file], undefined, p.root).some(s => s.name === 'native-sqlite'), file)
+  }
+  const bundled = 'app/src/help/actual.md'
+  p.write(bundled, 'original')
+  p.write('app/src/main.ts', "import help from './help/actual.md?raw'; console.log(help)")
+  const base = p.commit()
+  p.write(bundled, 'changed')
+  const head = p.commit(), plan = createPlan(p.root, 'pull-request', { base, head })
+  assert.ok(plan.suites.some(s => s.name === 'app-common'))
+  assert.ok(plan.localRequired.some(s => s.name === 'native-sqlite'))
+  assert.equal(manualRequirement(p.root, base, head).required, true)
+  assert.deepEqual(selectSuites(r, 'change', ['README.md']).map(s => s.name), ['secrets','workflow-quality','documents'])
+})
+
+test('文档报告拒绝空执行、遗漏、跳过、范围扩大和设计契约失败', () => {
+  const log = names => names.map((name, i) => `ok ${i + 1} - ${name}`).join('\n') +
+    `\n# tests ${names.length}\n# pass ${names.length}\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n`
+  const names = documentCases.map(([, name]) => name), passed = log(names)
+  assert.doesNotThrow(() => assertDocumentCases(repository, passed, process.platform))
+  for (const broken of [log([]), log(names.slice(1)), log([...names, 'unrelated']), passed.replace('# skipped 0', '# skipped 1')])
+    assert.throws(() => assertDocumentCases(repository, broken, process.platform))
+  const design = { success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0,
+    testResults: [{ name: '/project/app/src/app/designContract.spec.ts', status: 'passed', assertionResults: [{ status: 'passed' }] }] }
+  assert.doesNotThrow(() => assertDesignReport(design))
+  for (const change of [r => r.testResults = [], r => r.numPendingTests = 1,
+    r => r.testResults[0].assertionResults = [], r => r.testResults[0].name = '/project/app/src/other.spec.ts',
+    r => r.testResults[0].assertionResults[0].status = 'skipped']) {
+    const broken = structuredClone(design); change(broken)
+    assert.throws(() => assertDesignReport(broken), /设计契约报告/)
+  }
+})
+
+test('文档执行回执逐项对账，改写范围和缺失原报告拒绝消费，内容变化使旧证据失效', async t => {
+  const p = fixture(t)
+  p.write('README.md', '# 文档')
+  p.write('agent-works/testing/guide.md', registryBlock(registry(p.root)))
+  const { directory, plan } = prepare(p, 'documents', 'document-contracts')
+  const commands = []
+  await executeGroup(p.root, directory, 'linux', { command: async (_root, program, args, log) => {
+    commands.push([program, args])
+    if (args[0] === 'scripts/lib/ios-document-checks.mjs') {
+      fs.writeFileSync(args[2], JSON.stringify(documentChecks(p.root, plan.files)))
+      fs.writeFileSync(log, '')
+    } else fs.writeFileSync(log, documentCases.map(([, name], i) => `ok ${i + 1} - ${name}`).join('\n') +
+      '\n# tests 3\n# pass 3\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n')
+    return ''
+  } })
+  assert.equal(commands.length, 2)
+  assert.ok(commands.every(([program]) => program === process.execPath))
+  assert.equal(reconcile(p.root, directory).status, 'passed')
+  const report = path.join(directory, 'documents/documents.json'), bytes = fs.readFileSync(report)
+  const receiptFile = path.join(directory, 'documents/receipt.json'), receipt = JSON.parse(fs.readFileSync(receiptFile))
+  const damaged = JSON.parse(bytes); damaged.references.files = []
+  fs.writeFileSync(report, JSON.stringify(damaged))
+  receipt.reports.find(r => r.path === 'documents.json').hash = digest(JSON.stringify(damaged))
+  fs.writeFileSync(receiptFile, JSON.stringify(receipt))
+  assert.equal(reconcile(p.root, directory).status, 'incomplete')
+  fs.writeFileSync(report, bytes)
+  fs.unlinkSync(path.join(directory, 'documents/contracts.log'))
+  assert.equal(reconcile(p.root, directory).status, 'incomplete')
+  assert.doesNotThrow(() => assertMeasuredPlan(p.root, plan, 'documents'))
+  p.write('README.md', '# 文档已修改')
+  assert.throws(() => assertMeasuredPlan(p.root, plan, 'documents'), /实际输入/)
+})
 
 test('完整触摸按执行输入复用，工具单测不扩大失效而 UI 变化仍被保护', t => {
   const p = fixture(t)
@@ -824,7 +995,7 @@ test('PR 计划使用实际 head 和共同祖先，按变更专项且完整触�
   for (const sha of [undefined, '', '0'.repeat(40), 'not-a-sha'])
     assert.throws(() => requestedScope('pull_request', { pull_request: { base: { sha }, head: { sha: head } } }), /完整/)
   const r = registry(p.root)
-  assert.deepEqual(selectSuites(r, 'pull-request', ['agent-works/note.md']).map(s => s.name), ['secrets', 'workflow-quality'])
+  assert.deepEqual(selectSuites(r, 'pull-request', ['agent-works/note.md']).map(s => s.name), ['secrets', 'workflow-quality', 'documents'])
   const scripts = selectSuites(r, 'pull-request', ['scripts/lib/ios-ci.mjs']).map(s => s.name)
   assert.deepEqual(scripts, ['secrets', 'scripts', 'scripts-macos', 'workflow-quality'])
   const change = createPlan(p.root, 'change', { base: p.base, head })
@@ -918,7 +1089,7 @@ test('CI 真实 Git 改名双向选择专项，普通文档和旧端不误触发
   for (const file of ['agent-works/notes/example.md', 'server/src/Old.java', 'web/src/Old.vue'])
     assert.deepEqual(
       selectSuites(r, 'change', [file]).map((s) => s.name),
-      ['secrets', 'workflow-quality']
+      ['secrets', 'workflow-quality', ...(file.endsWith('.md') ? ['documents'] : [])]
     )
   const scripts = selectSuites(r, 'change', ['scripts/lib/ios-ci-plan.mjs']).map((s) => s.name)
   assert.deepEqual(scripts, ['secrets', 'scripts', 'scripts-macos', 'workflow-quality'])

@@ -20,6 +20,7 @@ import { assertBootStatus } from './ios-boot-proof.mjs'
 import { registerArtifact } from './ios-artifacts.mjs'
 import { readCommonChecks, validateCommonChecks, validateCommonReuse, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
 import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
+import { documentChecks, documentTestArgs, assertDocumentCases, assertDesignReport } from './ios-document-checks.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
 
@@ -267,6 +268,16 @@ export async function executeGroup(root, directory, group, { command = runComman
           })
           if (report.status !== 'passed')
             throw new Error(`依赖审计发现 ${report.findings.length} 项已知漏洞。`)
+        } else if (suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) {
+          if (suite.check === 'document-contracts') {
+            await execute(root, process.execPath, ['scripts/lib/ios-document-checks.mjs', JSON.stringify(plan.files),
+              path.join(dest, 'documents.json')], path.join(dest, 'documents.log'), remaining())
+            await execute(root, process.execPath, documentTestArgs(), path.join(dest, 'contracts.log'), remaining())
+          } else {
+            await execute(root, 'npm', ['--prefix', 'app', 'test', '--', 'src/app/designContract.spec.ts',
+              '--coverage=false', '--maxWorkers=2', '--reporter=json', '--outputFile=' + path.join(dest, 'design.json')],
+              path.join(dest, 'design.log'), remaining())
+          }
         } else if (suite.kind === 'quality') {
           await execute(root, 'python3', ['scripts/lib/ios-security.py', 'quality'], path.join(dest, 'quality.log'), remaining())
         } else if (suite.kind === 'secrets') {
@@ -487,6 +498,17 @@ function validateReports(root, directory, suite, receipt,plan) {
       !Number.isFinite(Date.parse(result.checkedAt))
     )
       throw new Error('依赖审计覆盖不足或未通过。')
+    return
+  }
+  if (suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) {
+    const required = suite.check === 'document-contracts' ? ['documents.json', 'documents.log', 'contracts.log'] : ['design.json', 'design.log']
+    if (required.some(file => !receipt.reports.some(report => report.path === file)))
+      throw new Error('文档检查缺少原始报告或日志。')
+    if (suite.check === 'document-contracts') {
+      if (!isDeepStrictEqual(read(path.join(directory, 'documents.json')), documentChecks(root, plan.files)))
+        throw new Error('文档引用或登记检查范围不符。')
+      assertDocumentCases(root, plainFile(path.join(directory, 'contracts.log')).toString(), receipt.platform)
+    } else assertDesignReport(read(path.join(directory, 'design.json')))
     return
   }
   if (suite.kind === 'quality') {

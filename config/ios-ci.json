@@ -216,6 +216,18 @@
       "case": "DictionaryUITests/DictionaryTouchTests/test55StartupSnapshotRecovery",
       "runner": "macos",
       "description": "启动失败恢复"
+    },
+    "documents": {
+      "kind": "check",
+      "runner": "linux",
+      "description": "文档引用、锚点、登记生成区及指南/制品保护定向契约",
+      "check": "document-contracts"
+    },
+    "design-contract": {
+      "kind": "check",
+      "runner": "linux",
+      "description": "DESIGN 页面与组件登记的定向契约，不构建 App",
+      "check": "design-contract"
     }
   },
   "profiles": {
@@ -265,16 +277,16 @@
         "config/ios-ci.json",
         "package.json",
         ".nvmrc",
-        "AGENTS.md",
-        "README.md",
         "agent-works/testing/**",
-        "agent-works/architecture/environment-configuration.md",
         "config/ios-security-exceptions.json",
         "config/ios-measurement-v1.json"
       ],
       "suites": [
         "scripts",
         "scripts-macos"
+      ],
+      "exclude": [
+        "agent-works/testing/**/*.[mM][dD]"
       ]
     },
     {
@@ -297,8 +309,7 @@
     },
     {
       "paths": [
-        "app/**",
-        "DESIGN.md"
+        "app/**"
       ],
       "suites": [
         "app-common"
@@ -762,6 +773,36 @@
         "scripts-macos",
         "scale-10000",
         "scale-100000"
+      ]
+    },
+    {
+      "paths": [
+        "**/*.[mM][dD]"
+      ],
+      "suites": [
+        "documents"
+      ]
+    },
+    {
+      "paths": [
+        "DESIGN.md"
+      ],
+      "suites": [
+        "design-contract"
+      ]
+    },
+    {
+      "paths": [
+        "config/ios-ci.json",
+        "scripts/lib/ios-document-checks.mjs",
+        "scripts/lib/ios-ci-docs.mjs",
+        "scripts/tests/ios-artifact-initialization.test.mjs",
+        "scripts/tests/ios-measurement.test.mjs",
+        "scripts/tests/ios-artifacts.test.mjs"
+      ],
+      "suites": [
+        "documents",
+        "design-contract"
       ]
     }
   ],
