@@ -156,20 +156,59 @@ final class NativeSqliteTests: XCTestCase {
         let web = try await readyWebView()
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
         let controller = try XCTUnwrap(windows.compactMap { $0.rootViewController as? LedgerBridgeViewController }.first)
-        let systemDark = try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
-        for mode in ["dark","light","system"] {
-            let resolved = try await web.callAsyncJavaScript("document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('theme').setMode(mode);return document.documentElement.dataset.theme;",
-                arguments:["mode":mode],in:nil,contentWorld:.page) as? String
-            let expected:UIStatusBarStyle = resolved == "dark" ? .lightContent : .darkContent
-            for _ in 0..<20 {
-                if controller.preferredStatusBarStyle == expected { break }
-                try await Task.sleep(for:.milliseconds(20))
+        let window = try XCTUnwrap(controller.view.window)
+        let originalStyle = window.overrideUserInterfaceStyle
+        defer { window.overrideUserInterfaceStyle = originalStyle }
+        // 在同一受管窗口覆盖相反的系统/手选主题，不改系统设置或持久化偏好。
+        for systemStyle in [UIUserInterfaceStyle.light, .dark] {
+            window.overrideUserInterfaceStyle = systemStyle
+            for _ in 0..<50 {
+                if try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches") as? Bool == (systemStyle == .dark) { break }
+                try await Task.sleep(for: .milliseconds(20))
             }
-            XCTAssertEqual(controller.preferredStatusBarStyle,expected)
-            let currentSystem = try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")
-            XCTAssertEqual(currentSystem as? Bool,systemDark as? Bool,"状态栏不能反向覆盖系统主题媒体查询")
+            let systemDark = try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches") as? Bool
+            XCTAssertEqual(systemDark, systemStyle == .dark)
+            for (index, mode) in ["dark", "light", "system", "light"].enumerated() {
+                let values = try await web.callAsyncJavaScript("document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('theme').setMode(mode);return {theme:document.documentElement.dataset.theme,background:getComputedStyle(document.body).backgroundColor.match(/[0-9.]+/g).map(Number)};",
+                    arguments: ["mode": mode], in: nil, contentWorld: .page) as? [String: Any]
+                let actual = try XCTUnwrap(values)
+                let channels = try XCTUnwrap(actual["background"] as? [NSNumber])
+                guard channels.count == 3 else { XCTFail("页面背景必须为不透明 RGB 色"); return }
+                let expected = UIColor(red: CGFloat(channels[0].doubleValue) / 255,
+                    green: CGFloat(channels[1].doubleValue) / 255, blue: CGFloat(channels[2].doubleValue) / 255, alpha: 1)
+                let text: UIStatusBarStyle = actual["theme"] as? String == "dark" ? .lightContent : .darkContent
+                func matches(_ color: UIColor?) -> Bool {
+                    guard let color = color?.resolvedColor(with: web.traitCollection) else { return false }
+                    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                    guard color.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return false }
+                    // WebKit 回读可能换成不同 UIColor 色彩空间；比较实际 RGBA，而非对象表示。
+                    return abs(red - CGFloat(channels[0].doubleValue) / 255) < 0.000001 &&
+                        abs(green - CGFloat(channels[1].doubleValue) / 255) < 0.000001 &&
+                        abs(blue - CGFloat(channels[2].doubleValue) / 255) < 0.000001 && abs(alpha - 1) < 0.000001
+                }
+                for _ in 0..<50 {
+                    if controller.preferredStatusBarStyle == text && matches(web.backgroundColor) &&
+                        matches(web.scrollView.backgroundColor) && matches(web.underPageBackgroundColor) && matches(window.backgroundColor) { break }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                XCTAssertEqual(controller.preferredStatusBarStyle, text)
+                XCTAssertTrue(matches(web.backgroundColor), "WebView 背景必须与页面 token 一致")
+                XCTAssertTrue(matches(web.scrollView.backgroundColor), "滚动安全区不能残留系统背景")
+                XCTAssertTrue(matches(web.underPageBackgroundColor), "页面下层背景必须同步：\(web.underPageBackgroundColor)，预期 \(expected)")
+                XCTAssertTrue(matches(window.backgroundColor), "原生窗口边缘必须同步")
+                XCTAssertEqual(controller.overrideUserInterfaceStyle, .unspecified)
+                let currentSystem = try await web.evaluateJavaScript("matchMedia('(prefers-color-scheme: dark)').matches") as? Bool
+                XCTAssertEqual(currentSystem, systemDark, "手选主题不能反向覆盖系统媒体查询")
+                if index == 1 {
+                    let image = try await web.takeSnapshot(configuration: nil)
+                    let attachment = XCTAttachment(image: image)
+                    attachment.name = "theme-system-\(systemStyle.rawValue)-app-light"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
         }
-        print("IOS_STATUS_BAR_THEME_VERIFIED dark/light/system")
+        print("IOS_STATUS_BAR_THEME_VERIFIED dark/light/system native-background-matched")
     }
 
     func testClosedDatabaseSidecarPolicy() throws {

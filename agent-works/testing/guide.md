@@ -370,6 +370,8 @@ App 覆盖率随同次全量测试采集，原件及当前源码清单、计数�
 
 ## iOS 交互与容量复核
 
+原生主题同步的局部入口为 `NativeTests/NativeSqliteTests/testIosStatusBarTheme`：核对系统明暗与 App 三种模式的组合、状态栏文字及原生背景与页面 token 一致，并确认手选主题不改写系统媒体查询。
+
 `ios-review` 核对六个个人页面及既有视口/方向下的名称、溢出、网络资源、原外壳、状态栏和文字大小通知；呈现按 DESIGN 实测。`ios-interaction` 覆盖横竖屏中文/数字键盘、保存可达/草稿保持及候选/原生日期；`ios-candidates` 只补后两项，保留真实前置。不能以英文输入替代中文组合输入，或仅凭 hittable 点击被固定栏遮挡的节点；横屏候选滚动须使用当前可见内容区，不能从屏外工具条发起手势。
 
 三例准备只捕获正式空基线，不预写草稿；单例通过原页面建立必要初值，不依赖前一例残留，组合中已有有效初值时直接复用。完成后业务未额外入账、字典/无关偏好未改、草稿属于原数据集。SQL 回读与每例真实触摸信号同时必需，封存、归属和外层终态完整；单例或组合均按实际选择校验。具体夹具/信号格式由 [ios_interaction.py](../../scripts/fixtures/ios_interaction.py)、[触摸用例](../../app/ios/App/UITests/DictionaryTouchTests.swift)及协议回归维护。
