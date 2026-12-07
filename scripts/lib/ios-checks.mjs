@@ -19,6 +19,8 @@ export const checkNames = [
 /** 白名单命令与证据层次同源，禁止将任意 shell 字符串当成局部通过证据。 */
 export function checkDefinition(root, run, name, options = {}) {
   if (!checkNames.includes(name)) throw new Error('未知局部检查；使用 debug list 查看。')
+  if (options['script-files'] !== undefined && name !== 'script-tests-macos')
+    throw new Error('只有 macOS 工具回归支持补充测试文件。')
   if (name !== 'native-build' && (options.scheme || options.configuration))
     throw new Error('只有 native-build 支持工程目标。')
   if (name !== 'resources' && options.target) throw new Error('只有 resources 支持 --target。')
@@ -48,14 +50,17 @@ export function checkDefinition(root, run, name, options = {}) {
     return { program: 'npm', args, stage: 'check', coverage: ['check/app-tests'], log, report }
   }
   if (options.file || options.name) throw new Error('只有 app-tests 支持 --file / --name。')
-  if (name === 'script-tests' || name === 'script-tests-macos')
+  if (name === 'script-tests' || name === 'script-tests-macos') {
+    const additional = options['script-files'] === undefined ? [] : [options['script-files']]
+    if (additional.length) scriptTestFiles(root, 'macos', JSON.parse(additional[0]))
     return {
       program: process.execPath,
-      args: ['scripts/lib/ios-checks.mjs', name === 'script-tests-macos' ? 'run-macos-tests' : 'run-script-tests'],
+      args: ['scripts/lib/ios-checks.mjs', name === 'script-tests-macos' ? 'run-macos-tests' : 'run-script-tests', ...additional],
       stage: 'check',
       coverage: ['check/' + name],
       log
     }
+  }
   if (name === 'resources') {
     const target = options.target ?? 'source'
     const paths = {
@@ -120,7 +125,8 @@ export function checkDefinition(root, run, name, options = {}) {
 
 // 完整 Shell 的叶子执行器仅运行同一工具测试集合，不另建验收调度或绕过原生证据锁。
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv.length !== 3 || !['run-script-tests', 'run-macos-tests'].includes(process.argv[2])) {
+  if (![3, 4].includes(process.argv.length) || !['run-script-tests', 'run-macos-tests'].includes(process.argv[2]) ||
+      process.argv.length === 4 && process.argv[2] !== 'run-macos-tests') {
     console.error('仅支持 run-script-tests。')
     process.exitCode = 1
   } else {
@@ -131,8 +137,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // Stream progress before completion so a timeout retains the last executed test.
     // The enclosing managed command owns the process group and unchanged time budget.
     const scope = process.argv[2] === 'run-macos-tests' ? 'macos' : 'all'
+    const required = process.argv[3] === undefined ? [] : JSON.parse(process.argv[3])
     if (scope === 'macos' && process.platform !== 'darwin') throw new Error('macOS 工具回归必须在 macOS 执行。')
-    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...scriptTestFiles(root, scope)], {
+    const child = spawn(process.execPath, ['--test', '--test-reporter=tap', ...scriptTestFiles(root, scope, required)], {
       cwd: root,
       env,
       stdio: ['ignore', 'pipe', 'pipe']

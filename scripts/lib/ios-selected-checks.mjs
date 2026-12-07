@@ -51,15 +51,22 @@ export function selectedCheckFailures(root) {
   if (names.length > 10000) throw new Error('定向检查登记超过上限。')
   return names.flatMap(name => {
     const row = validate(root, plain(path.join(base, name)))
-    if (row.status !== 'passed') return [row]
     // A leaf finishes before its suite receipt and group terminal are published.
     // Missing/failed outer completion must keep the negative effective.
-    try {
-      const receipt = plain(path.join(row.run, 'receipt.json'))
-      const group = plain(path.join(path.dirname(row.run), 'group-linux.json'))
-      if (receipt.status === 'passed' && receipt.exit === 0 && group.status === 'passed' &&
-          typeof receipt.plan === 'string' && receipt.plan === group.plan) return []
-    } catch { /* Interrupted or failed publication remains a negative. */ }
-    return [{ ...row, status: 'failed' }]
+    const readTerminal = file => {
+      try { return plain(file) }
+      catch { return undefined /* Interrupted or failed publication remains a negative. */ }
+    }
+    const receipt = readTerminal(path.join(row.run, 'receipt.json'))
+    const group = readTerminal(path.join(path.dirname(row.run), 'group-linux.json'))
+    if (row.status === 'passed' && receipt?.status === 'passed' && receipt.exit === 0 && group?.status === 'passed' &&
+        typeof receipt.plan === 'string' && receipt.plan === group.plan) return []
+    // Repairs must begin after outer failure too, not merely after the green
+    // leaf. Keep the row's negative even when either terminal is unavailable.
+    const times = [receipt?.completedAt, group?.completedAt].filter(time => time !== undefined)
+    if (times.some(time => !Number.isSafeInteger(time) || time <= 0 || time > Date.now()))
+      throw new Error('定向检查外层终态时间无效。')
+    return [{ ...row, status: row.status === 'passed' ? 'failed' : row.status,
+      completedAt: Math.max(row.completedAt, ...times) }]
   })
 }

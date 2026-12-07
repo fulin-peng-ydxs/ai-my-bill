@@ -7,7 +7,6 @@ import { resultsDirectory, executeGroup, reconcile, archiveGroup,runCommand, reg
 import { requestedScope, requireJobs } from './lib/ios-ci.mjs'
 import { localGate } from './lib/ios-local-gate.mjs'
 import { errorMessage } from './lib/ios-errors.mjs'
-import { registryDocumentation } from './lib/ios-ci-docs.mjs'
 import { executeLocalGroup, rememberLocalResult } from './lib/ios-local-delivery.mjs'
 import { leaseArtifact, finishArtifact, releaseArtifact, registerResultBundles } from './lib/ios-artifacts.mjs'
 
@@ -28,10 +27,6 @@ const guardRemote = directory => {
 
 
 try {
-  if (args[0] === 'docs') {
-    if (args.length > 2 || (args[1] && args[1] !== '--write')) throw new Error('docs 仅接受 --write。')
-    console.log(JSON.stringify(registryDocumentation(root, args[1] === '--write', registry(root), remoteSuite)))
-  } else {
   const mode = args.shift(),
     options = {},
     explicit = args[0] && !args[0].startsWith('--') ? args.shift() : undefined
@@ -200,7 +195,6 @@ try {
     throw new Error(
       '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos|audit；register --results NEW_PATH --input REFERENCE_CI --from FULL_RESULT；assemble-final --results NEW_PATH --from COMPLETE_CI [--from OTHER_CI]；result --results PATH。'
     )
-  }
 } catch (error) {
   console.error(errorMessage(error))
   process.exitCode = 1

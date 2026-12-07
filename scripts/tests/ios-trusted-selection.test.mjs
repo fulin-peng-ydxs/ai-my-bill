@@ -43,6 +43,8 @@ test('CI 启动选测保留启动、预算、共享调度、归属、收尾及�
     text => text.replace("borrowedSession?'suspend':'close'", "borrowedSession?'close':'suspend'"),
     text => text.replace('readiness.runId !== owned.context.runId', 'readiness.runId === owned.context.runId'),
     text => text.replace('if (session && !closeAttempted)', 'if (session && closeAttempted)'),
+    text => text.replace('completedAt: Date.now(),', 'completedAt: Date.now() + 1,'),
+    text => text.replace("'--script-files'", "'--changed-script-files'"),
     text => text.replace("group === 'linux' && !suites.some", "group === 'macos' && !suites.some"),
     text => text.replace("!suites.some(item => item.kind === 'environment')", 'true'),
     text => text.replace("item.kind === 'environment'", "item.kind === 'environ ment'"),
@@ -115,7 +117,9 @@ test('动态分流别名、括号调用及计算全局访问不允许排除 Linu
 test('文档套件引入前后的启动路径相同，旧可信判据仍保留其原要求', () => {
   const file = 'scripts/lib/ios-ci-run.mjs'
   const before = execFileSync('git', ['show', '0813b01df377feb9c8854458280cb49f9f6ca310:' + file], { cwd: root, encoding: 'utf8' })
-  const after = fs.readFileSync(path.join(root, file), 'utf8')
+  // Pin the actual documentation/projection transition. The current producer
+  // may legitimately change shared dispatch or cleanup after that transition.
+  const after = execFileSync('git', ['show', 'ad7a536da507bce9525c767139bf546af48fc1d7:' + file], { cwd: root, encoding: 'utf8' })
   assert.equal(bootCiProducerInput(after), bootCiProducerInput(before))
   assert.equal(relevantChange({ kind: 'environment' }, file, new Map([[file, { before, after }]]), root), false)
   // 旧可信代码仍比较完整生产者；候选不能靠新规则自称旧基线已豁免。

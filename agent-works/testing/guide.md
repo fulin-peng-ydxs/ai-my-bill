@@ -162,7 +162,7 @@ npm run ci:ios-app -- register --results "$IOS_NEW_RESULTS" \
 
 ## 统一套件、按需 CI 与最终验收
 
-套件与影响路径唯一登记在 [ios-ci.json](../../config/ios-ci.json)，下方清单由机器生成。选择、输入及结果机制见[CI 专题](../architecture/ci-verification.md)；实际名单以 `list/plan/status:local` 为准。新增普通测试由既有入口发现，不手写第二份套件表。
+套件与影响路径唯一登记在 [ios-ci.json](../../config/ios-ci.json)。选择、输入及结果机制见[CI 专题](../architecture/ci-verification.md)；实际名单以 `list/plan/status:local` 为准。新增普通测试由既有入口发现，不手写第二份套件表。
 
 | 范围 | 选择与使用 |
 | --- | --- |
@@ -220,7 +220,7 @@ setup 仅安装本仓库受管 hooks、保留原 hooks，不改全局 Git；用 
 | 时点 | 执行动作 |
 | --- | --- |
 | 开发 | 单文件/单用例/小场景；保存文件、启动服务不自动全跑 |
-| pre-commit | 轻量核验暂存登记与生成文档，串联原 hook，不启动原生专项；允许保存待验提交 |
+| pre-commit | 轻量校验暂存配置的合法性及固定完整范围下限，串联原 hook，不启动原生专项；允许保存待验提交 |
 | post-commit | 更新本提交待验清单，不运行测试/原生工具链，不把待验记通过 |
 | status:local | 只核对有效签名深核缓存；缓存缺失或失效显示尚未核对，不扫描全部历史、不执行测试，不把未知状态判为漏测 |
 | verify:local | 显式核对并补缺失/失效专项；复用当前有效深核缓存，无缓存时只核对所需范围。UI 部分有效时分别列业务缺项与准备缺项，不自动重跑整套；完成后准备推送快验。同提交重新签发记录时，只刷新匹配当前 head 的已有 PR 元数据 |
@@ -251,7 +251,8 @@ gh workflow run local-evidence.yml --ref codex/offline-ios-app -f pr_number="$PR
 ```
 
 ```bash
-npm run ci:ios-app -- docs             # 检查生成区；更新时显式追加 --write
+npm run ci:ios-app -- check            # 校验配置合法性和固定完整范围下限
+npm run ci:ios-app -- list             # 查询当前套件及能力
 npm run ci:ios-app -- plan change --base "$(git rev-parse HEAD^)"
 # 使用本次 plan 输出的 directory；只运行计划中实际存在的组
 npm run ci:ios-app -- run --results "$IOS_CI_RESULTS" --group linux
@@ -264,7 +265,7 @@ change 使用已核实完整 base SHA，head 为当前检出提交；本地规�
 
 `simulator-boot` 按启动可达路径选测，并以同一投影绑定证据输入；仅文档等 Linux 叶子变化不要求启动模拟器。共享启动/超时/进程、会话归属、取消或收尾变化以及无法判定的分流仍保留检查。回归见 [可信选测](../../scripts/tests/ios-trusted-selection.test.mjs)及[输入测量](../../scripts/tests/ios-measurement.test.mjs)。旧证据不自动升级，可信基线仍要求的门禁不得由候选自行豁免；`ciBootScope=2` 在可信基线生效前，旧基线的完整生产者判据继续进入本地待验及签发范围。
 
-仓库根目录与 agent-works 下的普通说明文档仅选 Linux 的 `documents`、secret 和工作流静态检查；DESIGN 另选 `design-contract`，不连带构建、覆盖率或完整工具回归。`documents` 检查根目录及 architecture/testing 正文、本轮其他未归档 Markdown 的仓库引用/锚点、套件生成区，并运行指南命令、可信依赖说明及制品引用保护这三项定向契约；外部链接和私有制品不联网或读盘验证。事实、有效约束及职责编排仍需审查。实现见 [ios-document-checks.mjs](../../scripts/lib/ios-document-checks.mjs)，可用 `plan documents` 或 `plan design-contract` 后按上述 run/result 入口验证。
+仓库根目录与 agent-works 下的普通说明文档仅选 Linux 的 `documents`、secret 和工作流静态检查；DESIGN 另选 `design-contract`，不连带构建、覆盖率或完整工具回归。`documents` 检查根目录及 architecture/testing 正文、本轮其他未归档 Markdown 的仓库引用/锚点，并校验当前套件配置及运行指南命令、可信依赖说明及制品引用保护这三项定向契约；外部链接和私有制品不联网或读盘验证。事实、有效约束及职责编排仍需审查。实现见 [ios-document-checks.mjs](../../scripts/lib/ios-document-checks.mjs)，可用 `plan documents` 或 `plan design-contract` 后按上述 run/result 入口验证。
 
 `ciCheckScope=2/3` 保留以下细分，固定 `scripts/common/app/final` 的能力下限不变：
 
@@ -284,98 +285,6 @@ result 必须对账计划、实际套件/用例、阶段、原始日志、平台
 App 覆盖率随同次全量测试采集，原件及当前源码清单、计数和映射必须完整；真实零覆盖保留，整轮无执行点不能伪装 100%，目前不设虚构百分比门槛。不同平台不共用结论。原始公共来源可在同计划同平台重读后复用，不共享设备业务阶段。
 
 套件登记/分流改变时，定向核对 ios-ci、ios-delivery、ios-retired-styles、ios-scope 和 ios-verification 的实际消费断言；预期由契约确定，不由被测登记动态生成或放宽成子集。进程协议回归覆盖正常/短宽限取消、监听失效必须失败、嵌套/补偿及外层先强杀、故障注入仅命中目标阶段、归属隔离与快照失败；就绪后取消，以独立单调截止避免等待执行超时冒充取消，主因和清理异常同时保留，生产预算不变。工具回归不证明真实模拟器或页面通过。
-
-### 生成套件清单
-
-下列区块由 `npm run ci:ios-app -- docs --write` 更新，普通 docs、pre-commit 及远端规划检查实际版本；不手工维护生成区；生成器不自动暂存，核对后随登记提交，不把表存在当作路径覆盖已完备。
-
-<!-- ios-ci-registry:start -->
-变更固定基础：secrets, workflow-quality；F 仅用于尚未命中已知专项的运行期源码。路径先命中下表，再由可信差异分析排除普通 TS 的局部纯类型变化（AST 识别的导出契约及默认赋值导出保守保留）、按 Swift 用例及共享辅助的实际依赖细分；未知或无法解析时保守保留。这些运行期细分不取消常规检查；App 工程/测试与工具平台/模块另按 ciCheckScope 细分，固定完整范围不变。
-
-| 套件 | 能力 | 执行环境 | 固定范围 | 影响规则 |
-| --- | --- | --- | --- | --- |
-| secrets | 仓库 secret 检查 | linux；本地/远端常规 | common, scripts, app, final | 显式选择 |
-| scripts | 验证工具回归 | linux；本地/远端常规 | scripts | R1<br>R23<br>R24 |
-| simulator-boot | 独立模拟器启动与关闭，不编译或验收 App | macos；仅本地按变更 | 单套件/按变更 | R2 |
-| scripts-macos | macOS 编排与隔离回归 | macos；本地/远端常规 | scripts | R1<br>R23<br>R24 |
-| app-common | App 单测、类型、随包构建与资源门禁 | linux；本地/远端常规 | common, app, final | R3<br>R23 |
-| app-tests | 测试专属改动：类型、全部 App 单测及同次覆盖率 | linux；本地/远端常规 | 单套件/按变更 | 测试专属细分 |
-| native-build | macOS 专项工具回归与未签名 iPhone Release 构建 | macos；本地/远端常规 | common, app, final | R4 |
-| native-sqlite | 原生 SQLite、升级、文件快照与桥接集成 | macos；仅本地按变更 | app, final | R4<br>R5<br>R6 |
-| touch | 完整原页面触摸与 SQLite 回读 | macos；本地按需/最终 | final | 显式选择 |
-| dependency-audit | App npm 与 Swift 锁定依赖 OSV 审计 | linux；本地/远端常规 | common, final | R16 |
-| ui-entry | 复用原生局部场景 entry-cycle | macos；仅本地按变更 | 单套件/按变更 | R7<br>R9<br>R15 |
-| ui-personal | 复用原生局部场景 personal-cycle | macos；仅本地按变更 | 单套件/按变更 | R7<br>R10<br>R15 |
-| ui-lifecycle | 复用原生局部场景 lifecycle-cycle | macos；仅本地按变更 | 单套件/按变更 | R11<br>R15 |
-| ui-query | 复用原生局部场景 query-cycle | macos；仅本地按变更 | 单套件/按变更 | R8<br>R12<br>R15 |
-| ui-query-input | 复用原生局部场景 query-input | macos；仅本地按变更 | 单套件/按变更 | R12<br>R15 |
-| ui-reports | 复用原生局部场景 report-cycle | macos；仅本地按变更 | 单套件/按变更 | R8<br>R13<br>R15 |
-| ui-merge | 复用原生局部场景 merge-cycle | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-paging | 复用原生局部场景 paging-merge | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-unit-paging | 复用原生局部场景 paging-disable | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-dictionary-0 | 原字典单用例 test00EightOriginalEntries | macos；仅本地按变更 | 单套件/按变更 | R6<br>R14<br>R15 |
-| ui-dictionary-1 | 原字典单用例 test01CreateProduct | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-dictionary-2 | 原字典单用例 test02RenameProduct | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-dictionary-3 | 原字典单用例 test03CreateCategory | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-dictionary-4 | 原字典单用例 test04CreateUnit | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-dictionary-5 | 原字典单用例 test05CreateFunding | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-dictionary-6 | 原字典单用例 test06DisableCandidates | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-dictionary-7 | 原字典单用例 test07RestoreCandidates | macos；仅本地按变更 | 单套件/按变更 | R14<br>R15 |
-| ui-report-dimensions | 九类支出、五类收入及质量线索的原生排行下钻 | macos；仅本地按变更 | 单套件/按变更 | R8<br>R13<br>R15<br>R17 |
-| ui-data-management | CSV 文件、加密备份、恢复拒绝/确认与清空后的外部恢复 | macos；仅本地按变更 | 单套件/按变更 | R15<br>R18 |
-| ui-ios-interaction | 原生横竖屏中文/数字键盘、日期与候选、保存可达和返回草稿 | macos；仅本地按变更 | 单套件/按变更 | R15<br>R19 |
-| recovery | 原生迁移三阶段成对中断恢复 | macos；仅本地按变更 | 单套件/按变更 | R21 |
-| scale-10000 | 10000 条独立 Release 模拟器原生、页面、冷启动与组合内存观测及性能退化判定 | macos；本地按需/最终 | final | R7<br>R8<br>R9<br>R12<br>R13<br>R15<br>R17<br>R20<br>R24 |
-| scale-100000 | 100000 条独立 Release 模拟器原生、页面、冷启动与组合内存观测及性能退化判定 | macos；本地按需/最终 | final | R7<br>R8<br>R9<br>R12<br>R13<br>R15<br>R17<br>R20<br>R24 |
-| install-gate | 可信手动输入：完整工程候选、签名检查与两种规模真机报告汇总 | macos；本地按需/最终 | 单套件/按变更 | 显式选择 |
-| workflow-quality | 固定 actionlint 全部工作流语法与表达式检查 | linux；本地/远端常规 | common, scripts, app, final | 显式选择 |
-| secrets-history | 显式固定 Gitleaks 全部已获取 Git 历史扫描 | linux；本地/远端常规 | final | 显式选择 |
-| ui-recovery-snapshot | 内部快照恢复 | macos；仅本地按变更 | 单套件/按变更 | R22 |
-| ui-recovery-startup | 启动失败恢复 | macos；仅本地按变更 | 单套件/按变更 | R22 |
-| documents | 文档引用、锚点、登记生成区及指南/制品保护定向契约 | linux；本地/远端常规 | 单套件/按变更 | R25<br>R27 |
-| design-contract | DESIGN 页面与组件登记的定向契约，不构建 App | linux；本地/远端常规 | 单套件/按变更 | R26<br>R27 |
-| app-engineering | 按变更的 App 工程：全单测/覆盖率、类型/生产及探针构建、资源与退役门禁 | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-app-boundaries | Linux 工具模块：app-boundaries | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-resources | Linux 工具模块：resources | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-dependencies | Linux 工具模块：dependencies | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-planning | Linux 工具模块：planning | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-evidence | Linux 工具模块：evidence | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-processes | Linux 工具模块：processes | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-artifacts | Linux 工具模块：artifacts | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-release | Linux 工具模块：release | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-| tools-scenarios | Linux 工具模块：scenarios | linux；本地/远端常规 | 单套件/按变更 | 按变更消费者细分 |
-
-| 规则 | 路径 | 排除 | 命中套件 |
-| --- | --- | --- | --- |
-| R1 | scripts/**, .github/**, .githooks/**, config/ios-ci.json, package.json, .nvmrc, agent-works/testing/**, config/ios-security-exceptions.json, config/ios-measurement-v1.json | agent-works/testing/**/*.[mM][dD] | scripts, scripts-macos |
-| R2 | scripts/lib/ios-processes.mjs, scripts/lib/ios-process-scope.mjs, scripts/lib/ios-process-launch.sh, scripts/lib/ios-process-launch.mjs, scripts/ios-app.mjs, scripts/lib/ios-app-full.sh, scripts/lib/ios-host-diagnostics.py, scripts/lib/ios-simctl.mjs, scripts/lib/ios-simctl-sync.mjs, scripts/lib/ios-boot-proof.mjs, scripts/lib/ios-ci-run.mjs | 无 | simulator-boot |
-| R3 | app/** | 无 | app-common |
-| R4 | app/package*.json, app/**/Package.resolved, app/capacitor.config.ts, app/ios/**, scripts/normalize-capacitor-spm.mjs, scripts/ios-storage-policy.mjs, scripts/toolchain.sh | **/*.spec.ts | native-build, native-sqlite |
-| R5 | app/data/**, app/src/data/**, app/src/platform/**, app/native-tests/**, app/test-support/**, app/src/app/**, app/src/router/** | **/*.spec.ts | native-sqlite |
-| R6 | app/index.html, app/src/main.ts, app/src/App.vue, app/src/stores/bootstrap.ts | 无 | native-sqlite, ui-dictionary-0 |
-| R7 | app/src/components/ProductCombobox.vue, app/src/components/NameSuggestionCombobox.vue | **/*.spec.ts, **/*.d.ts | ui-entry, ui-personal, scale-10000, scale-100000 |
-| R8 | app/src/components/DictionaryFilterPicker.vue | **/*.spec.ts, **/*.d.ts | ui-query, ui-reports, ui-report-dimensions, scale-10000, scale-100000 |
-| R9 | app/src/views/EntryView*, app/src/views/Expense*, app/src/views/Income*, app/src/components/entry*, app/src/components/ExpenseEntryForm.vue, app/src/components/IncomeEntryForm.vue, app/src/components/Entry*.vue, app/src/components/AmountField.vue, app/src/api/expenses.ts, app/src/api/incomes.ts, app/src/api/localEntries.ts | **/*.spec.ts, **/*.d.ts | ui-entry, scale-10000, scale-100000 |
-| R10 | app/src/views/ProfileView*, app/src/stores/preferences*, app/src/components/*Template*, app/src/components/*Draft*, app/src/views/LedgerEntryPreferenceView.vue, app/src/components/DailyEntryPicker.vue, app/src/stores/theme.ts, app/src/components/ExpenseEntryForm.vue, app/src/components/IncomeEntryForm.vue, app/src/api/preferences.ts, app/src/api/dailyTemplates.ts | **/*.spec.ts | ui-personal |
-| R11 | app/src/views/Adjustment*, app/src/views/Recycle*, app/src/components/Adjustment*.vue, app/src/components/Recycle*.vue, app/src/components/ExpenseAdjustment*.vue, app/src/views/LedgerView.vue, app/src/components/LedgerContextActions.vue, app/src/api/expenseAdjustments.ts, app/src/api/ledgerLifecycle.ts | **/*.spec.ts | ui-lifecycle |
-| R12 | app/src/views/LedgerView*, app/src/components/Filter*, app/src/components/*Search*, app/src/components/GlobalLedgerSearch.vue, app/src/api/ledgerEntries.ts, app/src/components/LedgerContextActions.vue, app/src/components/LedgerListItem.vue | **/*.spec.ts, **/*.d.ts | ui-query, ui-query-input, scale-10000, scale-100000 |
-| R13 | app/src/views/Report*, app/test-support/report*, app/src/components/Report*.vue, app/src/api/reports.ts | **/*.spec.ts, **/*.d.ts | ui-reports, ui-report-dimensions, scale-10000, scale-100000 |
-| R14 | app/src/views/me/dictionaries/**, app/src/components/Dictionary*, app/src/api/dictionaries.ts | **/*.spec.ts, app/src/components/DictionaryFilterPicker.vue | ui-merge, ui-paging, ui-unit-paging, ui-dictionary-0, ui-dictionary-1, ui-dictionary-2, ui-dictionary-3, ui-dictionary-4, ui-dictionary-5, ui-dictionary-6, ui-dictionary-7 |
-| R15 | app/src/App.vue, app/src/components/AppShell.vue, app/src/components/AppDialog.vue, app/src/components/BottomNavigation.vue, app/src/components/ScrollRegion.vue, app/src/components/CompactSelect.vue, app/src/components/DateTimeControl.vue, app/src/components/DictionaryPicker.vue, app/src/components/FundingChannelPicker.vue, app/src/components/UnsavedChangesDialog.vue, app/src/styles/**, app/ios/App/UITests/**, app/ios/App/NativeTests/OwnedSimulatorTestContext.swift, app/src/components/AppStateBlock.vue, app/src/components/AppAsyncRegion.vue, app/src/components/AppRequestError.vue, app/src/components/CachedPageView.vue, app/src/components/AppToast.vue, app/src/components/ComboboxField.vue, app/src/components/DictionaryCombobox.vue, app/src/components/AnchoredDropdown.vue, app/src/components/PageWorkspace.vue, app/src/components/AppDrawer.vue, app/src/components/FormField.vue | **/*.spec.ts, **/*.d.ts | ui-entry, ui-personal, ui-lifecycle, ui-query, ui-query-input, ui-reports, ui-merge, ui-paging, ui-unit-paging, ui-dictionary-0, ui-dictionary-1, ui-dictionary-2, ui-dictionary-3, ui-dictionary-4, ui-dictionary-5, ui-dictionary-6, ui-dictionary-7, ui-report-dimensions, ui-data-management, ui-ios-interaction, scale-10000, scale-100000 |
-| R16 | app/package*.json, app/**/Package.resolved, scripts/lib/ios-audit.mjs | 无 | dependency-audit |
-| R17 | app/src/data/reports/**, app/test-support/dimensionReport*, app/src/composables/useReportData* | **/*.spec.ts, **/*.d.ts | ui-report-dimensions, scale-10000, scale-100000 |
-| R18 | app/src/data/management/**, app/src/components/DataManagementActions.vue, app/src/components/DataExportAction.vue, app/src/api/exports.ts, app/src/platform/ledgerTransfers.ts, app/src/platform/backupLifecycle.ts, app/src/views/ProfileView.vue, app/src/stores/bootstrap.ts, app/src/components/SettingsGroup.vue, app/ios/App/App/LedgerDataFiles.swift, app/ios/App/App/LedgerFilesPlugin.swift, app/ios/App/App/Info.plist, app/src/data/entries/querySql.ts, app/src/data/ledgerDatabase.ts, app/src/components/LedgerRecoveryDialog.vue, app/src/platform/recoveryState.ts | **/*.spec.ts | ui-data-management |
-| R19 | app/src/platform/textScale*, app/src/composables/useKeyboardViewport*, app/src/components/AppShell.vue, app/src/components/PageWorkspace.vue, app/src/main.ts, app/ios/App/UITests/**, app/src/App.vue, app/src/components/EntrySaveBar.vue, app/src/components/BottomNavigation.vue, app/ios/App/App/LedgerFilesPlugin.swift, app/src/platform/appearance*, app/ios/App/App/LedgerAppearancePlugin.swift, app/src/components/AnchoredDropdown.vue | **/*.spec.ts | ui-ios-interaction |
-| R20 | app/src/data/**, app/src/domain/**, app/src/platform/**, app/native-tests/**, app/test-support/**, app/ios/**, app/package*.json, app/vitest.config.ts, app/src/main.ts, app/src/App.vue, scripts/lib/ios-scale*, scripts/lib/ios-capacity*, scripts/toolchain.sh, app/src/views/ReportView.vue, app/src/views/LedgerView.vue, app/src/components/Report*, app/src/stores/bootstrap.ts, app/src/api/**, app/src/composables/useReport*, app/src/composables/reportChartRuntime.ts, app/src/composables/useIncrementalLedgerQuery.ts | **/*.spec.ts, **/*.d.ts, app/src/api/generated/** | scale-10000, scale-100000 |
-| R21 | app/src/data/migrations/**, app/src/data/seed/**, app/src/data/management/**, app/src/data/ledgerDatabase.ts, app/src/platform/ledgerFiles*, app/ios/App/App/LedgerFilesPlugin.swift | **/*.spec.ts | recovery |
-| R22 | app/src/components/LedgerRecoveryDialog.vue, app/src/components/DataManagementActions.vue, app/src/platform/recoveryState.ts, app/src/platform/ledgerTransfers.ts, app/src/data/management/**, app/src/data/ledgerDatabase.ts, app/src/stores/bootstrap.ts, app/src/App.vue, app/ios/App/App/LedgerDataFiles.swift, app/ios/App/App/LedgerFilesPlugin.swift, app/src/components/AppShell.vue, app/src/components/AppDialog.vue, app/src/components/BottomNavigation.vue, app/src/components/ScrollRegion.vue, app/src/components/CompactSelect.vue, app/src/components/DateTimeControl.vue, app/src/components/DictionaryPicker.vue, app/src/components/FundingChannelPicker.vue, app/src/components/UnsavedChangesDialog.vue, app/src/styles/**, app/ios/App/UITests/**, app/ios/App/NativeTests/OwnedSimulatorTestContext.swift, app/src/components/AppStateBlock.vue, app/src/components/AppAsyncRegion.vue, app/src/components/AppRequestError.vue, app/src/components/CachedPageView.vue, app/src/components/AppToast.vue, app/src/components/ComboboxField.vue, app/src/components/DictionaryCombobox.vue, app/src/components/AnchoredDropdown.vue, app/src/components/PageWorkspace.vue, app/src/components/AppDrawer.vue, app/src/components/FormField.vue, app/src/composables/useDialogController.ts, app/src/composables/useKeyboardViewport.ts, app/src/components/AppOverlayContent.vue | **/*.spec.ts, **/*.d.ts | ui-recovery-snapshot, ui-recovery-startup |
-| R23 | config/ios-release.json, config/ios-release-baseline.json, scripts/ios-release.mjs, scripts/lib/ios-release.mjs | 无 | scripts, scripts-macos, app-common |
-| R24 | config/ios-simulator-performance.json, scripts/lib/ios-simulator-performance.mjs | 无 | scripts, scripts-macos, scale-10000, scale-100000 |
-| R25 | **/*.[mM][dD] | 无 | documents |
-| R26 | DESIGN.md | 无 | design-contract |
-| R27 | config/ios-ci.json, scripts/lib/ios-document-checks.mjs, scripts/lib/ios-ci-docs.mjs, scripts/tests/ios-artifact-initialization.test.mjs, scripts/tests/ios-measurement.test.mjs, scripts/tests/ios-artifacts.test.mjs, scripts/ios-document-checks.mjs | 无 | documents, design-contract |
-| F | app/src/** | **/*.spec.ts, **/*.d.ts, app/src/api/generated/** | native-sqlite, scale-10000, scale-100000 |
-<!-- ios-ci-registry:end -->
 
 ## 变更维护与验证
 
