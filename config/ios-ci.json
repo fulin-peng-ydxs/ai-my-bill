@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "ciBootScope": 2,
   "suites": {
     "secrets": {
       "kind": "secrets",

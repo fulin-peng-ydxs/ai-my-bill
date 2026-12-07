@@ -259,7 +259,7 @@ npm run ci:ios-app -- result --results "$IOS_CI_RESULTS"
 
 change 使用已核实完整 base SHA，head 为当前检出提交；本地规划同时包含未提交/新建/删除与改名双向路径。固定或单套件无需 base。远端手动 change 还须填写 base_revision；专用标签为 `ios-ci/<scripts|common|dependency-audit>/<唯一名称>` 或 `ios-ci/change/<完整base SHA>/<唯一名称>`，固定 SHA 后不重写。普通测试不会创建标签或等待远端。
 
-`simulator-boot` 按启动可达路径选测，并以同一投影绑定证据输入；仅文档等 Linux 叶子变化不要求启动模拟器。共享启动/超时/进程、会话归属、取消或收尾变化以及无法判定的分流仍保留检查。回归见 [可信选测](../../scripts/tests/ios-trusted-selection.test.mjs)及[输入测量](../../scripts/tests/ios-measurement.test.mjs)。旧证据不自动升级，可信基线仍要求的门禁不得由候选自行豁免。
+`simulator-boot` 按启动可达路径选测，并以同一投影绑定证据输入；仅文档等 Linux 叶子变化不要求启动模拟器。共享启动/超时/进程、会话归属、取消或收尾变化以及无法判定的分流仍保留检查。回归见 [可信选测](../../scripts/tests/ios-trusted-selection.test.mjs)及[输入测量](../../scripts/tests/ios-measurement.test.mjs)。旧证据不自动升级，可信基线仍要求的门禁不得由候选自行豁免；`ciBootScope=2` 在可信基线生效前，旧基线的完整生产者判据继续进入本地待验及签发范围。
 
 仓库根目录与 agent-works 下的普通说明文档仅选 Linux 的 `documents`、secret 和工作流静态检查；DESIGN 另选 `design-contract`，不连带构建、覆盖率或完整工具回归。`documents` 检查根目录及 architecture/testing 正文、本轮其他未归档 Markdown 的仓库引用/锚点、套件生成区，并运行指南命令、可信依赖说明及制品引用保护这三项定向契约；外部链接和私有制品不联网或读盘验证。事实、有效约束及职责编排仍需审查。实现见 [ios-document-checks.mjs](../../scripts/lib/ios-document-checks.mjs)，可用 `plan documents` 或 `plan design-contract` 后按上述 run/result 入口验证。
 

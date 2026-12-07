@@ -61,6 +61,8 @@ export function registry(root, document) {
   const r = document ?? JSON.parse(fs.readFileSync(path.join(root, registryPath), 'utf8'))
   if (r.schema !== 1 || !r.suites || !r.profiles || !Array.isArray(r.rules))
     throw new Error('CI 登记结构无效。')
+  if (r.ciBootScope !== undefined && ![1, 2].includes(r.ciBootScope))
+    throw new Error('CI 启动投影版本无效。')
   scriptSkipPolicy(r)
   const names = Object.keys(r.suites)
   const validateNames = (values) => {
@@ -256,7 +258,7 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
       if (hits.length)
         for (const name of rule.suites) {
           const relevant = remoteSuite(r.suites[name]) && r.suites[name].mode !== 'ios-build'
-            ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root, dependencies))
+            ? hits : hits.filter(file => !retired.has(file) && relevantChange(r.suites[name], file, changes, root, dependencies, r.ciBootScope ?? 1))
           if (!relevant.length) continue
           chosen.add(name)
           reasons[name] = [...new Set([...(reasons[name] ?? []), ...relevant])]
@@ -271,7 +273,7 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
         rule.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(rule.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
       if (!known && fallback.paths.some(pattern=>path.matchesGlob(file,pattern)) && !(fallback.exclude ?? []).some(pattern=>path.matchesGlob(file,pattern)))
         for (const name of fallback.suites) {
-          if (!remoteSuite(r.suites[name]) && (retired.has(file) || !relevantChange(r.suites[name], file, changes, root))) continue
+          if (!remoteSuite(r.suites[name]) && (retired.has(file) || !relevantChange(r.suites[name], file, changes, root, dependencies, r.ciBootScope ?? 1))) continue
           chosen.add(name);reasons[name]=[...(reasons[name] ?? []),'unknown:'+file]
         }
     }

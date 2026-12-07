@@ -80,6 +80,22 @@ test('CI 启动可信基线要求取并集，候选删除启动规则不能免�
   assert.ok(requiredLocalFromPolicies(head, base, [file], changes(startup), root).some(s => s.name === 'simulator-boot'))
 })
 
+test('启动投影升级按基线能力分别判定，旧基线要求进入本地签发范围', () => {
+  const current = registry(root), legacy = structuredClone(current), file = 'scripts/lib/ios-ci-run.mjs'
+  delete legacy.ciBootScope
+  const before = fs.readFileSync(path.join(root, file), 'utf8')
+  const after = before.replace('documentTestArgs()', 'documentTestArgs({ changed: true })')
+  const changes = new Map([[file, { before, after }]])
+  const needed = (base, head) => requiredLocalFromPolicies(base, head, [file], changes, root).some(s => s.name === 'simulator-boot')
+  assert.equal(needed(current, current), false)
+  assert.equal(needed(legacy, current), true, '候选能力标记不能豁免旧基线')
+  assert.equal(needed(current, legacy), true, '策略回退同样不能静默丢掉要求')
+  const explicit = structuredClone(legacy); explicit.ciBootScope = 1
+  assert.equal(needed(explicit, current), true)
+  const malformed = structuredClone(current); malformed.ciBootScope = 99
+  assert.throws(() => registry(root, malformed), /启动投影版本/)
+})
+
 test('动态分流别名、括号调用及计算全局访问不允许排除 Linux 叶子', () => {
   const source = fs.readFileSync(path.join(root, 'scripts/lib/ios-ci-run.mjs'), 'utf8')
   for (const setup of ['(eval)("unknown routing");',
