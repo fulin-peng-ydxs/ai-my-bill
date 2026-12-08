@@ -2470,6 +2470,47 @@ test('CI 关闭标记失败仍读取登记组并先清理内层，保留失败�
   }
 })
 
+test('CI 快照、关闭、登记读取与收尾同时失败时逐项保留，重复强杀不重复登记异常', () => {
+  const originalSpawn = childProcess.spawnSync, originalKill = process.kill
+  const originalTimer = globalThis.setTimeout
+  const snapshot = new Error('controlled snapshot timeout')
+  const seal = new Error('controlled seal write failure')
+  const groups = new Error('controlled groups read failure')
+  const finalization = new Error('controlled scope finish failure')
+  const signals = [], callbacks = []
+  let retained
+  try {
+    childProcess.spawnSync = () => ({ error: snapshot, status: null })
+    syncBuiltinESMExports()
+    process.kill = (pid, signal) => { signals.push([pid, signal]); return true }
+    globalThis.setTimeout = (callback) => { callbacks.push(callback); return undefined }
+    const cleanup = processCleanup(200301, { graceMs: 500, scope: {
+      seal() { throw seal },
+      groups() { throw groups },
+      finish(error) { retained = error; throw finalization }
+    } })
+    cleanup.stop()
+    callbacks[0]()
+    assert.throws(() => cleanup.finish(), error => {
+      assert.ok(error instanceof AggregateError)
+      assert.equal(error.errors.length, 4)
+      assert.equal(error.errors[0].cause, snapshot)
+      assert.deepEqual(error.errors.slice(1), [seal, groups, finalization])
+      return true
+    })
+    assert.equal(retained.errors.length, 3, '登记收尾接收此前全部失败，保留失败状态')
+    const completed = signals.length
+    callbacks[0]()
+    cleanup.finish()
+    assert.equal(signals.length, completed, '收尾失败后旧回调也不能再次清理')
+  } finally {
+    childProcess.spawnSync = originalSpawn
+    syncBuiltinESMExports()
+    process.kill = originalKill
+    globalThis.setTimeout = originalTimer
+  }
+})
+
 test('CI 共享清理器不延长重复停止的宽限，完成后旧回调失效，进程树读取失败不伪报成功', (t) => {
   const p = fixture(t), ps = p.write('bin/'+(process.platform==='darwin'?'python3':'ps'), '#!/bin/sh\nexit 1\n')
   fs.chmodSync(ps, 0o755)
