@@ -250,7 +250,8 @@ final class DictionaryTouchTests: XCTestCase {
         for orientation in [UIDeviceOrientation.portrait,.landscapeLeft] {
             if XCUIDevice.shared.orientation != orientation { XCUIDevice.shared.orientation = orientation }
             let rotated = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-                let size = self.app.windows.firstMatch.frame.size
+                let size = self.app.frame.size
+                guard size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0 else { return false }
                 return orientation == .portrait ? size.height > size.width : size.width > size.height
             },object:nil)
             XCTAssertEqual(XCTWaiter.wait(for:[rotated],timeout:3),.completed,"实际 App 未切换到目标方向")
@@ -359,7 +360,10 @@ final class DictionaryTouchTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         tap("收入")
         let initialCategory = app.staticTexts.matching(NSPredicate(format:"label == %@","收入分类")).firstMatch
-        if !initialCategory.exists || !initialCategory.isHittable { tap("分类") }
+        if !initialCategory.exists || !initialCategory.isHittable {
+            let selectedSummary = app.staticTexts.matching(NSPredicate(format:"label == %@","其他收入")).firstMatch
+            tap(selectedSummary.exists && selectedSummary.isHittable ? "其他收入" : "请选择分类")
+        }
         // 空基线单例自行建立替换前置；组合中已有该值时不重复前一例的操作。
         let initial = app.staticTexts.matching(NSPredicate(format:"label == %@","其他收入")).firstMatch
         if !initial.exists {
@@ -370,12 +374,13 @@ final class DictionaryTouchTests: XCTestCase {
         }
         XCUIDevice.shared.orientation = .landscapeLeft
         let rotated = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-            self.app.windows.firstMatch.frame.width > self.app.windows.firstMatch.frame.height
+            let size = self.app.frame.size
+            return size.width.isFinite && size.height.isFinite && size.height > 0 && size.width > size.height
         },object:nil)
         XCTAssertEqual(XCTWaiter.wait(for:[rotated],timeout:3),.completed)
         tap("收入")
         let category = app.staticTexts.matching(NSPredicate(format:"label == %@","收入分类")).firstMatch
-        if !category.exists || !category.isHittable { tap("分类") }
+        if !category.exists || !category.isHittable { tap("其他收入") }
         let input = entryField("income-category","收入分类")
         expectValue(input,"其他收入")
         // WebKit 的 hittable 可包含被固定保存栏覆盖的字段；先把命中中心带入正文。
