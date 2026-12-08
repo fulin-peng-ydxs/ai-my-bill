@@ -480,6 +480,8 @@ test('iOS 搜索触摸等待完整键盘并处理首次引导，不作废其他�
 test('iOS 候选日期在真实键盘就绪后输入并精确回读',()=>{
   const swift=fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift',import.meta.url),'utf8')
   const body=swift.slice(swift.indexOf('func test52IosCandidatesAndDate()'),swift.indexOf('func test53IosLandscapeCandidates()'))
+  assert.match(body,/if !category.exists \|\| !category.isHittable \{ tap\("请选择分类"\) \}/)
+  assert.doesNotMatch(body,/tap\("分类"\)/,'紧凑折叠项按实际摘要定位，不寻找隐藏标题')
   assert.match(body,/if !app.keyboards.firstMatch.exists \{\s*search.coordinate[\s\S]*XCTAssertTrue\(app.keyboards.firstMatch.waitForExistence\(timeout:3\)\)[\s\S]*app.typeText\("其他"\)[\s\S]*expectValue\(search,"其他"\)[\s\S]*tap\("其他收入"\)/)
 })
 

@@ -322,7 +322,8 @@ final class DictionaryTouchTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         tap("收入")
         let category = app.staticTexts.matching(NSPredicate(format:"label == %@","收入分类")).firstMatch
-        if !category.exists || !category.isHittable { tap("分类") }
+        // 受管空基线的紧凑折叠项显示摘要，隐藏标题不能作为截图定位目标。
+        if !category.exists || !category.isHittable { tap("请选择分类") }
         tap("收入分类")
         tap("搜索或新增")
         let search = entryField("income-category-search","搜索收入分类")
