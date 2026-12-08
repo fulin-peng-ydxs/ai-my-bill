@@ -27,7 +27,7 @@ import {
   requiredLocalFromPolicies,
   remoteSuite
 } from '../lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
+import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult, assertRegisteredUiTarget,
   aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence, prepareDependencies, archiveGroup } from '../lib/ios-ci-run.mjs'
 import { suiteGroupFile } from '../lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
@@ -39,6 +39,7 @@ import { processCleanup, finishCleanup, descendantGroups, spawnManaged } from '.
 import { commandScope } from '../lib/ios-process-scope.mjs'
 import { resolveSimctl } from '../lib/ios-simctl.mjs'
 import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
+import { selection } from '../lib/ios-debug.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 import { documentReferences, markdownAnchors, documentChecks, documentCases, assertDocumentCases, assertDesignReport } from '../lib/ios-document-checks.mjs'
 import { verifyReadiness } from '../lib/ios-push-readiness.mjs'
@@ -4738,4 +4739,19 @@ test('取消后的迟到超时回调不能覆盖先发生的取消，生产执�
   lateTimeout() // Model an already queued callback, without shortening any execution timer.
   const error=await outcome,primary=error instanceof AggregateError?error.errors[0]:error
   assert.equal(primary.code,'IOS_CANCELLED')
+})
+
+// Registration validates a whole selector, never a union of successful cases.
+test('UI 原件登记保留完整选择、终态与原始时间边界', () => {
+  const suite = registry(repository).suites['ui-ios-interaction']
+  const now = Date.now()
+  const valid = { scope: 'partial', status: 'passed', startedAt: now - 20, completedAt: now - 10,
+    requested: { kind: 'scenario', name: suite.scenario },
+    executedCases: selection('--scenario', suite.scenario, []).cases }
+  assert.doesNotThrow(() => assertRegisteredUiTarget(suite, valid, valid.startedAt))
+  for (const delta of [{ status: 'failed' }, { cancelled: true }, { failure: {} },
+    { completedAt: undefined }, { completedAt: now - 30 }, { executedCases: valid.executedCases.slice(1) },
+    { requested: { kind: 'scenario', name: 'keyboard-ready' } }])
+    assert.throws(() => assertRegisteredUiTarget(suite, { ...valid, ...delta }, valid.startedAt))
+  assert.throws(() => assertRegisteredUiTarget({ kind: 'scenario', scenario: suite.scenario }, valid, valid.startedAt))
 })

@@ -76,7 +76,7 @@ try {
     useArtifact(directory, true)
     registerFullResult(root, directory, options['--input'], options['--from'][0])
     rememberLocalResult(root, directory)
-    console.log('已复核并登记标准完整专项结果；未执行测试：' + directory)
+    console.log('已复核并登记标准专项原件；未执行测试：' + directory)
   } else if (mode === 'local-gate') {
     if (process.env.GITHUB_ACTIONS === 'true') throw new Error('本地专项核验只能在可信本机执行。')
     if (!options['--results'] || !options['--input']) throw new Error('local-gate 必须提供 --results 与证据清单 --input。')
@@ -193,7 +193,7 @@ try {
     }
   } else
     throw new Error(
-      '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos|audit；register --results NEW_PATH --input REFERENCE_CI --from FULL_RESULT；assemble-final --results NEW_PATH --from COMPLETE_CI [--from OTHER_CI]；result --results PATH。'
+      '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos|audit；register --results NEW_PATH --input REFERENCE_CI --from STANDARD_RESULT；assemble-final --results NEW_PATH --from COMPLETE_CI [--from OTHER_CI]；result --results PATH。'
     )
 } catch (error) {
   console.error(errorMessage(error))

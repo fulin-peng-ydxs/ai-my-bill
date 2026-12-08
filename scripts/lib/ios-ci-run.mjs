@@ -484,6 +484,14 @@ function assertOriginalPartial(root,directory,receipt,result) {
   const originalRun = path.dirname(path.resolve(base,original.origin))
   if (!originalRun.startsWith(base+path.sep) || digest(validateLocalPartial(root,originalRun)) !== digest(result))
     throw new Error('局部归档结果与原始封存结果不一致。')
+  if (receipt.registration) {
+    const binding = receipt.registration
+    const attempt = read(path.join(base, 'ios-verification-state.json')).localAttempts?.[path.relative(root, originalRun)]
+    if (binding.schema !== 1 || binding.kind !== 'ui-original' || binding.run !== path.relative(root, originalRun) ||
+        binding.resultHash !== digest(result) || receipt.startedAt !== attempt?.measurement?.startedAt ||
+        receipt.completedAt !== result.completedAt)
+      throw new Error('UI 登记改变了原始来源或执行时间。')
+  }
   for (const report of receipt.reports.filter(r=>r.role==='primary')) {
     const source = path.resolve(base,report.origin)
     if (!source.startsWith(base+path.sep) || !plainFile(source).equals(plainFile(path.join(directory,report.path))))
@@ -1253,6 +1261,8 @@ export function registerFullResult(root, directory, referenceInput, proofInput) 
   const reference = resultsDirectory(root, referenceInput)
   const oldPlan = read(path.join(reference, 'ci-plan.json'))
   const proof = path.resolve(root, proofInput)
+  if (/^\.local\/ios\/tmp\/ai-agent\/ios-debug-[A-Za-z0-9]+\/run-[A-Za-z0-9]+$/.test(path.relative(root, proof)))
+    return registerUiResult(root, directory, oldPlan, proof)
   if (!/^\.local\/ios\/tmp\/ai-agent\/ios-full-[A-Za-z0-9]+$/.test(path.relative(root, proof)))
     throw new Error('完整原生原件不属于本项目。')
   const result = read(path.join(proof, 'result.json'))
@@ -1286,5 +1296,45 @@ export function registerFullResult(root, directory, referenceInput, proofInput) 
   fs.writeFileSync(path.join(directory, 'group-macos.json'), JSON.stringify({ schema: 1, plan: plan.id,
     status: 'passed', kind: 'registered-standard-result', startedAt: result.startedAt,
     completedAt: result.finishedAt, registeredAt: Date.now() }), { flag: 'wx', mode: 0o600 })
+  return plan
+}
+
+/** Only a complete registered UI selection can be adopted; partial unions cannot
+ * acquire suite status. Original seals, ownership, terminals and times remain authoritative.
+ */
+export function assertRegisteredUiTarget(suite, result, startedAt) {
+  if (suite?.kind !== 'ui' || result.scope !== 'partial' || result.status !== 'passed' ||
+      result.cancelled || result.failure || !Number.isSafeInteger(startedAt) ||
+      !Number.isSafeInteger(result.completedAt) || result.completedAt < startedAt)
+    throw new Error('UI 登记要求完整成功且已结束的原始场景。')
+  const kind = suite.case ? 'case' : 'scenario', target = suite.case ?? suite.scenario
+  if (result.requested?.kind !== kind || result.requested.name !== target ||
+      !isDeepStrictEqual(result.executedCases, selection('--' + kind, target, []).cases))
+    throw new Error('UI 登记不能拼接或替换实际用例。')
+}
+
+function registerUiResult(root, directory, plan, proof) {
+  if (plan.suites.length !== 1 || plan.suites[0].kind !== 'ui')
+    throw new Error('UI 登记参考计划必须只含一个 UI 套件。')
+  const suite = plan.suites[0]
+  assertPlan(root, plan)
+  const result = validateLocalPartial(root, proof)
+  const startedAt = read(path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json'))
+    .localAttempts[path.relative(root, proof)].measurement.startedAt
+  assertRegisteredUiTarget(suite, result, startedAt)
+  const receipt = { schema: 1, plan: plan.id, suite: suite.name, definition: digest(suite),
+    source: plan.source, platform: process.platform, node: process.version, measurementHost: measurementHost(),
+    status: 'passed', exit: 0, startedAt, completedAt: result.completedAt,
+    registration: { schema: 1, kind: 'ui-original', run: path.relative(root, proof), resultHash: digest(result) }, reports: [] }
+  const dest = path.join(directory, suite.name)
+  fs.mkdirSync(dest, { mode: 0o700 })
+  receipt.reports.push(...collectEvidence(root, dest, proof, 'primary'))
+  validateReports(root, dest, suite, receipt, plan)
+  // Never replace measurement times with registration time: later negatives must still win.
+  fs.writeFileSync(path.join(directory, 'ci-plan.json'), JSON.stringify(plan, null, 2), { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(path.join(dest, 'receipt.json'), JSON.stringify(receipt, null, 2), { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(path.join(directory, 'group-macos.json'), JSON.stringify({ schema: 1, plan: plan.id,
+    status: 'passed', kind: 'registered-standard-result', startedAt,
+    completedAt: result.completedAt, registeredAt: Date.now() }), { flag: 'wx', mode: 0o600 })
   return plan
 }

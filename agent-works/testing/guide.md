@@ -126,6 +126,8 @@ npm run check:ios-app:touch -- --from "$IOS_REPAIR_EVIDENCE" --common-from "$COM
 
 公共来源用 `--common-from`；原生/UI 局部成功已有真实编译阶段时可直接复用，也可用 `debug check` 定向补失败阶段，无需另跑独立编译。消费按[编译修复机制](../architecture/ci-verification.md#机制执行输入与场景依赖)和[公共复用](../architecture/ci-verification.md#机制公共检查复用)核验原日志、封存、输入与外层终态；缓存命中或延后完成时间不算修复。编译不代替单测、恢复或业务验收，登记损坏不得删除状态或修改报告放行。
 
+已完整通过的单个登记 UI 场景可用同一 `ci register` 入口登记：参考计划仅含该 UI 套件，原件须为对应受管 `debug run`。登记重新核对完整用例、真实回读、封存、归属与外层终态，保留原执行时间；不拼接局部用例，也不解除后续失败屏障。
+
 标准 `check:ios-app:simulator` 使用 `--common-from` 且完整成功，但尚未进入 CI 套件登记时，可复核后登记，不能为补登记重复执行。参考目录必须是同输入的既有本地 CI 计划，含 `native-sqlite` 及同一公共前置；新目录仅汇总原件，不更新执行时间或取得完整候选资格。缺少该关联或核验失败时保持未登记，规则见上述 CI 结果机制。
 
 ```bash
