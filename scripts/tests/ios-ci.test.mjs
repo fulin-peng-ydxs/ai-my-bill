@@ -50,6 +50,7 @@ import { measurementInputs } from '../lib/ios-evidence-inputs.mjs'
 import { suitePlanMeasurement } from '../lib/ios-ci-plan.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+const errorLeaves = error => error instanceof AggregateError ? error.errors.flatMap(errorLeaves) : [error]
 
 test('模块选测：App 工程与工具分离，CLI/SQL/配置消费者保留，未知与共享核心仍整组', () => {
   const r = registry(repository)
@@ -2599,7 +2600,7 @@ const r=spawnSync(${JSON.stringify(executable)},process.argv.slice(2),{stdio:'in
     await assert.rejects(runCommand(p.root,process.execPath,['-e','process.exit(7)'],path.join(p.root,'failed.log'),1000),error=>{
       assert.ok(error instanceof AggregateError)
       assert.match(error.errors[0].message,/exit=7/)
-      assert.match(error.errors[1].message,/无法读取受管进程树/)
+      assert.ok(errorLeaves(error.errors[1]).some(item => /无法读取受管进程树/.test(item.message)))
       return true
     })
     p.write('scripts/lib/ios-app-full.sh','exit 7\n')
@@ -2868,9 +2869,10 @@ const result=spawnSync(${JSON.stringify(executable)},args,{stdio:'inherit'});pro
         assert.ok(error instanceof AggregateError)
         assert.equal(error.code,'IOS_PROCESS_CLEANUP_FAILED')
         assert.match(error.errors[0].message,/取消/)
-        assert.match(error.errors[1].message,/无法读取受管进程树/)
-        assert.equal(error.errors[1].cause.code,'ETIMEDOUT')
-        assert.equal(error.errors[1].cause.path,tool)
+        const snapshotFailure = errorLeaves(error.errors[1]).find(item => /无法读取受管进程树/.test(item.message))
+        assert.ok(snapshotFailure, '清理汇总必须保留实际快照失败')
+        assert.equal(snapshotFailure.cause.code,'ETIMEDOUT')
+        assert.equal(snapshotFailure.cause.path,tool)
       }else{
         assert.match(error.message,/取消/)
         assert.ok(!(error instanceof AggregateError),'正式预算内的慢快照必须完成清理')
