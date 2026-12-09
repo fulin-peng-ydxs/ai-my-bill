@@ -4596,3 +4596,27 @@ test('取消后的迟到超时回调不能覆盖先发生的取消，生产执�
   const error=await outcome,primary=error instanceof AggregateError?error.errors[0]:error
   assert.equal(primary.code,'IOS_CANCELLED')
 })
+
+test('可信读取兼容：原生单例仅接受已知用例和 macOS，不激活登记或降低既有范围', () => {
+  const original = registry(repository), policy = structuredClone(original)
+  const native = { kind: 'native', case: 'NativeTests/NativeSqliteTests/testIosStatusBarTheme',
+    runner: 'macos', description: '受约束的原生单例读取契约' }
+  policy.suites['native-reader-contract'] = native
+  assert.equal(registry(repository, policy).suites['native-reader-contract'].case, native.case)
+  for (const mutation of [
+    { runner: 'linux' }, { case: 'NativeTests/NativeSqliteTests/testUnknown' },
+    { case: 'DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady' },
+    { case: undefined }, { scenario: 'scale-10000' }, { kind: 'unknown-native' }
+  ]) {
+    const invalid = structuredClone(policy)
+    invalid.suites['native-reader-contract'] = { ...native, ...mutation }
+    assert.throws(() => registry(repository, invalid), /CI 套件定义无效/)
+  }
+  assert.deepEqual(registry(repository), original, '能力读取不能改写实际登记')
+  const files = ['app/src/platform/appearance.ts']
+  const before = selectSuites(original, 'change', files, { root: repository, execution: 'local' })
+  const after = selectSuites(policy, 'change', files, { root: repository, execution: 'local' })
+  assert.deepEqual(after, before, '仅认识类型不得移除旧策略的实际必需项')
+  assert.ok(after.some(suite => suite.name === 'native-sqlite'))
+  assert.deepEqual(policy.profiles.final, original.profiles.final)
+})

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { uiScenarios, uiCases, selection,capacityScenarios,recoveryScenarios } from './ios-debug.mjs'
+import { uiScenarios, uiCases, nativeCases, selection,capacityScenarios,recoveryScenarios } from './ios-debug.mjs'
 import { contentHash, generated } from './ios-cache.mjs'
 import { scriptSkipPolicy } from './ios-test-reports.mjs'
 import { assertNpmSources } from './ios-ci.mjs'
@@ -85,7 +85,7 @@ export function registry(root, document) {
       !/^[a-z][a-z0-9-]*$/.test(name) ||
       !['linux', 'macos'].includes(s.runner) ||
       !s.description ||
-      !['secrets', 'quality', 'check', 'engineering', 'full', 'ui', 'audit','scenario','installation','environment'].includes(s.kind) ||
+      !['secrets', 'quality', 'check', 'engineering', 'full', 'ui', 'native', 'audit','scenario','installation','environment'].includes(s.kind) ||
       (s.kind === 'check' && (!['script-tests','script-tests-macos','document-contracts','design-contract','app-test-suite','app-engineering','script-module'].includes(s.check) ||
         s.check === 'script-tests-macos' && s.runner !== 'macos' ||
         ['document-contracts','design-contract','app-test-suite','app-engineering','script-module'].includes(s.check) && s.runner !== 'linux' ||
@@ -97,8 +97,9 @@ export function registry(root, document) {
           ? !uiCases.some((name) => s.case === 'DictionaryUITests/DictionaryTouchTests/' + name) ||
             Boolean(s.scenario)
           : !Object.hasOwn(uiScenarios, s.scenario))) ||
+      (s.kind === 'native' && (!s.case || !nativeCases.some(name => s.case === 'NativeTests/NativeSqliteTests/' + name) || s.scenario)) ||
       (s.kind === 'scenario' && ![...recoveryScenarios,...capacityScenarios.filter(x=>/^scale-\d+$/.test(x))].includes(s.scenario)) ||
-      ((['full', 'ui','scenario','installation','environment'].includes(s.kind) || s.mode === 'ios-build') && s.runner !== 'macos')
+      ((['full', 'ui','native','scenario','installation','environment'].includes(s.kind) || s.mode === 'ios-build') && s.runner !== 'macos')
     )
       throw new Error('CI 套件定义无效：' + name)
   }
