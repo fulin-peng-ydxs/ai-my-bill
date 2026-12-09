@@ -244,6 +244,8 @@ setup 仅安装本仓库受管 hooks、保留原 hooks，不改全局 Git；用 
 
 [local-evidence](../../.github/workflows/local-evidence.yml)从受保护基线只读核验 PR 本地及必要人工元数据并发布独立状态，不执行 PR 代码。可信基线与候选要求取并集，候选不能降低自身要求。更换基线或修改选择器后沿所有消费入口核对，未知/缺源/不能证明的影响保守保留；纯测试、说明与无关依赖不因此扩大原生或 UI。机器策略变化在远端基线生效前保留待验。
 
+新增登记类型先更新可信读取器，再通过独立策略 PR 启用。读取器识别 `native` 原生单例定义，但仅接受已有 NativeTests 用例和 macOS 平台；识别定义不代表已执行，不替代完整 SQLite 验收，也不自动修改当前登记或选测范围。
+
 公开仓库的自动可信核验由仓库 `Settings → Actions → Policies` 中的定向事件策略允许：仅匹配 `.github/workflows/local-evidence.yml`，启用 `pull_request_target` 和保留的 `workflow_dispatch`，不改变其他工作流或令牌权限。创建/更新 PR 自动产生可信门禁；策略及触发故障须明确报告，不静默切换备用入口。手动入口用于同提交记录刷新或明确请求的故障恢复，只核验元数据、不重复本地测试；读取型 `Verify PR local receipt` 不能替代 `Local evidence result`。后续修改仓库安全策略仍须取得授权，配置机制见 [GitHub 官方说明](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)。
 
 ```bash
