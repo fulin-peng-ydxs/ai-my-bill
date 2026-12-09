@@ -74,9 +74,11 @@ export function refreshPullRequest(root, config, {
     if (pulls.length !== 1) throw new Error('存在多个同源 PR，拒绝猜测回执消费目标。')
     if (!Number.isSafeInteger(pulls[0].number) || pulls[0].number <= 0 || !/^[a-f0-9]{40}$/.test(pulls[0].head?.sha ?? ''))
       throw new Error('PR 身份材料无效，未请求刷新。')
+    // A new source push has not synchronized the existing PR yet. Only a
+    // same-head metadata refresh needs the PR's base to match this snapshot.
+    if (pulls[0].head.sha !== head) return false
     if (source.base && pulls[0].base?.sha !== source.base)
       throw new Error('PR 基线已变化或身份缺失；重新获取基线并核验，未请求刷新。')
-    if (pulls[0].head.sha !== head) return false
     const metadata = JSON.parse(github(['api', `repos/${config.repository}`]))
     if (metadata.default_branch !== config.base) throw new Error('可信核验的目标主线必须为默认分支，未请求刷新。')
     assertPublicationSource(root, config, source)

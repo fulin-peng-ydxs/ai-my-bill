@@ -4464,6 +4464,40 @@ test('自动可信核验：同提交刷新严格绑定 PR 和默认主线，失�
   }
 })
 
+
+test('自动可信核验：旧 head 与旧基线不误拦新源码推送，同 head 基线不符仍拒绝刷新', t => {
+  const p = fixture(t), head = p.git('rev-parse', 'HEAD')
+  p.git('update-ref', 'refs/remotes/origin/main', p.base)
+  const config = { base: 'main', remote: 'origin', repository: 'example/bill' }
+  const source = { head, branch: p.git('branch', '--show-current'), base: p.base }
+  const ready = p.write('.git/codex/push-readiness.json', 'derived cache')
+  const raw = p.write('.local/original.json', 'preserve original')
+  const lock = p.write('.local/failure-lock.json', 'preserve failure')
+  for (const mode of ['old-head', 'stale-base', 'matching']) {
+    p.write('.git/codex/push-readiness.json', 'derived cache')
+    const calls = []
+    const github = args => {
+      calls.push(args)
+      if (args[0] === 'workflow') return ''
+      if (args[1].includes('/pulls?')) return JSON.stringify([{ number: 7,
+        head: { sha: mode === 'old-head' ? 'a'.repeat(40) : head },
+        base: { sha: mode === 'matching' ? p.base : 'b'.repeat(40) } }])
+      return JSON.stringify({ default_branch: 'main' })
+    }
+    if (mode === 'stale-base') {
+      assert.throws(() => refreshPullRequest(p.root, config, { source, github }), /PR 基线已变化/)
+      assert.equal(fs.existsSync(ready), false)
+    } else {
+      assert.equal(refreshPullRequest(p.root, config, { source, github }), mode === 'matching')
+      assert.equal(fs.readFileSync(ready, 'utf8'), 'derived cache')
+    }
+    assert.equal(calls.filter(args => args[0] === 'workflow').length, mode === 'matching' ? 1 : 0)
+    if (mode === 'old-head') assert.equal(calls.length, 1, '新源码由 synchronize 事件核验，不提前派发')
+    assert.equal(fs.readFileSync(raw, 'utf8'), 'preserve original')
+    assert.equal(fs.readFileSync(lock, 'utf8'), 'preserve failure')
+  }
+})
+
 function automaticRefreshFixture(t) {
   const p=processFixture(t), pair=generateKeyPairSync('ed25519')
   p.write('scripts/ios-local.mjs',fs.readFileSync(path.join(repository,'scripts/ios-local.mjs'),'utf8'))

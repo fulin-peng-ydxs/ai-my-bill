@@ -155,19 +155,10 @@ test('选测修正不改写执行摘要：普通文本的历史保守依赖继�
     '原执行摘要仍绑定其原有依赖；不能通过选测修正重签历史结果')
 })
 
-test('共享就绪路由只命中实际调用业务和前置参考组，不扩散其他 UI 专项', () => {
+test('共享导航键盘只命中实际横竖屏业务和键盘前置参考组，不扩散其他 UI 专项', () => {
   const root = new URL('../../', import.meta.url).pathname
-  // 路由契约使用明确的调用夹具；App 具体键盘收尾及触摸契约随 UI 源码一起交付。
-  let before = fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
-  for (const name of ['test00DebugKeyboardReady', 'test51IosKeyboardNavigation']) {
-    const signature = 'func ' + name + '() {'
-    assert.equal(before.split(signature).length, 2)
-    before = before.replace(signature, signature + '\n        policyReadinessFixture()')
-  }
-  const closing = before.lastIndexOf('}')
-  assert.ok(closing > 0)
-  before = before.slice(0, closing) + '\n    private func policyReadinessFixture() { print("policy-readiness-initial") }\n' + before.slice(closing)
-  const after = before.replace('policy-readiness-initial', 'policy-readiness-changed')
+  const before = fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+  const after = before.replace('键盘缺少屏内的完成按钮', '键盘完成按钮尚未位于屏内')
   assert.notEqual(before, after)
   const changes = new Map([[file, { before, after }]])
   const suites = selectSuites(registry(root), 'change', [file], { execution: 'local', changes, root })

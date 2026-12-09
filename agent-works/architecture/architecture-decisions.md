@@ -50,7 +50,7 @@ App 的页面与本地服务共用本地 LedgerContracts 类型维持业务字�
 
 [本地调用边界](../../app/src/api) 只调用本机服务；[错误归一化](../../app/src/api/errors.ts)消费 LocalError、取消及运行失败，页面保留字段反馈、原因链与明确重试资格，不发身份或网络请求。原页面模板和样式仍由 DESIGN 及基线摘要保护。
 
-[LedgerAppearance](../../app/ios/App/App/LedgerAppearancePlugin.swift) 独立承接系统文字大小通知和状态栏明暗；前端共享入口先订阅再读取初态，拒绝迟到初态覆盖新通知，卸载释放监听。主题仍以原生 SQLite 偏好为源，系统模式不改写 UIKit 系统主题，桥失败不阻断账本。LedgerFiles 继续只负责原文件与生命周期职责，外观不复用草稿后台窗口。
+[LedgerAppearance](../../app/ios/App/App/LedgerAppearancePlugin.swift) 独立承接系统文字大小通知、状态栏文字和原生背景；背景由前端当前 `--color-background` token 传入，同步窗口、WebView、滚动容器及页面下层，避免手选主题与系统画布分离。前端共享入口先订阅再读取初态，拒绝迟到初态覆盖新通知，卸载释放监听。主题仍以原生 SQLite 偏好为源，不改写 UIKit 系统主题，桥失败不阻断账本。LedgerFiles 继续只负责原文件与生命周期职责，外观不复用草稿后台窗口。
 
 构建与插件装配由[发布专题](release-architecture.md#机制随包构建与签名候选)维护；不在页面内加载网络配置或浏览器替代存储。
 
