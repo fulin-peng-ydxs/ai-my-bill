@@ -1,7 +1,7 @@
+import { repository, fixture, lockFixture, pageFixture, queryCase, saveCommon, commonFixture, finalFixture, compilerProof, partialCompilerProof, commonGroupFixture, nativeConsumerFixture } from './fixtures/ios-verification-policy.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -9,20 +9,17 @@ import { registry, selectSuites, createPlan, digest } from '../lib/ios-ci-plan.m
 import { testOnlyDependencyChange as classifyDependencyChange, nativeDependencyInput } from '../lib/ios-dependency-inputs.mjs'
 import { uiSourceScope, uiScopePolicyInput } from '../lib/ios-ui-dependencies.mjs'
 import { caseMeasurement, caseMeasurements, suiteMeasurement } from '../lib/ios-execution-inputs.mjs'
-import { controlInputs, inputHash, requireEvidence, requireEvidenceSet, readState, beginFull, recordLocal, needsPhaseRepair } from '../lib/ios-verification.mjs'
+import { inputHash, requireEvidence, requireEvidenceSet, readState, beginFull, recordLocal, needsPhaseRepair } from '../lib/ios-verification.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
 import { captureCommonChecks, readCommonChecks, readOriginalFullCommon, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier, assertSelectedFailureBarrier } from '../lib/ios-common-checks.mjs'
-import { verifyFinalCandidate, verifyMaintenanceCandidate, registeredUiRepair, maintenanceCommonRepairs } from '../lib/ios-release-final.mjs'
+import { verifyFinalCandidate, verifyMaintenanceCandidate, registeredUiRepair, maintenanceCommonRepairs, maintenanceReadiness } from '../lib/ios-release-final.mjs'
 import { checkScopeInputs, validationInput } from '../lib/ios-validation-policy.mjs'
-import { productionIdentity } from '../lib/ios-manual-acceptance.mjs'
-import { executeGroup, resultsDirectory, reconcile, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
+import { reconcile, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
 import { localGate } from '../lib/ios-local-gate.mjs'
-import { automaticLocalGate, rememberLocalResult } from '../lib/ios-local-delivery.mjs'
+import { automaticLocalGate } from '../lib/ios-local-delivery.mjs'
 import { requiredModePhases } from '../lib/ios-test-reports.mjs'
-import { nativeCases } from '../lib/ios-debug.mjs'
-import { checkDefinition } from '../lib/ios-checks.mjs'
 import { standaloneCompilerProofs, compilerInput, registerCompilerAttempt, verifiedCompilerProofs, withCompilerFailures, compilerStageRepairs } from '../lib/ios-compiler-proofs.mjs'
-import { partialMeasurement, registerPartial, finishPartialMeasurement } from '../lib/ios-local-measurement.mjs'
+import { finishPartialMeasurement } from '../lib/ios-local-measurement.mjs'
 import { partialRuns } from '../lib/ios-local-partials.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 import { selection } from '../lib/ios-debug.mjs'
@@ -142,47 +139,6 @@ test('模块格式：明确 ESM 无 CJS 初值，最近 package 与变更前后�
   p.write('app/loader.mjs', code)
   assert.equal(execFileSync(process.execPath, ['loader.mjs'], { cwd: path.join(p.root, 'app'), encoding: 'utf8' }).trim(), 'business:jsdom')
 })
-
-const repository = new URL('../../', import.meta.url).pathname
-function fixture(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-verification-policy-')))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const write = (name, value) => {
-    const file = path.join(root, name)
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value))
-    return file
-  }
-  for (const directory of ['app/src', 'app/native-tests', 'app/test-support', 'app/public', 'scripts/lib', 'scripts/tests'])
-    fs.mkdirSync(path.join(root, directory), { recursive: true })
-  for (const file of [...controlInputs, 'app/capacitor.config.ts', 'app/vite.config.ts', 'app/tsconfig.json', 'app/tsconfig.tools.json',
-    'scripts/normalize-capacitor-spm.mjs']) if (!fs.existsSync(path.join(root, file))) write(file, '')
-  write('app/package.json', { name: 'fixture', version: '0.2.0' })
-  write('app/package-lock.json', { lockfileVersion: 3, packages: { '': { name: 'fixture' } } })
-  write('scripts/tests/ios-fixture.test.mjs', '')
-  write('config/ios-ci.json', fs.readFileSync(path.join(repository, 'config/ios-ci.json'), 'utf8'))
-  const policy = JSON.parse(fs.readFileSync(path.join(root, 'config/ios-ci.json')))
-  policy.macosScriptFiles = ['scripts/tests/ios-fixture.test.mjs']
-  policy.commonOnlyScriptFiles = []
-  write('config/ios-ci.json', policy)
-  write('app/ios/App/NativeTests/NativeSqliteTests.swift', fs.readFileSync(path.join(repository, 'app/ios/App/NativeTests/NativeSqliteTests.swift'), 'utf8'))
-  write('app/ios/App/UITests/DictionaryTouchTests.swift', fs.readFileSync(path.join(repository, 'app/ios/App/UITests/DictionaryTouchTests.swift'), 'utf8'))
-  write('app/src/sample.ts', 'export const value = 1')
-  return { root, write }
-}
-
-function lockFixture() {
-  return {
-    lockfileVersion: 3, packages: {
-      '': { dependencies: { vue: '1' }, devDependencies: { vite: '1', jsdom: '1' } },
-      'node_modules/vue': { version: '1' },
-      'node_modules/vite': { version: '1', dev: true, dependencies: { shared: '1' } },
-      'node_modules/jsdom': { version: '1', dev: true, dependencies: { shared: '1', 'test-leaf': '1' } },
-      'node_modules/shared': { version: '1', dev: true },
-      'node_modules/test-leaf': { version: '1', dev: true }
-    }
-  }
-}
 
 test('依赖选测：纯测试版本与脚本不启动原生，编译/运行/未知或不完整依赖仍保守命中', t => {
   const r = registry(repository), file = 'app/package.json'
@@ -694,31 +650,6 @@ test('生效配置：显式配置排除未使用默认项，直接导入及其�
   assert.equal(check(), false, '显式配置丢失不能静默回退默认配置')
 })
 
-function pageFixture(t) {
-  const p = fixture(t)
-  // Positive page isolation needs a valid App/UI delegation; a missing adapter
-  // deliberately binds all inputs and cannot prove independent-page reuse.
-  p.write('scripts/lib/ios-capacity-registration.mjs',
-    fs.readFileSync(path.join(repository, 'scripts/lib/ios-capacity-registration.mjs'), 'utf8'))
-  // These positive scope fixtures exercise the reviewed navigation contract;
-  // current unreviewed Swift changes are covered by the fallback cases below.
-  p.write('app/ios/App/UITests/DictionaryTouchTests.swift',
-    execFileSync('git', ['cat-file', 'blob', 'a68f7a17c0f9807fdc666c7a7224ba60df351087'], {
-      cwd: repository, encoding: 'utf8', timeout: 5000
-    }))
-  for (const file of ['app/src/main.ts', 'app/src/router/index.ts', 'app/src/views/LedgerView.vue',
-    'app/src/views/LedgerEntryPreferenceView.vue', 'app/src/views/ProfileView.vue']) {
-    const content = file.endsWith('.vue') ? '<script setup lang="ts">import { value } from "../shared"</script><template><p>page</p></template>' : ''
-    p.write(file, content)
-  }
-  p.write('app/src/main.ts', 'import "./router"; import "./App.vue"')
-  p.write('app/src/router/index.ts', 'import Ledger from "../views/LedgerView.vue"; import Profile from "../views/ProfileView.vue"; import Entry from "../views/LedgerEntryPreferenceView.vue"; export const pages={Ledger,Profile,Entry}')
-  p.write('app/src/shared.ts', 'export const value = 1')
-  p.write('app/src/App.vue', '<script setup lang="ts">import "./shared"</script><template><slot/></template>')
-  return p
-}
-const queryCase = 'DictionaryUITests/DictionaryTouchTests/test31LedgerPagingSearch'
-
 test('UI 场景失效：独立页面文案不影响搜索，访问页/共享模块/全局 CSS/资源及路由变化仍失效', t => {
   const p = pageFixture(t), scope = uiSourceScope(p.root, queryCase)
   assert.ok(scope && !scope.files.has('app/src/views/ProfileView.vue'))
@@ -829,45 +760,6 @@ test('原生输入隔离：UI 导航守卫和纯测试依赖不作废 SQLite，�
   assert.notEqual(suiteMeasurement(p.root, native), before)
 })
 
-function saveCommon(p, directory, result) {
-  result.ownerPid = process.pid
-  result.run = path.join(p.root, directory)
-  result.invocation = '.local/ios/tmp/ai-agent/ios-invocation-' + path.basename(directory).replace('ios-command-', '') + '/result.json'
-  p.write(directory + '/result.json', result)
-  p.write(result.invocation, {
-    scope: 'invocation', mode: result.mode, status: 'passed', cleanupCompleted: true,
-    startedAt: result.startedAt - 1, finishedAt: Date.now(), ownerPid: process.pid,
-    common: { run: directory, input: result.commonChecks?.input ?? result.inputHash }
-  })
-}
-
-function commonFixture(t) {
-  const p = fixture(t), directory = '.local/ios/tmp/ai-agent/ios-command-common'
-  const source = path.join(p.root, 'app/src/sample.ts')
-  const metrics = {
-    lines: { total: 1, covered: 1, pct: 100 }, statements: { total: 1, covered: 1, pct: 100 },
-    functions: { total: 0, covered: 0, pct: 100 }, branches: { total: 0, covered: 0, pct: 100 }
-  }
-  const coverage = { [source]: { path: source, s: { 0: 1 }, statementMap: { 0: { start: { line: 1, column: 0 }, end: { line: 1, column: 10 } } }, f: {}, fnMap: {}, b: {}, branchMap: {} } }
-  const summary = { total: metrics, [source]: metrics }
-  const coverageFile = p.write(directory + '/coverage/coverage-proof.json', coverageReport(p.root, coverage, summary))
-  p.write(directory + '/coverage/coverage-final.json', coverage)
-  p.write(directory + '/coverage/coverage-summary.json', summary)
-  const testFile = p.write(directory + '/app-tests.json', { success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0 })
-  const keys = ['app-build', 'probe-build', 'app-tests', 'app-coverage', 'script-tests', 'resources/source']
-  const startedAt = Date.now() - 2000
-  const timings = keys.map((key, index) => ({
-    stage: index < 2 ? 'build' : 'check', coverage: ['check/' + key],
-    log: p.write(directory + '/phase-' + index + '.log', key === 'script-tests' ? '# tests 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n' : 'passed'),
-    ...(key === 'app-tests' ? { report: testFile } : key === 'app-coverage' ? { report: coverageFile } : {}),
-    startedAt, finishedAt: startedAt + 100, status: 'passed'
-  }))
-  const result = { mode: 'common', scope: 'engineering', status: 'passed', startedAt, finishedAt: startedAt + 200, timings }
-  result.commonChecks = captureCommonChecks(p.root, result)
-  saveCommon(p, directory, result)
-  return { ...p, directory, result }
-}
-
 test('已完成业务的原公共前置不依赖当前缓存，不能签发当前公共能力或隐藏新失败', t => {
   const p = commonFixture(t), input = inputHash(p.root)
   assert.throws(()=>readOriginalFullCommon(p.root,p.directory,input),/只接受已完成/)
@@ -919,31 +811,6 @@ test('公共检查：跨平台/输入/输出变化、失败、取消、缺报告
   assert.throws(() => readCommonChecks(p.root, p.directory))
 })
 
-test('有限公共复用：Darwin 全部工具可证明 macOS 子集，旧格式和篡改范围不能冒充', t => {
-  const p = commonFixture(t)
-  const run = path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-subset')
-  fs.mkdirSync(run)
-  const reuse = restoreCommonChecks(p.root, p.directory, { run })
-  const timings = JSON.parse(fs.readFileSync(path.join(run, 'timings.json')))
-  const subset = timings.find(phase => phase.coverage.includes('check/script-tests-macos'))
-  assert.equal(Boolean(subset), process.platform === 'darwin')
-  if (process.platform !== 'darwin') return
-  const consumer = { timings, commonReuse: reuse, commonChecks: captureCommonChecks(p.root, { timings }) }
-  assert.doesNotThrow(() => validateCommonReuse(p.root, consumer, file => fs.readFileSync(file, 'utf8')))
-  const start = subset.startedAt
-  subset.startedAt++
-  assert.throws(() => validateCommonReuse(p.root, consumer, file => fs.readFileSync(file, 'utf8')), /子集复用/)
-  subset.startedAt = start
-  reuse.macosSubset = false
-  assert.throws(() => validateCommonReuse(p.root, consumer, file => fs.readFileSync(file, 'utf8')), /子集复用/)
-  p.result.commonChecks.schema = 1
-  delete p.result.commonChecks.scriptFiles
-  saveCommon(p, p.directory, p.result)
-  const legacy = path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-legacy-subset')
-  fs.mkdirSync(legacy)
-  assert.equal(restoreCommonChecks(p.root, p.directory, { run: legacy }).macosSubset, undefined)
-})
-
 test('有限失败范围：无关工具修改不能抹去 App 新失败，其他模块不被扩大，修复保留原失败', t => {
   const p = fixture(t), time = Date.now() - 1000, state = readState(p.root)
   const required = ['check/app-tests']
@@ -987,27 +854,42 @@ test('维护发布消费：仅核验所选原件和相关屏障，不执行设�
   const bytes = fs.readFileSync(path.join(directory, 'ci-result.json'))
   const time = Date.now() - 1000
   p.write(path.relative(p.root, directory) + '/ui-ios-interaction/receipt.json', { startedAt: time })
-  const options = { validatePlan: () => plan, identity: () => ({ input: 'production' }), recheck: () => structuredClone(original),
-    attempts: () => [], gate: (_root, _dir, inputs, flags) => {
-      assert.equal(flags.writeReports, false)
-      assert.equal(inputs.length, 1)
-      return { status: 'passed' }
-    } }
-  const check = extra => verifyMaintenanceCandidate(p.root, directory, plan, original, { input: 'production' }, { ...options, ...extra })
+  let reads = 0
+  const options = { validatePlan: () => plan, identity: () => ({ input: 'production' }) }
+  const gate = (_root, _dir, inputs, flags) => {
+    reads++
+    assert.equal(flags.writeReports, false)
+    assert.equal(inputs.length, 1)
+    assert.equal(flags.barriers['ui-ios-interaction'], undefined)
+    return { status: 'passed', suites: original.suites }
+  }
+  const inspect = extra => maintenanceReadiness(p.root, directory, plan, { gate, attempts: () => [], ...extra })
+  const check = extra => verifyMaintenanceCandidate(p.root, directory, plan, original, { input: 'production' }, {
+    ...options, recheck: () => ({ ...structuredClone(original), ...inspect() }), ...extra
+  })
   assert.equal(check().scope, 'maintenance-release')
+  assert.equal(reads, 1, '归档只消费同一对账入口，不再次深核全部本地原件')
   assert.equal(check().commonVerification, 'merged-pr-double-gate')
   assert.equal(check().completeCandidate, false)
-  assert.throws(() => check({ gate: () => ({ status: 'not-verified', error: 'readback missing' }) }), /readback missing/)
-  for (const status of ['failed', 'cancelled', 'running'])
-    assert.throws(() => check({ attempts: () => [{ suite: 'ui-ios-interaction', status, completedAt: time + 1 }] }), /较新登记失败/)
-  assert.doesNotThrow(() => check({ attempts: () => [{ suite: 'native-sqlite', status: 'failed', completedAt: time + 1 }] }), '无关数据库旧失败不扩散到外观发布')
+  assert.throws(() => inspect({ gate: () => ({ status: 'not-verified', error: 'readback missing' }) }), /readback missing/)
+  for (const status of ['failed', 'cancelled', 'running']) {
+    assert.throws(() => inspect({ attempts: () => [{ suite: 'ui-ios-interaction', status, completedAt: time + 1 }],
+      gate: (_root, _dir, _inputs, flags) => {
+        assert.equal(flags.barriers['ui-ios-interaction'], time + 1)
+        return { status: 'passed' }
+      } }), /较新登记失败/, '局部可用不能替代正式有状态组的失败后完整通过')
+  }
+  assert.doesNotThrow(() => inspect({ attempts: () => [{ suite: 'native-sqlite', status: 'failed', completedAt: time + 1 }] }), '无关数据库旧失败不扩散到外观发布')
   assert.throws(() => check({ recheck: () => ({ ...original, status: 'incomplete' }) }), /复核失败/)
+  assert.throws(() => check({ recheck: () => ({ ...original, plan: 'another-plan' }) }), /复核失败/)
+  assert.throws(() => check({ recheck: () => ({ ...original, source: { commit: 'b'.repeat(40) } }) }), /复核失败/)
   assert.deepEqual(fs.readFileSync(path.join(directory, 'ci-result.json')), bytes)
   const state = readState(p.root), required = ['check/app-tests']
   state.localFailures.newer = { inputHash: inputHash(p.root), scopeInputs: checkScopeInputs(p.root, required),
     completedAt: Date.now() - 1, required }
   p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
   assert.throws(() => check(), /普通检查失败/)
+
 })
 
 test('维护发布公共失败：精确 App 局部修复有效，新失败及取消收尾、错误归属不能被 PR 旧成功覆盖', t => {
@@ -1173,41 +1055,6 @@ test('公共检查：更新的同输入失败不能被复用时间刷新，实�
   assert.equal(requireEvidence(p.root, path.join(p.root, p.directory), inputHash(p.root)).result.completedAt, time + 2)
   assert.ok(readState(p.root).localFailures.controlled, '保留失败历史，不删锁伪造成功')
 })
-
-function finalFixture(t, { partialCompiler = false } = {}) {
-  const p = fixture(t), git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: p.root, encoding: 'utf8' }).trim()
-  if (partialCompiler) {
-    fs.cpSync(path.join(repository, 'scripts/lib'), path.join(p.root, 'scripts/lib'), { recursive: true })
-    p.write('app/native-tests/scenarios.json', [])
-  }
-  p.write('.gitignore', '.local/\n')
-  git('init', '-q')
-  git('add', '.')
-  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
-  const plan = createPlan(p.root, 'final'), directory = '.local/ios/tmp/ai-agent/ios-ci-final-fixture'
-  p.write(directory + '/ci-plan.json', plan)
-  const result = {
-    schema: 1, plan: plan.id, source: plan.source, profile: 'final', execution: 'local', status: 'passed', completeCandidate: true,
-    suites: plan.suites.map(suite => ({ suite: suite.name, status: 'passed' }))
-  }
-  p.write(directory + '/ci-result.json', result)
-  const environment = { xcode: 'test toolchain' }, startedAt = Date.now() - 1000
-  for (const suite of plan.suites.filter(item => ['engineering', 'full', 'scenario'].includes(item.kind))) {
-    p.write(directory + '/' + suite.name + '/receipt.json', { startedAt, reports: [{ primary: true, role: 'primary', path: 'original.json' }] })
-    p.write(directory + '/' + suite.name + '/original.json', {
-      environment: JSON.stringify(environment), mode: suite.mode,
-      status: 'passed', finishedAt: startedAt + 100, timings: []
-    })
-  }
-  const options = {
-    recheck: (...args) => {
-      assert.deepEqual(args[4], { reuse: true })
-      return structuredClone(result)
-    },
-    environment: () => environment, snapshot: () => ({ rows: [], errors: [], legacyFailures: [] })
-  }
-  return { ...p, git, plan, directory, result, environment, startedAt, options, production: productionIdentity(p.root) }
-}
 
 test('发布最终验收：必须当前生产候选完整 final，复核原件且不改原报告', t => {
   const p = finalFixture(t), file = path.join(p.root, p.directory, 'ci-result.json'), original = fs.readFileSync(file)
@@ -1384,7 +1231,6 @@ test('最终触摸按封存检查点隔离设备准备，未知归属、同设�
   assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, options), /受管设备/, '重算摘要也不能错绑设备')
 })
 
-
 test('最终恢复屏障：启动前失败/取消/未完成仍阻断归档，后续完整原生实测才承接', t => {
   const p = finalFixture(t), index = '.local/ios/tmp/ai-agent/ios-ci-local-index/attempt-' + randomUUID() + '.json'
   for (const status of ['failed', 'cancelled', 'running']) {
@@ -1441,57 +1287,6 @@ test('最终公共屏障：实际更晚阶段可以承接，复用时间和未�
   }
   assert.ok(readState(p.root).localFailures.test)
 })
-
-/** Uses the existing standalone-check wire format; the log is synthetic, not a real build claim. */
-function compilerProof(p, time, name = 'compiler', check = 'app-build') {
-  const relative = '.local/ios/tmp/ai-agent/ios-check-' + name
-  const run = path.join(p.root, relative)
-  const invocation = '.local/ios/tmp/ai-agent/ios-invocation-' + name + '/result.json'
-  const definition = checkDefinition(p.root, run, check)
-  const input = inputHash(p.root)
-  p.write(relative + '/check.log', 'controlled compiler success\n')
-  p.write(relative + '/result.json', { scope: 'partial', check, status: 'passed', options: {},
-    inputHash: input, invocation, ownerPid: process.pid, startedAt: time, completedAt: time + 20,
-    command: { program: path.basename(definition.program), args: definition.args, exit: 0 }, coverage: definition.coverage,
-    timings: [{ stage: definition.stage, status: 'passed', coverage: definition.coverage, startedAt: time + 1,
-      finishedAt: time + 19, log: definition.log }] })
-  p.write(invocation, { scope: 'invocation', mode: 'debug check', status: 'passed', cleanupCompleted: true,
-    ownerPid: process.pid, startedAt: time - 1, finishedAt: time + 21,
-    check: { run: relative, name: check, inputHash: input } })
-  return { relative, invocation }
-}
-
-function partialCompilerProof(p, time, keys, name = 'partialcompiler') {
-  const relative = '.local/ios/tmp/ai-agent/ios-debug-' + name
-  const run = path.join(p.root, relative, 'run-repair')
-  const context = { kind: 'ios-debug', schema: 1, state: 'closed', appId: 'com.mybill.offline',
-    runId: randomUUID(), simulatorId: randomUUID() }
-  context.name = '我的账单调试-' + context.runId
-  p.write(relative + '/test-context.json', context)
-  fs.chmodSync(path.join(p.root, relative, 'test-context.json'), 0o600)
-  const invocation = { run: path.join(p.root, '.local/ios/tmp/ai-agent/ios-invocation-' + name) }
-  const selected = selection('--case', 'NativeTests/NativeSqliteTests/testBundledEntryAndNativeSqliteBridge', [])
-  const measured = { ...partialMeasurement(p.root, selected, JSON.stringify(p.environment),
-    { context }, invocation), startedAt: time }
-  registerPartial(p.root, run, measured)
-  const runRelative = path.relative(p.root, run)
-  p.write(runRelative + '/local-measurement.json', measured)
-  p.write(runRelative + '/test.log', "Test Case '-[NativeTests.NativeSqliteTests testBundledEntryAndNativeSqliteBridge]' passed\nExecuted 1 test, with 0 failures\n")
-  const result = { scope: 'partial', status: 'passed', configuration: 'Debug',
-    requested: { kind: 'case', name: selected.cases[0] }, executedCases: selected.cases,
-    inputHash: inputHash(p.root), environment: measured.environment,
-    runId: context.runId, simulatorId: context.simulatorId, completedAt: time + 10,
-    coverage: ['case/' + selected.cases[0], ...keys], timings: keys.map((key, index) => ({
-      stage: key === 'check/resources/source' ? 'check' : 'build', status: 'passed', coverage: [key],
-      startedAt: time + index + 1, finishedAt: time + index + 2,
-      log: p.write(runRelative + '/compiler-' + index + '.log', '** TEST BUILD SUCCEEDED **\n') })) }
-  result.measurementSeal = finishPartialMeasurement(p.root, run, selected, result)
-  p.write(runRelative + '/result.json', result)
-  p.write(path.relative(p.root, invocation.run) + '/result.json', { scope: 'invocation', mode: 'debug run',
-    status: 'passed', cleanupCompleted: true, ownerPid: process.pid, startedAt: time - 1, finishedAt: time + 11 })
-  recordLocal(p.root, run, result)
-  return { run, relative: runRelative, result, measured, invocation }
-}
 
 test('公共编译修复：当前独立构建可承接归档编译失败并登记来源，不承接单测或失败外层', t => {
   const p = finalFixture(t)
@@ -1638,40 +1433,6 @@ test('完整前置份数：隐式编译修复参与 32 份上限，同一显式�
   assert.ok(readState(p.root).localFailures.build)
 })
 
-async function commonGroupFixture(t) {
-  const p = commonFixture(t), config = JSON.parse(fs.readFileSync(path.join(p.root, 'config/ios-ci.json')))
-  config.suites['common-first'] = { kind: 'engineering', mode: 'common', runner: 'linux', description: 'fixture first' }
-  config.suites['common-second'] = { kind: 'engineering', mode: 'common', runner: 'linux', description: 'fixture second' }
-  config.profiles['common-reuse'] = ['common-first', 'common-second']
-  p.write('config/ios-ci.json', config)
-  p.result.commonChecks = captureCommonChecks(p.root, p.result)
-  saveCommon(p, p.directory, p.result)
-  const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: p.root, encoding: 'utf8' }).trim()
-  p.write('.gitignore', '.local/\n')
-  git('init', '-q')
-  git('add', '.')
-  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
-  const plan = createPlan(p.root, 'common-reuse'), directory = resultsDirectory(p.root, '.local/ios/tmp/ai-agent/ios-ci-reuse', true)
-  p.write(path.relative(p.root, path.join(directory, 'ci-plan.json')), plan)
-  const calls = []
-  const command = async (root, program, args, log) => {
-    calls.push(args)
-    fs.writeFileSync(log, 'controlled executor\n')
-    if (!args.includes('--common-from')) return 'CI_RESULT=' + path.join(p.root, p.directory) + '\n'
-    assert.equal(args[args.indexOf('--common-from') + 1], path.join(p.root, p.directory))
-    const run = path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-second')
-    fs.mkdirSync(run)
-    const commonReuse = restoreCommonChecks(root, path.join(p.root, p.directory), { run })
-    const timings = JSON.parse(fs.readFileSync(path.join(run, 'timings.json')))
-    const result = { ...p.result, timings, commonReuse, finishedAt: Date.now() }
-    result.commonChecks = captureCommonChecks(root, result)
-    saveCommon(p, path.relative(root, run), result)
-    return 'CI_RESULT=' + run + '\n'
-  }
-  await executeGroup(p.root, directory, 'linux', { command })
-  return { ...p, calls, plan, results: directory }
-}
-
 test('公共检查执行接线：同计划同平台两个入口只执行一次公共范围，对账重读复用原件', async t => {
   const p = await commonGroupFixture(t)
   const { calls, plan, results: directory } = p
@@ -1750,99 +1511,6 @@ test('公共工程登记：最终归档同样拒绝工程新失败，不改旧�
   assert.deepEqual(readState(p.root), state)
   assert.deepEqual(fs.readFileSync(file), before)
 })
-
-/** Synthetic complete reports exercise consumers only; no Xcode, App or simulator command is executed. */
-function nativeConsumerFixture(t) {
-  const p = commonFixture(t)
-  fs.cpSync(path.join(repository, 'scripts/lib'), path.join(p.root, 'scripts/lib'), { recursive: true })
-  p.write('app/native-tests/scenarios.json', [])
-  const config = JSON.parse(fs.readFileSync(path.join(p.root, 'config/ios-ci.json')))
-  config.rules = [{ paths: ['app/src/sample.ts'], suites: ['native-sqlite'] }]
-  p.write('config/ios-ci.json', config)
-  p.write('.gitignore', '.local/\n')
-  const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
-    { cwd: p.root, encoding: 'utf8' }).trim()
-  const commit = () => {
-    git('add', '.')
-    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
-    return git('rev-parse', 'HEAD')
-  }
-  git('init', '-q')
-  const base = commit()
-  p.write('app/src/sample.ts', 'export const value = 2')
-  commit()
-  const plan = createPlan(p.root, 'change', { base })
-  const suite = plan.suites.find(item => item.name === 'native-sqlite')
-  const expected = '.local/ios/tmp/ai-agent/ios-ci-required'
-  const input = p.write('.local/ios/consumer-input.json', [])
-  p.write(expected + '/ci-plan.json', plan)
-  const environment = { sdk: 'controlled', xcode: 'controlled' }
-  const produce = (suffix, startedAt) => {
-    const directory = '.local/ios/tmp/ai-agent/ios-ci-native-' + suffix
-    const raw = '.local/ios/tmp/ai-agent/ios-full-' + suffix
-    const timings = p.result.timings.map((phase, index) => ({
-      ...phase,
-      startedAt: startedAt + index * 2, finishedAt: startedAt + index * 2 + 1
-    }))
-    const coverage = timings.find(phase => phase.coverage.includes('check/app-coverage'))
-    const coverageDirectory = path.dirname(coverage.report)
-    fs.writeFileSync(coverage.report, JSON.stringify(coverageReport(p.root,
-      JSON.parse(fs.readFileSync(path.join(coverageDirectory, 'coverage-final.json'))),
-      JSON.parse(fs.readFileSync(path.join(coverageDirectory, 'coverage-summary.json'))))))
-    for (const [index, [stage, key, basename]] of requiredModePhases('ios-smoke').slice(6).entries()) {
-      const name = basename ?? 'phase-' + index + '.log'
-      const log = p.write(raw + '/' + name, '** TEST BUILD SUCCEEDED **\n')
-      const phase = {
-        stage, coverage: [key], log, status: 'passed',
-        startedAt: startedAt + 20 + index * 2, finishedAt: startedAt + 21 + index * 2
-      }
-      if (name === 'test.log') fs.writeFileSync(log, nativeCases.map(name =>
-        `Test Case '-[NativeTests.NativeSqliteTests ${name}]' passed`).join('\n') +
-        `\nExecuted ${nativeCases.length} tests, with 0 failures\n`)
-      if (stage === 'test' && name.startsWith('interruption-')) phase.expectedFailure = true
-      if (stage === 'test' && name.startsWith('recovery-')) {
-        phase.expectedFailure = false
-        fs.writeFileSync(log, "Test Case '-[NativeTests.NativeSqliteTests testRecoverProcessInterruption]' passed\n" +
-          'Executed 1 test, with 0 failures\n** TEST SUCCEEDED **\nLEDGER_PROCESS_INTERRUPTION_RECOVERED ' + name.slice(9, -4) + '\n')
-      }
-      timings.push(phase)
-    }
-    const result = {
-      mode: 'ios-smoke', status: 'passed', fingerprint: 'controlled', evidenceRuns: ['controlled'],
-      inputHash: inputHash(p.root), environment: JSON.stringify(environment), timings, startedAt, finishedAt: startedAt + 100
-    }
-    const original = p.write(raw + '/result.json', result)
-    const reports = []
-    const archive = (file, role = 'primary', primary = false) => {
-      const bytes = fs.readFileSync(file)
-      const name = reports.length + '-' + path.basename(file)
-      p.write(directory + '/native-sqlite/' + name, bytes.toString())
-      reports.push({
-        path: name, hash: digest(bytes), role, primary,
-        origin: path.relative(path.join(p.root, '.local/ios/tmp/ai-agent'), file)
-      })
-    }
-    archive(original, 'primary', true)
-    const files = new Set(timings.flatMap(phase => [phase.log, phase.report].filter(Boolean)))
-    for (const name of ['coverage-final.json', 'coverage-summary.json']) files.add(path.join(coverageDirectory, name))
-    for (const file of files) archive(file)
-    archive(p.write(raw + '/precondition.json', {
-      status: 'passed', scope: 'partial', check: 'app-tests',
-      inputHash: result.inputHash
-    }), 'precondition', true)
-    p.write(directory + '/ci-plan.json', plan)
-    p.write(directory + '/native-sqlite/receipt.json', {
-      schema: 1, plan: plan.id, suite: suite.name,
-      definition: digest(suite), source: plan.source, node: process.version, platform: 'darwin', measurementHost: measurementHost(),
-      status: 'passed', exit: 0, startedAt, completedAt: startedAt + 101, reports
-    })
-    p.write(directory + '/group-macos.json', { plan: plan.id, status: 'passed' })
-    p.write('.local/ios/consumer-input.json', [directory])
-    rememberLocalResult(p.root, path.join(p.root, directory))
-    return path.join(p.root, directory)
-  }
-  return { ...p, produce, plan, suite, base, environment, input, expected: path.join(p.root, expected) }
-}
 
 test('恢复屏障各入口一致：显式核验、自动核验和归档对账拒绝新负面，后续完整执行才承接', t => {
   const p = nativeConsumerFixture(t)
@@ -2222,7 +1890,6 @@ test('工程前置精确拒绝：缺失或未通过的断言不能借组成功�
     assert.deepEqual(fs.readFileSync(tests.report), original)
   }
 })
-
 
 test('SDK 独立前置只证明 macOS 工具与设备编译，原件和外层失败不能借公共成功绕过', t => {
   const original = Object.getOwnPropertyDescriptor(process, 'platform')

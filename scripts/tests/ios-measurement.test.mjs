@@ -1,3 +1,4 @@
+import {formalFailureBarriers} from '../lib/ios-formal-failures.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -2222,4 +2223,50 @@ test('四小时封装等价只读承接旧完整成功，未知策略和业务�
   const snapshot = partialRuns(p.root)
   assert.ok(partialFailureStatus(p.root,suite,environment,snapshot).failureTimes['case/'+ids[0]])
   assert.ok(aggregatePartials(p.root,suite,environment,snapshot.rows).missingCases.includes(ids[0]))
+})
+
+
+test('启动输入：发布版本元数据不失效，依赖、脚本、锁依赖及执行器仍失效', t => {
+  const p = fixture(t, true), suite = { kind: 'environment' }
+  const manifest = { name: 'fixture', version: '0.2.2', scripts: { build: 'vite build' }, dependencies: { vue: '3.5.0' } }
+  const lock = { name: 'fixture', version: manifest.version, lockfileVersion: 3,
+    packages: { '': { version: manifest.version }, 'node_modules/vue': { version: '3.5.0' } } }
+  p.write('app/package.json', manifest)
+  p.write('app/package-lock.json', lock)
+  const before = suiteMeasurement(p.root, suite)
+  p.write('app/package.json', { ...manifest, version: '0.2.3' })
+  p.write('app/package-lock.json', { ...lock, version: '0.2.3', packages: { ...lock.packages, '': { version: '0.2.3' } } })
+  assert.equal(suiteMeasurement(p.root, suite), before)
+  for (const changed of [{ ...manifest, dependencies: { vue: '3.6.0' } }, { ...manifest, scripts: { build: 'other build' } }]) {
+    p.write('app/package.json', changed)
+    assert.notEqual(suiteMeasurement(p.root, suite), before)
+  }
+  p.write('app/package.json', manifest)
+  p.write('app/package-lock.json', { ...lock, packages: { ...lock.packages, 'node_modules/vue': { version: '3.6.0' } } })
+  assert.notEqual(suiteMeasurement(p.root, suite), before)
+  p.write('app/package-lock.json', lock)
+  p.write('scripts/lib/ios-processes.mjs', '// actual executor change')
+  assert.notEqual(suiteMeasurement(p.root, suite), before)
+})
+
+
+test('启动失败归属：不同输入须有有效原计划，损坏归属和同输入新失败继续阻断', t => {
+  const p = fixture(t, true)
+  p.commit()
+  const plan = createPlan(p.root, 'simulator-boot'), suite = plan.suites[0]
+  const directory = '.local/ios/tmp/ai-agent/ios-ci-old-environment'
+  p.write(directory + '/ci-plan.json', plan)
+  const row = { suite: suite.name, status: 'failed', input: plan.measurementInput,
+    scopeInput: plan.measurementScopes[suite.name], directory, completedAt: Date.now() - 1 }
+  assert.equal(formalFailureBarriers(p.root, [suite], [row])[suite.name], row.completedAt)
+  p.write('scripts/lib/ios-processes.mjs', '// different execution inputs')
+  assert.deepEqual(formalFailureBarriers(p.root, [suite], [row]), {})
+  p.write(directory + '/ci-plan.json', { ...plan, id: 'forged' })
+  assert.equal(formalFailureBarriers(p.root, [suite], [row])[suite.name], row.completedAt)
+  p.write(directory + '/ci-plan.json', plan)
+  for (const changed of [{ ...row, directory: '../outside' }, { ...row, input: 'unbound' }, { ...row, scopeInput: undefined }])
+    assert.equal(formalFailureBarriers(p.root, [suite], [changed])[suite.name], row.completedAt)
+  const ui = { name: 'ui-entry', kind: 'ui' }
+  assert.equal(formalFailureBarriers(p.root, [ui], [{ ...row, suite: ui.name }])[ui.name], row.completedAt,
+    '业务专项仍保留跨输入失败修复约束')
 })

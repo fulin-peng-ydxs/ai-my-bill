@@ -459,8 +459,9 @@ export async function executeGroup(root, directory, group, { command = runComman
 }
 
 // CI_CONSUMER_BOUNDARY: result validation below does not change executed native commands.
-// These bindings come from modules already loaded above; they add no producer
-// import effects and must not turn a reader-only fix into a device-startup change.
+// Readers below issue no commands at module initialization. Their validation
+// logic is separate from the native commands bound by the producer input.
+import { maintenanceReadiness } from './ios-release-final.mjs'
 import { measurementInputs } from './ios-evidence-inputs.mjs'
 import { registry, remoteSuite, requiredMacosTests } from './ios-ci-plan.mjs'
 import { readOriginalFullCommon } from './ios-common-checks.mjs'
@@ -970,6 +971,11 @@ export function aggregateSuiteReference(root, directory, plan, suite, sourceDire
   const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
   if (!originalSuite) throw new Error('来源缺少完整专项：' + suite.name)
   validateSuiteEvidence(root, source, originalPlan, originalSuite, { reuse: true })
+  return copySuiteReference(root, directory, plan, suite, source, originalPlan)
+}
+
+function copySuiteReference(root, directory, plan, suite, source, originalPlan) {
+  const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
   const original = read(path.join(source, suite.name, 'receipt.json'))
   if (original.aggregation || original.platform !== process.platform || original.node !== process.version ||
       original.measurementHost !== measurementHost()) throw new Error('只汇总原本机完整专项，不接受嵌套或跨平台汇总。')
@@ -1038,9 +1044,9 @@ export function assembleFinalResult(root, directory, inputs, profile = 'final') 
     const source = matches[0], originalPlan = read(path.join(source, 'ci-plan.json'))
     const originalSuite = originalPlan.suites.find(item => item.name === suite.name)
     validateSuiteEvidence(root, source, originalPlan, originalSuite, { reuse: true })
-    selected.push({ suite, source })
+    selected.push({ suite, source, originalPlan })
   }
-  for (const { suite, source } of selected) aggregateSuiteReference(root, directory, plan, suite, source)
+  for (const { suite, source, originalPlan } of selected) copySuiteReference(root, directory, plan, suite, source, originalPlan)
   for (const runner of new Set(plan.suites.map(executionGroup)))
     fs.writeFileSync(path.join(directory, `group-${runner}.json`), JSON.stringify({ schema: 1, plan: plan.id,
       status: 'passed', kind: 'validated-complete-suite-aggregation', completedAt: Date.now() }), { flag: 'wx', mode: 0o600 })
@@ -1049,7 +1055,7 @@ export function assembleFinalResult(root, directory, inputs, profile = 'final') 
 }
 
 /** 计划与实际逐项对账；未知/缺失/失败/取消/旧版本/篡改报告均不通过，不覆盖原失败回执。 */
-export function reconcile(root, directory, jobsStatus, planStatus, { reuse = false, localEvidenceStatus } = {}) {
+export function reconcile(root, directory, jobsStatus, planStatus, { reuse = false, localEvidenceStatus, readEnvironment, releaseCheck = maintenanceReadiness } = {}) {
   // Historical local reports cannot import archives from unrelated remote attempts.
   if (reuse && fs.existsSync(path.join(directory, 'archives'))) throw new Error('历史本地证据不能导入远端归档。')
   if (!reuse) mergeArchives(root, directory)
@@ -1064,10 +1070,19 @@ export function reconcile(root, directory, jobsStatus, planStatus, { reuse = fal
     )
       throw new Error('出现计划外套件：' + name)
   }
+  let localReadiness, releaseError, commonRepairs
+  if (plan.profile === 'release') {
+    try { ({ readiness: localReadiness, commonRepairs } = releaseCheck(root, directory, plan, { environment: readEnvironment })) }
+    catch (error) { releaseError = errorMessage(error) }
+  }
   for (const suite of plan.suites) {
     const row = { suite: suite.name, status: 'not-executed' }
     try {
-      validateSuiteEvidence(root, directory, plan, suite, { reuse })
+      if (plan.profile === 'release' && !remoteSuite(suite)) {
+        if (releaseError) throw new Error(releaseError)
+        if (!localReadiness?.suites.some(item => item.suite === suite.name && item.status === 'passed'))
+          throw new Error('维护发布缺少本地专项：' + suite.name)
+      } else validateSuiteEvidence(root, directory, plan, suite, { reuse })
       row.status = 'passed'
     } catch (e) {
       row.status = e.code === 'ENOENT' ? 'not-executed' : 'failed'
@@ -1083,8 +1098,10 @@ export function reconcile(root, directory, jobsStatus, planStatus, { reuse = fal
     scope:plan.execution==='remote'?'common-checks':'selected-local-checks',
     localRequired:(plan.localRequired??[]).map(s=>({suite:s.name,status:'not-verified-here'})),
     source: plan.source,
+    ...(commonRepairs?.length ? { commonRepairs } : {}),
+    ...(releaseError ? { error: releaseError } : {}),
     status:
-      rows.every((r) => r.status === 'passed') &&
+      !releaseError && rows.every((r) => r.status === 'passed') &&
       (localEvidenceStatus === undefined || localEvidenceStatus === 'success') &&
       (jobsStatus === undefined || jobsStatus === 'success') &&
       (planStatus === undefined || planStatus === 'success')
@@ -1093,15 +1110,12 @@ export function reconcile(root, directory, jobsStatus, planStatus, { reuse = fal
     jobsStatus: jobsStatus ?? 'local',
     localEvidenceStatus,
     planStatus: planStatus ?? 'local',
-    releaseReady: plan.profile === 'release' && rows.every(r => r.status === 'passed') &&
-      (jobsStatus === undefined || jobsStatus === 'success') && (planStatus === undefined || planStatus === 'success'),
-    completeCandidate:
-      plan.profile === 'final' &&
-      rows.every((r) => r.status === 'passed') &&
-      (jobsStatus === undefined || jobsStatus === 'success') &&
-      (planStatus === undefined || planStatus === 'success'),
+    releaseReady: false,
+    completeCandidate: false,
     suites: rows
   }
+  result.releaseReady = plan.profile === 'release' && result.status === 'passed'
+  result.completeCandidate = plan.profile === 'final' && result.status === 'passed'
   // Revalidation must not mutate the historical result or relabel its source commit.
   if (!reuse) {
     writeJson(path.join(directory, 'ci-result.json'), result)

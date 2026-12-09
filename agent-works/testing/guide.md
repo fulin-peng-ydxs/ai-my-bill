@@ -52,7 +52,7 @@
 
 维护版先 `plan release`，base 只能来自最近已归档并交付的版本，不能由调用者指定当前 HEAD 来缩小范围；没有合格交付基线时使用 `final`。外观、图标和纯版本元数据不命中完整 SQLite/容量；数据、真实运行依赖、未知原生变化保留相应检查。`maintenancePerformancePaths` 命中的查询、写入、报表、换库或迁移实现，以及无法证明为纯开发工具的运行依赖变化补 1 万条；10 万条留给显式容量、集中复核或明确扩展风险。签名候选已证明的 iPhone SDK 构建不在维护发布中再次安排，PR 自身的编译要求仍保留。
 
-日常按计划选择最低充分范围：App 测试专属改动选 App 单测，普通说明文档不启动设备；实际混改、共享或未知影响仍保留相关工程/专项。仅 UI Swift 用例变化不额外命中生产工程或 iPhone SDK 专项，但实际 UI 执行仍按缓存和依赖准备 App 资源、App 与 runner。精确分流条件由 [CI 选测机制](../architecture/ci-verification.md#常规检查选测)维护，准备复用见[分层缓存](../architecture/ci-verification.md#机制测试隔离与分层准备)；策略尚未在可信基线生效时不得自行豁免。
+日常按计划选择最低充分范围：App 测试专属改动选 App 单测，普通说明文档不启动设备；实际混改、共享或未知影响仍保留相关工程/专项。仅 UI Swift 用例变化不额外命中生产工程或 iPhone SDK 专项，但实际 UI 执行仍按缓存和依赖准备 App 资源、App 与 runner。平台无关的工具协议主要在 Linux 验证，macOS 的宿主用例独立维护；变更测试的未知平台影响按计划补充，不因普通实现改动重复所有公共文件。精确分流条件由 [CI 选测机制](../architecture/ci-verification.md#常规检查选测)维护，准备复用见[分层缓存](../architecture/ci-verification.md#机制测试隔离与分层准备)；策略尚未在可信基线生效时不得自行豁免。
 
 文档检查可用 plan documents，DESIGN 用 plan design-contract，再按下节执行。它核对维护正文与本轮未归档 Markdown 的仓库引用/锚点、登记及三项指南/制品契约；不联网检查外部链接或读取私有制品。事实、有效约束和编排仍需审查，实现见 [ios-document-checks](../../scripts/lib/ios-document-checks.mjs)。
 
@@ -235,7 +235,7 @@ npm run ci:ios-app -- register --results "$IOS_NEW_RESULTS" \
 
 `remoteCommon` 仅列出常规责任，不能当作本地执行通过；归档须核验对应已合并 PR 的实际双门禁；本地相关新失败仍须按[公共失败屏障](../architecture/ci-verification.md#机制公共检查复用)取得后续真实修复结果，不能由 PR 旧绿灯解除。`releaseReady` 只表示本地所需范围就绪，不代表 PR 已通过或已交付。日常已合入的变化依各自 PR 验证；来源不可信、首次交付或明确集中复核使用 `final`，不从绿灯推断未执行的完整范围。
 
-已有所选专项完整有效时，用 `assemble-release` 汇总维护版，或 `assemble-final` 汇总固定集中验收；每个套件须唯一来源。两者只核验与复制原件，保留实际时间、平台和组终态，不执行测试，不补写旧计划或用失败组回退到旧成功。`releaseReady` 只证明维护版所选范围，不能称为 `completeCandidate`。
+已有所选专项完整有效时，用 `assemble-release` 汇总维护版，或 `assemble-final` 汇总固定集中验收；每个套件须唯一来源。两者只核验与复制原件，保留实际时间、平台和组终态，不执行测试，不补写旧计划或用失败组回退到旧成功。`releaseReady` 同时要求所选检查通过且无未解除的相关本地失败；汇总与归档使用同一消费判据。失败先定位原件或未修复目标，仅补实际缺口；不能称为 `completeCandidate`。
 
 有状态组（如合并取消/确认/重开、收支组合、iOS 交互）须单次执行完整通过并真实回读；不能把多轮局部成功拼成通过。共享基线、数据集归属及外层终态继续检查。失败按目标隔离：无关完整专项失败不阻塞另一专项，相关新失败、取消或未完成仍拦旧成功；局部通过不抹掉原完整失败锁。
 
