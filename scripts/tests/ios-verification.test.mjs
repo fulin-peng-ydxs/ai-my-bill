@@ -107,6 +107,8 @@ function project(t) {
   // Keep the production test source available so each regression reaches its intended fault.
   write('app/ios/App/UITests/DictionaryTouchTests.swift',
     fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8'))
+  write('app/ios/App/NativeTests/NativeSqliteTests.swift',
+    fs.readFileSync(new URL('../../app/ios/App/NativeTests/NativeSqliteTests.swift', import.meta.url), 'utf8'))
   const scenarios = JSON.parse(
     fs.readFileSync(new URL('../../app/native-tests/scenarios.json', import.meta.url))
   )
@@ -448,7 +450,7 @@ test('当前局部证据校验：失败/旧输入/错误环境/范围/符号链�
   assert.throws(() => read(good.run), /版本不符/)
 })
 
-test('Vitest 配置变更使旧证据和完整输入失效，新配置局部通过后正常复验', t => {
+test('Vitest 配置变更使完整输入失效，但不抹去未受影响的 UI 结果，新配置正常复验', t => {
   clock(t)
   const p = project(t)
   p.write('app/vitest.config.ts', 'export default { test: { include: ["src/**/*.spec.ts"] } }')
@@ -456,7 +458,7 @@ test('Vitest 配置变更使旧证据和完整输入失效，新配置局部通�
   finishAttempt(p, before, previous, false)
   p.write('app/vitest.config.ts', 'export default { test: { include: ["src/domain/money.spec.ts"] } }')
   assert.notEqual(p.hash(), before)
-  assert.throws(() => requireEvidence(p.root, previous.run, inputHash(p.root), environment), /版本不符/)
+  assert.doesNotThrow(() => requireEvidence(p.root, previous.run, inputHash(p.root), environment))
   const current = p.evidence('crud')
   assert.doesNotThrow(() => requireEvidence(p.root, current.run, inputHash(p.root), environment))
   const attempt = beginFull(p.root, 'ios-touch', current, p.hash(), process.pid, p.context())
@@ -515,7 +517,7 @@ test('已有成功后，新局部真实失败及相关修复可复验；无故�
   const secondFailure = p.evidence(target, { status: 'failed', failure: { required: [caseKey(target)] } })
   recordLocal(p.root, secondFailure.run, secondFailure.result)
   finishAttempt(p, H, p.evidence(), true)
-  assert.throws(
+  assert.doesNotThrow(
     () =>
       beginFull(
         p.root,
@@ -525,18 +527,19 @@ test('已有成功后，新局部真实失败及相关修复可复验；无故�
         process.pid,
         p.context()
       ),
-    /先处理/
+    '另一个完整专项可继续，原触摸失败锁保留'
   )
 })
 
-test('失败锁保留目标，换套件/旧回执拒绝；特殊恢复可用同阶段成对场景解锁', (t) => {
+test('失败锁按完整专项隔离，原专项旧回执拒绝；恢复须同阶段成对场景解锁', (t) => {
   clock(t)
   const p = project(t),
     H = p.hash(),
     proof = p.evidence()
   finishAttempt(p, H, proof)
   assert.throws(() => finishAttempt(p, H, proof), /相关局部/)
-  assert.throws(() => beginFull(p.root, 'ios-smoke', p.evidence(), H, process.pid, p.context()), /先处理/)
+  assert.doesNotThrow(() => beginFull(p.root, 'ios-smoke', p.evidence(), H, process.pid, p.context()))
+  assert.equal(readState(p.root).attempts['ios-touch'].status, 'failed', '不相关专项继续执行不清除原完整失败锁')
   const q = project(t),
     native = 'NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection'
   const a = beginFull(q.root, 'ios-smoke', q.evidence(native), H, process.pid, q.context())
@@ -1122,10 +1125,11 @@ test('跨版本/跨套件恢复旧输入仍检查历史失败，修复后可以�
   finishAttempt(p, A, p.evidence())
   finishAttempt(p, B, p.evidence(), false)
   const native = p.evidence('NativeTests/NativeSqliteTests/testLedgerLifecycleAndProtection')
-  assert.throws(() => beginFull(p.root, 'ios-smoke', native, A, process.pid, p.context()), /先处理 ios-touch/)
+  const independent = beginFull(p.root, 'ios-smoke', native, A, process.pid, p.context())
+  finishFull(p.root, independent)
+  assert.ok(readState(p.root).history.some(row => row.mode === 'ios-touch' && row.fingerprint === A && row.status === 'failed'))
   finishAttempt(p, A, p.evidence(), false)
-  const allowed = beginFull(p.root, 'ios-smoke', native, A, process.pid, p.context())
-  finishFull(p.root, allowed)
+  assert.throws(() => beginFull(p.root, 'ios-smoke', native, A, process.pid, p.context()), /拒绝重复/)
   assert.throws(() => finishAttempt(p, A, p.evidence(), false), /拒绝重复/)
 })
 
@@ -2108,7 +2112,8 @@ for (const phase of ['build', 'install', 'initialize']) {
     recordLocal(p.root, older.run, older.result)
     assert.equal(check(), false)
     assert.equal(readState(p.root).attempts['ios-smoke'].status, 'failed')
-    assert.throws(() => beginFull(p.root, 'ios-touch', repaired, H, process.pid, p.context()), /先处理/)
+    assert.doesNotThrow(() => beginFull(p.root, 'ios-touch', repaired, H, process.pid, p.context()))
+    assert.equal(readState(p.root).attempts['ios-smoke'].status, 'failed')
     assert.throws(() => beginFull(p.root, 'ios-smoke', old, H, process.pid, p.context()), /相关局部/)
     p.write('app/src/view.vue', 'another input')
     assert.equal(check(), true)

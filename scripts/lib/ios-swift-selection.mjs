@@ -2,6 +2,26 @@ import { createHash } from 'node:crypto'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
+/** A finite routing exception: prove that only one existing method body changed.
+ * Unknown declarations retain the full native suite; this never re-signs old results.
+ */
+export function swiftMethodRemainder(text, name) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return undefined
+  try {
+    const masked = referenceSource(text)
+    const matches = [...masked.matchAll(new RegExp('\\bfunc\\s+' + name + '\\s*\\([^{}]*?\\)\\s*(?:async\\s*)?(?:throws\\s*)?\\{', 'g'))]
+    if (matches.length !== 1) return undefined
+    const match = matches[0]
+    let end = match.index + match[0].length, depth = 1
+    while (end < masked.length && depth) {
+      if (masked[end] === '{') depth++
+      if (masked[end] === '}') depth--
+      end++
+    }
+    return depth ? undefined : text.slice(0, match.index) + text.slice(end)
+  } catch { return undefined }
+}
+
 /** Read Swift references without interpreting ordinary text as executable code.
  * Keep interpolation expressions; malformed/unsupported input must retain all matches.
  */
@@ -85,27 +105,29 @@ function referenceSource(text) {
   return source
 }
 
-/** Discover XCTest methods with the same lexical safeguards as routing. Nested,
- * duplicated or unsupported declarations do not grant a narrower stage scope.
+/** Discover XCTest methods with the same lexical safeguards as routing. Local
+ * functions stay inside their enclosing method; unknown outer declarations reject narrowing.
  */
 export function swiftTestMethods(text) {
   try {
     const source = referenceSource(text), names = new Set(), tests = []
-    const re = /\b(?:(?:private|override|public|fileprivate|static|class)\s+)*func\s+(\w+)\s*\(([^{}]*?)\)\s*(?:throws\s*)?(?:->[^{}]+)?\{/g
-    let match, count = 0
+    const re = /\b(?:(?:private|override|public|fileprivate|static|class)\s+)*func\s+(\w+)\s*\(([^{}]*?)\)\s*(?:async\s*)?(?:(?:throws|rethrows)(?:\s*\([^{}]*?\))?\s*)?(?:->[^{}]+)?\{/g
+    let match, previous = 0, outside = ''
     while ((match = re.exec(source))) {
       if (names.has(match[1])) return undefined
-      names.add(match[1]); count++
+      names.add(match[1])
       let depth = 1, end = re.lastIndex
       for (; end < source.length && depth; end++) {
         if (source[end] === '{') depth++
         if (source[end] === '}') depth--
       }
       if (depth) return undefined
+      outside += source.slice(previous, match.index)
+      previous = end
       if (match[1].startsWith('test') && !match[2].trim()) tests.push(match[1])
       re.lastIndex = end
     }
-    if ([...source.matchAll(/\bfunc\b/g)].length !== count) return undefined
+    if (/\bfunc\b/.test(outside + source.slice(previous))) return undefined
     return tests.length ? tests : undefined
   } catch { return undefined }
 }
@@ -123,7 +145,7 @@ function selectionGraph(text) {
 }
 function parseSelectionGraph(text) {
   const source = referenceSource(text), methods = new Map(), spans = []
-  const re = /\b(?:(?:private|override|public|fileprivate|static|class)\s+)*func\s+(\w+)\s*\([^{}]*?\)\s*(?:throws\s*)?(?:->[^{}]+)?\{/g
+  const re = /\b(?:(?:private|override|public|fileprivate|static|class)\s+)*func\s+(\w+)\s*\([^{}]*?\)\s*(?:async\s*)?(?:(?:throws|rethrows)(?:\s*\([^{}]*?\))?\s*)?(?:->[^{}]+)?\{/g
   let match
   while ((match = re.exec(source))) {
     let depth = 1, end = re.lastIndex
@@ -135,18 +157,20 @@ function parseSelectionGraph(text) {
     methods.set(match[1], { raw: text.slice(match.index, end), references: source.slice(match.index, end) })
     spans.push([match.index, end]); re.lastIndex = end
   }
-  if ([...source.matchAll(/\bfunc\b/g)].length !== spans.length)
-    throw new Error('Missing or unsupported Swift method')
   let outside = '', outsideReferences = '', previous = 0
+  const outsideSections = []
   for (const [start, end] of spans) {
+    outsideSections.push(text.slice(previous, start))
     outside += text.slice(previous, start); outsideReferences += source.slice(previous, start); previous = end
   }
+  outsideSections.push(text.slice(previous))
   outside += text.slice(previous); outsideReferences += source.slice(previous)
-  return { methods, outside, outsideReferences }
+  if (/\bfunc\b/.test(outsideReferences)) throw new Error('Missing or unsupported Swift method')
+  return { methods, outside, outsideReferences, outsideSections }
 }
-export function swiftSelectionInput(text, name) {
+function selectedInput(text, name, routing) {
   try {
-    const { methods, outside, outsideReferences } = selectionGraph(text)
+    const { methods, outside, outsideReferences, outsideSections } = selectionGraph(text)
     if (!methods.has(name)) throw new Error('Missing Swift method')
     const reached = new Set()
     const visit = method => {
@@ -156,8 +180,23 @@ export function swiftSelectionInput(text, name) {
     }
     for (const method of [name, 'setUp', 'tearDown', 'setUpWithError', 'tearDownWithError']) visit(method)
     for (const reference of outsideReferences.matchAll(/\b(\w+)\b/g)) visit(reference[1])
-    return hash([outside, [...reached].sort().map(method => [method, methods.get(method).raw])])
+    if (routing && outsideSections.slice(1, -1).some(section => !section.trim() && !/[\r\n]/.test(section)))
+      throw new Error('Unsupported Swift declaration separator')
+    const declarations = routing ? outsideSections.filter(section => section.trim()) : outside
+    return hash([declarations, [...reached].sort().map(method => [method, methods.get(method).raw])])
   } catch {
     return hash(text)
   }
+}
+
+/** Measured identities retain their original byte encoding, including separators. */
+export function swiftSelectionInput(text, name) {
+  return selectedInput(text, name, false)
+}
+
+/** Routing ignores only empty separators around method definitions. Class
+ * declarations/literals and reachable method bodies still participate unchanged.
+ */
+export function swiftRoutingInput(text, name) {
+  return selectedInput(text, name, true)
 }

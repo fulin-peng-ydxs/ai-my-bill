@@ -108,10 +108,17 @@ export function descendantGroups(pid, timeout, { platform = process.platform, ex
 /** 内外层执行器共用同一有界清理：正常完成不扫描；停止后保留各层进程组直至最终强杀。 */
 export function processCleanup(pid, { graceMs = 10_000, scope } = {}) {
   const groups = new Set(Number.isSafeInteger(pid) && pid > 1 ? [pid] : [])
+  const failures = new Map()
+  const retain = (operation, failure) => {
+    if (!failures.has(operation)) failures.set(operation, failure)
+  }
+  const failure = () => {
+    const errors = [...new Set(failures.values())]
+    return errors.length > 1 ? new AggregateError(errors, '受管进程清理发生多项失败。') : errors[0]
+  }
   let stopping = false,
     finished = false,
-    timer,
-    error
+    timer
   const kill = (group, signal) => {
     try {
       // 直接发送目标信号；signal 0 的权限探测并不证明实际信号无法发送，退出竞争由 ESRCH 接纳。
@@ -121,7 +128,7 @@ export function processCleanup(pid, { graceMs = 10_000, scope } = {}) {
         // 权限错误不能视为退出。只探测本次组长的存活，保留组信号与组长状态的区别。
         let leader = 'alive'
         try { process.kill(group,0) } catch (probe) { leader=probe.code ?? 'unknown' }
-        error ??= new Error(`清理进程组 ${group} 的 ${signal} 失败（${e.code ?? 'unknown'}，组长=${leader}）。`, { cause:e })
+        retain(`signal:${group}:${signal}`, new Error(`清理进程组 ${group} 的 ${signal} 失败（${e.code ?? 'unknown'}，组长=${leader}）。`, { cause:e }))
       }
     }
   }
@@ -131,13 +138,13 @@ export function processCleanup(pid, { graceMs = 10_000, scope } = {}) {
       try {
         scope.seal()
       } catch (e) {
-        error ??= e
+        retain('seal', e)
       }
       // 关闭标记落盘失败不能跳过已经登记的补偿组；保留失败，但仍尽力回收当前范围。
       try {
         for (const group of scope.groups()) groups.add(group)
       } catch (e) {
-        error ??= e
+        retain('groups', e)
       }
     }
     // 成功的设备启动请求将本组服务交给 UUID 级生命周期；仍关闭登记并回收其他受管子组。
@@ -156,7 +163,7 @@ export function processCleanup(pid, { graceMs = 10_000, scope } = {}) {
         try {
           for (const group of descendantGroups(pid, Math.min(2_000, graceMs))) groups.add(group)
         } catch (e) {
-          error = e
+          retain('snapshot', e)
         }
       }
       if (signal === 'SIGKILL') force()
@@ -169,12 +176,15 @@ export function processCleanup(pid, { graceMs = 10_000, scope } = {}) {
       try {
         // 命令结束也关闭自己的登记分支，避免成功退出的组长遗留后台成员后丢失归属。
         if (stopping || scope) force(handoff && !stopping)
-        if (error) throw error
+      } catch (error) {
+        retain('force', error)
       } finally {
         finished = true
         clearTimeout(timer)
-        scope?.finish(error)
       }
+      const error = failure()
+      try { scope?.finish(error) } catch (error) { retain('finish', error) }
+      if (failures.size) throw failures.has('finish') ? failure() : error
     }
   }
 }

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { checkScopeInputs } from './ios-validation-policy.mjs'
 
 const catalog = root => path.join(root, '.local/ios/tmp/ai-agent/ios-ci-local-index')
 const validKeys = keys => Array.isArray(keys) && keys.length > 0 && keys.every(key =>
@@ -24,7 +25,9 @@ const plain = file => {
  * terminates only its own pending attempt, never an earlier complete requirement.
  */
 export function selectedCheckAttempt(root, directory, required, input) {
-  const row = validate(root, { run: directory, inputHash: input, completedAt: Date.now(), required, status: 'running' })
+  const scopeInputs = checkScopeInputs(root, required)
+  const row = validate(root, { run: directory, inputHash: input, completedAt: Date.now(), required, status: 'running',
+    ...(scopeInputs ? { scopeInputs, suiteName: path.basename(directory) } : {}) })
   const base = catalog(root)
   fs.mkdirSync(base, { recursive: true, mode: 0o700 })
   if (fs.realpathSync(base) !== base || !fs.lstatSync(base).isDirectory()) throw new Error('定向检查登记目录归属无效。')
@@ -43,14 +46,17 @@ export function selectedCheckAttempt(root, directory, required, input) {
   }
 }
 
-export function selectedCheckFailures(root) {
+export function selectedCheckRecords(root) {
   const base = catalog(root)
   if (!fs.existsSync(base)) return []
   if (fs.realpathSync(base) !== base || !fs.lstatSync(base).isDirectory()) throw new Error('定向检查登记目录归属无效。')
   const names = fs.readdirSync(base).filter(name => /^selected-[a-f0-9]{64}\.json$/.test(name))
   if (names.length > 10000) throw new Error('定向检查登记超过上限。')
-  return names.flatMap(name => {
-    const row = validate(root, plain(path.join(base, name)))
+  return names.map(name => validate(root, plain(path.join(base, name))))
+}
+
+export function selectedCheckFailures(root) {
+  return selectedCheckRecords(root).flatMap(row => {
     // A leaf finishes before its suite receipt and group terminal are published.
     // Missing/failed outer completion must keep the negative effective.
     const readTerminal = file => {

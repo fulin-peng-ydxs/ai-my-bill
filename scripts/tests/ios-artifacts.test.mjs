@@ -19,6 +19,7 @@ function hashableProject(p) {
     'app/vite.config.ts', 'app/tsconfig.json', 'app/tsconfig.tools.json', 'scripts/normalize-capacitor-spm.mjs'])
     if (!fs.existsSync(path.join(p.root, relative))) p.write(relative, 'controlled source input')
   p.write('scripts/tests/ios-controlled.test.mjs', '// controlled fixture')
+  p.write('config/ios-ci.json', '{}')
 }
 function fixture(t) {
   // Quota cases control their own pressure; the host's unrelated disk usage is not a test input.

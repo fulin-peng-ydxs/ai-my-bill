@@ -14,7 +14,9 @@ import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
 import { testOnlyAppChanges, linuxOnlyToolTest } from './ios-check-selection.mjs'
 import { toolModules, selectedToolModules } from './ios-tool-modules.mjs'
 import { withMeasuredPlanSource } from './ios-touch-inputs.mjs'
+import { refineValidationSuites, latestDeliveryBaseline, validationInput, appearanceInput, appearanceTestChange, versionMetadataOnly, unusedTestSources } from './ios-validation-policy.mjs'
 import { scriptTestFiles } from './ios-script-files.mjs'
+import { swiftRoutingInput, swiftMethodRemainder } from './ios-swift-selection.mjs'
 
 export const digest = (value) =>
   createHash('sha256')
@@ -46,6 +48,13 @@ export function suitePlanMeasurement(root, suite, source, range) {
   if (suite.kind === 'check' && ['document-contracts', 'design-contract'].includes(suite.check)) return digest([measurementInputs(root),
     contentHash(root, git(root, 'ls-files', '-co', '--exclude-standard', '-z').split('\0')
       .filter(file => /\.md$/i.test(file))), contentHash(root, ['.github/workflows']), range ?? null])
+  if (registry(root).validationScope === 1 && remoteSuite(suite)) {
+    if (suite.check === 'app-test-suite') return validationInput(root, 'app-tests')
+    if (suite.check === 'app-engineering') return digest([validationInput(root, 'app-tests'),
+      validationInput(root, 'production'), validationInput(root, 'native-driver')])
+    if (suite.check === 'script-module' || ['script-tests', 'script-tests-macos'].includes(suite.check))
+      return validationInput(root, 'scripts', suite.module ?? suite.check)
+  }
   if (remoteSuite(suite)) return measurementInputs(root)
   return suiteMeasurement(root, suite)
 }
@@ -62,6 +71,10 @@ const git = (root, ...args) =>
 /** 登记只描述现有执行器和场景，不接受任意 Shell，也不注册尚未实现的交付能力。 */
 export function registry(root, document) {
   const r = document ?? JSON.parse(fs.readFileSync(path.join(root, registryPath), 'utf8'))
+  if (r.validationScope !== undefined && r.validationScope !== 1) throw new Error('验证风险策略版本未知。')
+  if (r.validationScope === 1 && (!Array.isArray(r.maintenancePerformancePaths) || !r.maintenancePerformancePaths.length ||
+      r.maintenancePerformancePaths.some(file => typeof file !== 'string' || !file.startsWith('app/') || file.includes('..'))))
+    throw new Error('维护发布性能影响范围无效。')
   if (r.schema !== 1 || !r.suites || !r.profiles || !Array.isArray(r.rules))
     throw new Error('CI 登记结构无效。')
   if (r.ciBootScope !== undefined && ![1, 2].includes(r.ciBootScope))
@@ -250,9 +263,9 @@ export function sourceIdentity(root) {
 
 /** 选中的专项可有多条理由；完整 touch 覆盖局部 UI，但局部不会反向替代完整。 */
 export function selectSuites(r, profile, files = [], {execution, changes, root}={}) {
-  if (!['change', 'pull-request', ...Object.keys(r.profiles), ...Object.keys(r.suites)].includes(profile))
+  if (!['release', 'change', 'pull-request', ...Object.keys(r.profiles), ...Object.keys(r.suites)].includes(profile))
     throw new Error('未知 CI 范围。')
-  const change = ['change', 'pull-request'].includes(profile)
+  const change = ['release', 'change', 'pull-request'].includes(profile)
   const retired = change ? retiredStyleChanges(root, files, changes) : new Set()
   const dependencies = new Map(files.filter(file => ['app/package.json', 'app/package-lock.json'].includes(file) && changes?.has(file))
     .map(file => [file, testOnlyDependencyChange(file, changes.get(file).before, changes.get(file).after, { root, changes })]))
@@ -285,6 +298,21 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
           reasons[selected] = [...new Set([...(reasons[selected] ?? []), ...relevant])]
         }
     }
+  const keyboardChange = change && changes?.get('app/ios/App/UITests/DictionaryTouchTests.swift')
+  if (keyboardChange?.before != null && keyboardChange.after != null &&
+      (swiftMethodRemainder(keyboardChange.before, 'test00DebugKeyboardReady') !== undefined ||
+       swiftMethodRemainder(keyboardChange.after, 'test00DebugKeyboardReady') !== undefined) &&
+      swiftRoutingInput(keyboardChange.before, 'test00DebugKeyboardReady') !==
+      swiftRoutingInput(keyboardChange.after, 'test00DebugKeyboardReady')) {
+    // This existing two-case suite actually runs the shared preparation and its
+    // real readback. Keep readiness failures; do not rerun unrelated business groups.
+    if (r.suites['ui-dictionary-2']?.kind !== 'ui' ||
+        r.suites['ui-dictionary-2'].case !== 'DictionaryUITests/DictionaryTouchTests/test02RenameProduct')
+      throw new Error('共享键盘前置缺少已登记的实际验证入口。')
+    chosen.add('ui-dictionary-2')
+    reasons['ui-dictionary-2'] = [...new Set([...(reasons['ui-dictionary-2'] ?? []),
+      'app/ios/App/UITests/DictionaryTouchTests.swift'])]
+  }
   if (change && r.unknownSource) {
     const fallback = r.unknownSource
     for (const file of files) {
@@ -305,8 +333,9 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
     const production = appInputs.some(file => !/\.spec\.ts$/.test(file) && file !== 'app/vitest.config.ts' && dependencies.get(file) !== true)
     // Preserve full/common producers and unresolved test-only fallbacks. Only an
     // App-triggered common route becomes this separate, non-candidate capability.
-    if (chosen.has('app-common') && production && appInputs.every(file => changes.has(file)) &&
-        reasons['app-common'].every(file => file.startsWith('app/'))) {
+    if (chosen.has('app-common') && production && appInputs.every(file => changes.has(file) ||
+        /\.(?:png|jpe?g|webp|heic|pdf|ttf|woff2?)$/i.test(file)) &&
+        (profile === 'release' || reasons['app-common'].every(file => file.startsWith('app/')))) {
       const suite = r.suites['app-engineering']
       if (suite?.kind !== 'check' || suite.check !== 'app-engineering' || suite.runner !== 'linux') throw new Error('App 工程能力未登记。')
       chosen.delete('app-common'); chosen.add('app-engineering')
@@ -327,14 +356,32 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
       }
     }
   }
-  if (profile === 'pull-request' || (profile==='change' && execution==='local'))
-    for (const name of r.onDemandSuites) chosen.delete(name)
+  const appearanceFiles = files.filter(file => appearanceInput(file) && !file.includes('/AppIcon.appiconset/') ||
+    appearanceTestChange(file, changes?.get(file)))
+  if (change && r.validationScope === 1 && appearanceFiles.length) {
+    if (!r.suites['native-appearance']) throw new Error('原生外观能力未登记。')
+    chosen.add('native-appearance'); reasons['native-appearance'] = appearanceFiles
+  }
+  if (profile === 'release') {
+    chosen.add('dependency-audit'); reasons['dependency-audit'] = ['release'];
+    chosen.add('secrets-history'); reasons['secrets-history'] = ['release'];
+  }
+  const unusedTests = profile === 'release' && r.validationScope === 1 ? unusedTestSources(root, files, changes) : new Set()
+  const performanceFiles = profile === 'release' && r.validationScope === 1 ? files.filter(file =>
+    !unusedTests.has(file) && (r.maintenancePerformancePaths.some(pattern => path.matchesGlob(file, pattern)) ||
+      dependencies.has(file) && dependencies.get(file) !== true && !versionMetadataOnly(file, changes?.get(file)))) : []
+  if (performanceFiles.length) {
+    chosen.add('scale-10000'); reasons['scale-10000'] = performanceFiles
+  }
+  if (['release', 'pull-request'].includes(profile) || (profile==='change' && execution==='local'))
+    for (const name of r.onDemandSuites) if (!(name === 'scale-10000' && performanceFiles.length)) chosen.delete(name)
   if (profile==='pull-request' || execution==='remote')
     for (const name of chosen) if(!remoteSuite(r.suites[name]))chosen.delete(name)
   for (const name of chosen) for (const covered of r.supersedes[name] ?? []) chosen.delete(covered)
-  return consolidateRecovery(Object.keys(r.suites)
+  return consolidateRecovery(refineValidationSuites(Object.keys(r.suites)
     .filter((name) => chosen.has(name))
-    .map((name) => ({ name, ...r.suites[name], reasons: reasons[name] })))
+    .map((name) => ({ name, ...r.suites[name], reasons: reasons[name] })), files, changes, r.validationScope)
+    .filter(s => !(profile === 'release' && s.mode === 'ios-build')))
 }
 
 /** Keep routing and the leaf's file set aligned. A named/full run has no change
@@ -381,7 +428,7 @@ export function changeContents(root, files, base, head) {
     try { return git(root, 'show', revision + ':' + file).toString() }
     catch { return null }
   }
-  return new Map(files.filter(file => /\.(?:[cm]?[jt]sx?|vue|css|json|sql|py|sh|html|swift)$/.test(file) ||
+  return new Map(files.filter(file => /\.(?:[cm]?[jt]sx?|vue|css|json|sql|py|sh|html|swift|pbxproj)$/.test(file) ||
     ['scripts/ios-app.mjs', 'scripts/lib/ios-ci-run.mjs', 'app/ios/App/UITests/DictionaryTouchTests.swift'].includes(file))
     .map(file => {
       const absolute = path.join(root, file)
@@ -391,17 +438,23 @@ export function changeContents(root, files, base, head) {
     }))
 }
 
-export function createPlan(root, profile, { base, head, execution=profile==='pull-request'?'remote':'local' } = {}) {
+export function createPlan(root, profile, { base, head, execution=profile==='pull-request'?'remote':'local', completedPlan } = {}) {
   if(!['local','remote'].includes(execution) || (profile==='pull-request' && execution!=='remote'))throw new Error('CI 执行位置无效。')
   assertNpmSources(JSON.parse(fs.readFileSync(path.join(root, 'app/package-lock.json'), 'utf8')))
   const r = registry(root),
     source = sourceIdentity(root)
+  if (profile === 'release' && r.validationScope !== 1) throw new Error('维护发布需要已登记的新验证协议。')
   if(execution==='remote' && !['pull-request','change','scripts','common','dependency-audit'].includes(profile) && !(r.suites[profile] && remoteSuite(r.suites[profile])))
     throw new Error('远端仅运行常规检查；模拟器、完整候选及安装在本地执行。')
   head ??= source.commit
   if (head !== source.commit) throw new Error('被测 head 必须等于当前检出提交。')
+  const delivery = profile === 'release' ? latestDeliveryBaseline(root, { completedPlan }) : undefined
+  if (delivery) {
+    if (execution !== 'local' || base && base !== delivery.commit) throw new Error('发布范围必须使用最新正式交付基线且仅在本机核验。')
+    base = delivery.commit
+  }
   let files = [], range = null
-  if (['change', 'pull-request'].includes(profile)) {
+  if (['release', 'change', 'pull-request'].includes(profile)) {
     files = changedPaths(root, base, head)
     range = { base, head }
     if (profile === 'pull-request') {
@@ -410,8 +463,13 @@ export function createPlan(root, profile, { base, head, execution=profile==='pul
     }
   }
   const changes = range ? changeContents(root, files, range.mergeBase ?? base) : undefined
-  const suites = selectSuites(r, profile, files,{execution, changes, root})
-  const changing=['change','pull-request'].includes(profile)
+  const selectedSuites = selectSuites(r, profile, files,{execution, changes, root})
+  // PR already owns regular checks. Maintenance archives consume that actual
+  // dual gate instead of running Linux's common suite again on the local Mac.
+  const remoteCommon = profile === 'release' ? selectedSuites.filter(s => remoteSuite(s) &&
+    !['dependency-audit', 'secrets-history'].includes(s.name)) : []
+  const suites = profile === 'release' ? selectedSuites.filter(s => !remoteCommon.includes(s)) : selectedSuites
+  const changing=['release','change','pull-request'].includes(profile)
   const localRequired=changing && execution==='remote'
     ? profile === 'pull-request'
       ? requiredLocalFromPolicies(JSON.parse(git(root, 'show', base + ':' + registryPath)), r, files, changes, root)
@@ -424,6 +482,8 @@ export function createPlan(root, profile, { base, head, execution=profile==='pul
     execution,
     source,
     range,
+    ...(delivery ? { deliveryBaseline: delivery } : {}),
+    ...(profile === 'release' ? { commonViaPr: true, remoteCommon } : {}),
     registryHash: digest(r),
     measurementInput: measurementInputs(root),
     measurementScopes: Object.fromEntries([...suites, ...localRequired]
@@ -445,7 +505,8 @@ export function executionMatrix(plan) {
 
 /** 在执行和总对账时重新规划，不接受手填轻量范围、旧源码或删掉必跑项的计划。 */
 export function assertPlan(root, plan) {
-  const current = createPlan(root, plan.profile, {...(plan.range ?? {}),execution:plan.execution})
+  const current = createPlan(root, plan.profile, {...(plan.range ?? {}),execution:plan.execution,
+    ...(plan.profile === 'release' ? { completedPlan: plan } : {})})
   if (JSON.stringify(current) !== JSON.stringify(plan))
     throw new Error('CI 计划、源码、登记或变更范围已失效。')
   return current
@@ -453,6 +514,7 @@ export function assertPlan(root, plan) {
 
 /** Rebind delivery metadata without editing measured reports; legacy or changed execution inputs fail closed. */
 export function assertMeasuredPlan(root, plan, suiteName) {
+  if (plan.profile === 'release' && !suiteName) return assertPlan(root, plan)
   const { id, ...body } = plan
   const r = registry(root)
   if (plan.measurementFormat !== undefined && plan.measurementFormat !== 2)

@@ -100,7 +100,7 @@ export function compilerFailures(root, currentInput) {
 
 /** Local gates and final promotion share the same source-only failure view. */
 export function withCompilerFailures(root, failure, suite, currentInput, negatives = compilerFailures(root,currentInput)) {
-  if (suite.kind !== 'ui' && !(suite.kind === 'full' && ['ios-smoke','ios-touch'].includes(suite.mode))) return failure
+  if (!['ui', 'native'].includes(suite.kind) && !(suite.kind === 'full' && ['ios-smoke','ios-touch'].includes(suite.mode))) return failure
   const failureTimes = {...failure.failureTimes}
   for (const negative of negatives) for (const target of negative.required) {
     const common = /^check\/(?:app-build|probe-build|resources\/source)$/.test(target)
@@ -235,7 +235,7 @@ export function compilerStageRepairs(failure, verified, currentInput, suite) {
     const common = /^check\/(?:app-build|probe-build|resources\/source)$/.test(target)
     const ui = target === 'native-build/DictionaryTouch/Release' && (!suite || suite.kind === 'ui' || suite.mode === 'ios-touch')
     const native = target === 'native-build/App/Debug' && suite &&
-      (suite.kind === 'full' && suite.mode === 'ios-smoke' || suite.kind === 'scenario' && !suite.scenario?.startsWith('scale-'))
+      (suite.kind === 'native' || suite.kind === 'full' && suite.mode === 'ios-smoke' || suite.kind === 'scenario' && !suite.scenario?.startsWith('scale-'))
     if (!common && !ui && !native) continue
     const proof = verified.find(p => p.status === 'passed' && p.input === currentInput &&
       Number.isSafeInteger(p.stages[target]) && p.stages[target] > time && p.stages[target] <= p.completedAt)

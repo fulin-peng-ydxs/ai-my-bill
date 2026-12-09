@@ -1,5 +1,6 @@
 import { compilerFailures, verifiedCompilerProofs } from './ios-compiler-proofs.mjs'
 import fs from 'node:fs'
+import { checkScopeInputs, validationProtocol } from './ios-validation-policy.mjs'
 import { validateLocalPartial } from './ios-local-partials.mjs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -242,7 +243,9 @@ export function recordLocal(root, run, result) {
       inputHash: result.inputHash,
       ...(result.compilerInput ? {compilerInput:result.compilerInput,check:result.check,options:result.options} : {}),
       environment: result.environment,
-      required: failure.required
+      required: failure.required,
+      ...(validationProtocol(root) === 1 && result.inputHash === inputHash(root)
+        ? { scopeInputs: checkScopeInputs(root, failure.required) } : {})
     }
   }
   if (result.status === 'passed') {
@@ -482,14 +485,12 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
   const same = state.history.filter((attempt) => attempt.mode === mode && attempt.fingerprint === fingerprint)
   const current = currentAttempts(state, fingerprint)
   const currentPending = current.get(mode)?.status !== 'passed' ? current.get(mode) : undefined
-  const currentOtherPending = [...current.values()]
-    .filter((attempt) => attempt.status !== 'passed')
-    .sort((a, b) => b.startedAt - a.startedAt)[0]
   // 修复新输入可继续正常开发；切回旧输入时，旧输入自己的失败仍须修复。
   const otherInputPending = Object.values(state.attempts)
+    .filter(attempt => attempt.mode === mode)
     .filter((attempt) => attempt.status !== 'passed' && current.get(attempt.mode)?.status !== 'passed')
     .sort((a, b) => b.startedAt - a.startedAt)[0]
-  const pending = currentPending ?? currentOtherPending ?? otherInputPending
+  const pending = currentPending ?? otherInputPending
   const passed = same.filter((attempt) => attempt.status === 'passed').at(-1)
   const inputs = context.inputHash ?? proofs[0].result.inputHash
   const environment = context.environment ?? proofs[0].result.environment
@@ -499,9 +500,6 @@ export function beginFull(root, mode, evidence, fingerprint, ownerPid, context =
     for (const key of keys) requirements.set(key, Math.max(requirements.get(key) ?? 0, after))
   }
   if (pending) {
-    if (pending.mode !== mode) {
-      throw new Error(`先处理 ${pending.mode} 的未完成/失败验收，不能转跑另一套完整验收。`)
-    }
     need(
       (pending.failure ?? failureDetails({ ...pending, root }, pending.failedCases)).required,
       pending.finishedAt ?? pending.startedAt

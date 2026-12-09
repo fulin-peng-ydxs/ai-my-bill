@@ -107,10 +107,13 @@ test('夹具 mode 与传递函数依赖分阶段，选中断言和间接导入�
   assert.throws(() => touchStageInputs(f.root), /夹具依赖缺失/)
 })
 
-test('Swift 方法发现忽略注释、raw 文本，未知动态及嵌套声明不缩小范围', () => {
+test('Swift 方法发现忽略注释、raw 文本及局部函数，未知动态和外层声明不缩小范围', () => {
   const source = 'class T { /* func testFake() {} */ func testOne() { let x = #"func testText() {}"# } func helper() {} }'
   assert.deepEqual(swiftTestMethods(source), ['testOne'])
-  assert.equal(swiftTestMethods('class T { func testOne() { func nested() {} } }'), undefined)
+  assert.deepEqual(swiftTestMethods('class T { func testOne() { func nested() {} } }'), ['testOne'])
+  assert.deepEqual(swiftTestMethods('class T { func testOne() { func testLocal() {} } }'), ['testOne'])
+  assert.equal(swiftTestMethods('class T { func testOne() {} func unsupported<T>(_ value: T) {} }'), undefined)
+  assert.equal(swiftTestMethods('class T { func testOne() {} func testOne() {} }'), undefined)
   assert.equal(swiftTestMethods('class T { func testOne() { NSSelectorFromString("helper") } }'), undefined)
 })
 

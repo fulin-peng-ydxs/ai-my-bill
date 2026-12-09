@@ -376,9 +376,11 @@ test('正式归档：双门禁和人工通过后复用相同包，重复操作�
   p.commit()
   const c = candidate(p), original = fs.readFileSync(path.join(c.dir, 'release.json'))
   recordManualAcceptance(p.root, c.dir, feedback, c.installation, p.signer, p.pair.privateKey)
-  const pull = { state: 'OPEN', baseRefName: 'codex/offline-ios-app', headRefOid: p.git('rev-parse', 'HEAD'),
+  const pull = { state: 'MERGED', baseRefName: 'codex/offline-ios-app', headRefOid: p.git('rev-parse', 'HEAD'),
     url: 'https://example.invalid/pull/1', statusCheckRollup: ['CI common result', 'Local evidence result']
       .map(name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }
+  assert.throws(() => promoteCandidate(p.root, c.dir, '1', p.signers, () => ({ ...pull, state: 'OPEN' })), /PR 与冻结源码不匹配/)
+  assert.deepEqual(fs.readFileSync(path.join(c.dir, 'release.json')), original)
   assert.throws(() => promoteCandidate(p.root, c.dir, '1', p.signers, () => pull), /--final/)
   let finalChecks = 0
   const options = { finalDirectory: 'fixture-final', verifyFinal: (root, directory, production) => {

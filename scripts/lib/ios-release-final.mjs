@@ -1,18 +1,19 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { resultsDirectory, reconcile, validateSuiteEvidence } from './ios-ci-run.mjs'
-import { assertMeasuredPlan, digest, registry } from './ios-ci-plan.mjs'
+import { assertPlan, assertMeasuredPlan, digest, registry } from './ios-ci-plan.mjs'
 import { productionIdentity } from './ios-manual-acceptance.mjs'
 import { nativeEnvironment, measurementHost } from './ios-evidence-inputs.mjs'
 import { partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
-import { readState, inputHash } from './ios-verification.mjs'
+import { readState, inputHash, requireEvidence } from './ios-verification.mjs'
 import { assertCapacityMeasurement } from './ios-capacity-registration.mjs'
 import { validateCapacityPartial } from './ios-capacity-evidence.mjs'
 import { assertEvidenceTerminal } from './ios-evidence-terminal.mjs'
 import { formalAttempts, assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
-import { assertCommonFailureBarrier, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
+import { assertCommonFailureBarrier, assertEngineeringFailureBarrier, commonFailureRequirements, readCommonChecks } from './ios-common-checks.mjs'
+import { selectedCheckRecords } from './ios-selected-checks.mjs'
 import { verifiedCompilerProofs, compilerStageRepairs, withCompilerFailures, compilerFailures } from './ios-compiler-proofs.mjs'
-import { measuredStageProofs } from './ios-local-gate.mjs'
+import { localGate, measuredStageProofs } from './ios-local-gate.mjs'
 import { formalTouchOwner, uiPreparationProofs, formalUiPreparation, uiPreparationRepairs } from './ios-ui-preparation-proofs.mjs'
 
 const read = file => {
@@ -20,10 +21,96 @@ const read = file => {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 
-/** A later complete UI suite may repair its registration barrier; never relabel the older full touch run. */
+/** PR success does not erase later local negatives. Consume only real, later
+ * repairs; ordinary archives without negatives do not scan or rerun common checks.
+ */
+export function maintenanceCommonRepairs(root) {
+  const current = inputHash(root), required = commonFailureRequirements(root, current)
+  if (!required.length) return []
+  const state = readState(root), records = selectedCheckRecords(root).filter(row => row.status === 'passed')
+    .sort((a, b) => b.completedAt - a.completedAt)
+  const cache = new Map(), repairs = []
+  const checked = (key, inspect) => {
+    if (!cache.has(key)) {
+      try { cache.set(key, inspect()) }
+      catch { cache.set(key, undefined) } // Invalid positives never remove a durable negative.
+    }
+    return cache.get(key)
+  }
+  const base = path.join(root, '.local/ios/tmp/ai-agent')
+  const local = fs.readdirSync(base).filter(name => /^ios-check-[A-Za-z0-9]+$/.test(name))
+  if (local.length > 10000) throw new Error('局部检查超过上限，不能忽略未核对的失败。')
+  const engineering = [...Object.values(state.engineeringAttempts ?? {}), ...state.history]
+    .filter(row => row.status === 'passed')
+  for (const { failure, target, key } of required) {
+    let repair
+    for (const row of records) {
+      if (row.completedAt <= failure.completedAt || !row.required.some(value =>
+        (value.startsWith('app-test/') ? 'check/app-tests' : value) === key) ||
+        failure.suiteName?.startsWith('tools-') && row.suiteName?.startsWith('tools-') && failure.suiteName !== row.suiteName) continue
+      const directory = path.dirname(row.run)
+      const proof = checked(row.run, () => {
+        const plan = read(path.join(directory, 'ci-plan.json'))
+        const suite = plan.suites.find(item => item.name === path.basename(row.run))
+        // The index's inputHash and plan.measurementInput are different encodings.
+        // The original plan/receipt validator establishes actual current inputs.
+        if (plan.execution !== 'local' || !suite || row.suiteName !== undefined && row.suiteName !== suite.name) return
+        validateSuiteEvidence(root, directory, plan, suite, { reuse: true })
+        const receipt = read(path.join(row.run, 'receipt.json'))
+        if (receipt.completedAt > Date.now() || row.completedAt < receipt.startedAt || row.completedAt > receipt.completedAt) return
+        return { suite, receipt, run: path.relative(root, row.run), reportHash: digest(receipt) }
+      })
+      if (!proof || proof.receipt.startedAt <= failure.completedAt) continue
+      const check = proof.suite.check
+      const covered = check === 'app-test-suite' ? ['check/app-tests', 'check/app-coverage']
+        : check === 'app-engineering' ? ['check/app-build', 'check/probe-build', 'check/resources/source', 'check/app-tests', 'check/app-coverage']
+          : check === 'script-tests' ? ['check/script-tests', ...(proof.receipt.platform === 'darwin' ? ['check/script-tests-macos'] : [])]
+            : check === 'script-tests-macos' ? ['check/script-tests-macos']
+              : check === 'script-module' && failure.suiteName === proof.suite.name ? ['check/script-tests'] : []
+      if (covered.includes(key)) {
+        repair = { target, run: proof.run, startedAt: proof.receipt.startedAt,
+          completedAt: proof.receipt.completedAt, reportHash: proof.reportHash }
+        break
+      }
+    }
+    for (const row of repair ? [] : engineering) {
+      if ((row.finishedAt ?? row.completedAt ?? 0) <= failure.completedAt) continue
+      const proof = checked(row.run, () => readCommonChecks(root, row.run, current))
+      const phase = proof?.phases.find(item => item.coverage.includes(key) && item.startedAt > failure.completedAt)
+      if (phase) { repair = { target, run: path.relative(root, proof.run), startedAt: phase.startedAt,
+        completedAt: phase.finishedAt, reportHash: proof.resultHash }; break }
+    }
+    for (const name of repair ? [] : local) {
+      const run = path.join(base, name)
+      const header = checked('header:' + run, () => read(path.join(run, 'result.json')))
+      if (header?.status !== 'passed' || !(header.startedAt > failure.completedAt) || !header.coverage?.includes(target)) continue
+      const proof = checked(run, () => {
+        const { result } = requireEvidence(root, run, current)
+        if (!['app-tests', 'script-tests', 'app-build', 'probe-build', 'resources'].includes(result.check)) return
+        const terminal = assertEvidenceTerminal(root, result, result, 'debug check', { requireCleanup: true })
+        if (terminal.check?.run !== path.relative(root, run) || terminal.check.name !== result.check ||
+            terminal.check.inputHash !== result.inputHash) return
+        return { result, terminal }
+      })
+      // A filtered App result repairs its exact assertion only. Whole App tests
+      // and coverage require the registered complete producer, including its inventory.
+      if (proof?.result.startedAt > failure.completedAt && proof.result.coverage.includes(target) &&
+          (proof.result.check !== 'app-tests' || target.startsWith('app-test/'))) {
+        repair = { target, run: path.relative(root, run), startedAt: proof.result.startedAt,
+          completedAt: proof.result.completedAt, reportHash: digest(proof) }
+        break
+      }
+    }
+    if (!repair) throw new Error('维护发布存在未修复的普通检查失败、取消或未完成：' + target)
+    repairs.push(repair)
+  }
+  return [...new Map(repairs.map(row => [JSON.stringify([row.target, row.run]), row])).values()]
+}
+
+/** A later complete local suite may repair its registration barrier; never relabel the older full run. */
 export function registeredUiRepair(root, failure, rows, environment, validate = validateSuiteEvidence) {
   const definition = registry(root).suites[failure.suite]
-  if (definition?.kind !== 'ui') return
+  if (!['ui', 'native'].includes(definition?.kind)) return
   const barrier = failure.completedAt ?? failure.startedAt
   const success = rows.filter(row => row.suite === failure.suite && row.status === 'passed' && row.startedAt > barrier)
     .sort((a, b) => b.startedAt - a.startedAt || b.completedAt - a.completedAt)[0]
@@ -34,7 +121,7 @@ export function registeredUiRepair(root, failure, rows, environment, validate = 
   const strip = ({ name, reasons, ...value }) => value
   if (plan.execution !== 'local' || !suite || digest(strip(suite)) !== digest(strip(definition)) ||
       success.input !== plan.measurementInput || success.scopeInput !== plan.measurementScopes?.[suite.name])
-    throw new Error('后续 UI 专项登记与原计划不符。')
+    throw new Error('后续本地专项登记与原计划不符。')
   validate(root, directory, plan, suite, { reuse: true })
   const receipt = read(path.join(directory, suite.name, 'receipt.json'))
   const primary = receipt.reports.find(report => report.primary && report.role === 'primary')
@@ -43,7 +130,7 @@ export function registeredUiRepair(root, failure, rows, environment, validate = 
       !Number.isSafeInteger(success.startedAt) || !Number.isSafeInteger(success.completedAt) ||
       success.completedAt < success.startedAt || success.completedAt > Date.now() ||
       result?.environment !== JSON.stringify(environment))
-    throw new Error('后续 UI 专项时间、平台或原件归属不符。')
+    throw new Error('后续本地专项时间、平台或原件归属不符。')
   return { suite: suite.name, directory: success.directory, startedAt: receipt.startedAt,
     completedAt: receipt.completedAt, reportHash: digest(receipt), planHash: digest(plan) }
 }
@@ -55,6 +142,8 @@ export function verifyFinalCandidate(root, input, production, {
   if (!input) throw new Error('正式归档缺少 --final 最终集中验收目录。')
   const directory = resultsDirectory(root, input), plan = read(path.join(directory, 'ci-plan.json'))
   const original = read(path.join(directory, 'ci-result.json'))
+  if (plan.profile === 'release')
+    return verifyMaintenanceCandidate(root, directory, plan, original, production, { recheck, environment })
   if (plan.profile !== 'final' || plan.execution !== 'local' || original.status !== 'passed' ||
     original.completeCandidate !== true || original.plan !== plan.id || original.profile !== 'final' ||
     original.execution !== 'local' || digest(original.source) !== digest(plan.source) ||
@@ -145,7 +234,9 @@ export function verifyFinalCandidate(root, input, production, {
   const formalRows = formalAttempts(root), registeredRepairs = []
   for (const row of formalRows) {
     if (row.status === 'passed') continue
-    const source = sources.get(row.suite) ?? (definitions[row.suite]?.kind === 'ui' ? sources.get('touch') : undefined)
+    const kind = definitions[row.suite]?.kind
+    const source = sources.get(row.suite) ?? (kind === 'ui' ? sources.get('touch')
+      : kind === 'native' ? sources.get('native-sqlite') : undefined)
     const time = row.completedAt ?? row.startedAt
     if (source && (!Number.isSafeInteger(time) || time <= 0 || time >= source.receipt.startedAt)) {
       const repair = Number.isSafeInteger(time) && time > 0 && registeredUiRepair(root, row, formalRows, actualEnvironment)
@@ -164,4 +255,46 @@ export function verifyFinalCandidate(root, input, production, {
     ...(commonRepairs.length ? { commonRepairs: [...new Map(commonRepairs.map(proof =>
       [JSON.stringify([proof.suite, proof.target, proof.run]), proof])).values()] } : {})
   }
+}
+
+/** Maintenance archives consume a change-selected release result. Full milestone
+ * acceptance remains explicit; a PR summary cannot substitute for either scope.
+ */
+export function verifyMaintenanceCandidate(root, directory, plan, original, production, {
+  recheck = reconcile, environment = nativeEnvironment, gate = localGate, attempts = formalAttempts,
+  validatePlan = assertPlan, identity = productionIdentity
+} = {}) {
+  validatePlan(root, plan)
+  if (plan.profile !== 'release' || plan.execution !== 'local' || plan.commonViaPr !== true || original.status !== 'passed' ||
+      original.releaseReady !== true || original.plan !== plan.id || original.profile !== 'release' ||
+      original.execution !== 'local' || digest(original.source) !== digest(plan.source) ||
+      identity(root, plan.source.commit).input !== production.input)
+    throw new Error('维护发布结果未通过或不属于当前候选。')
+  const checked = recheck(root, directory, undefined, undefined, { reuse: true })
+  if (checked.status !== 'passed' || checked.releaseReady !== true ||
+      JSON.stringify(original.suites) !== JSON.stringify(checked.suites))
+    throw new Error('维护发布原件复核失败。')
+  const commonRepairs = maintenanceCommonRepairs(root)
+  const names = new Set(plan.suites.map(suite => suite.name)), barriers = {}
+  for (const row of attempts(root)) {
+    if (!names.has(row.suite) || row.status === 'passed') continue
+    const time = row.completedAt ?? row.startedAt
+    if (!Number.isSafeInteger(time) || time <= 0 || time > Date.now()) throw new Error('专项失败登记时间无效。')
+    barriers[row.suite] = Math.max(barriers[row.suite] ?? 0, time)
+  }
+  const readiness = gate(root, directory, [path.relative(root, directory)], {
+    reuse: true, readEnvironment: environment, barriers, writeReports: false
+  })
+  if (readiness.status !== 'passed') throw new Error('维护发布存在未完成专项或较新失败：' + (readiness.error ?? '未知'))
+  for (const row of checked.suites) {
+    const receipt = read(path.join(directory, row.suite, 'receipt.json'))
+    if (barriers[row.suite] && !(receipt.startedAt > barriers[row.suite]))
+      throw new Error('维护发布存在较新登记失败：' + row.suite)
+  }
+  return { directory: path.relative(root, directory), plan: plan.id, resultHash: digest(original),
+    source: plan.source, productionInput: production.input, scope: 'maintenance-release',
+    baseline: plan.deliveryBaseline, suites: plan.suites.map(suite => suite.name),
+    ...(commonRepairs.length ? { commonRepairs } : {}),
+    commonVerification: 'merged-pr-double-gate',
+    releaseReady: true, completeCandidate: false }
 }

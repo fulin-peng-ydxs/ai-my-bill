@@ -18,7 +18,7 @@ import { runCommand } from './ios-processes.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { assertBootStatus } from './ios-boot-proof.mjs'
 import { registerArtifact } from './ios-artifacts.mjs'
-import { readCommonChecks, validateCommonChecks, validateCommonReuse, assertEngineeringFailureBarrier } from './ios-common-checks.mjs'
+import { readCommonChecks, validateCommonChecks, validateCommonReuse, assertEngineeringFailureBarrier, assertSelectedFailureBarrier } from './ios-common-checks.mjs'
 import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 
 const read = (file) => JSON.parse(plainFile(file))
@@ -177,7 +177,7 @@ export async function executeGroup(root, directory, group, { command = runComman
       break
     } catch { /* Missing/stale local output is a cache miss; it cannot establish a passed suite. */ }
   }
-  const needsSession = suites.some(s => ['full','ui','scenario'].includes(s.kind))
+  const needsSession = suites.some(s => ['full','ui','native','scenario'].includes(s.kind))
   const closeSession = async () => {
     if(!session || closeAttempted)return
     closeAttempted=true
@@ -272,7 +272,7 @@ export async function executeGroup(root, directory, group, { command = runComman
           const { engineeringCommands, engineeringReports, assertEngineeringReports } = await import('./ios-app-engineering.mjs')
           const { selectedCheckAttempt } = await import('./ios-selected-checks.mjs')
           const finish = process.env.GITHUB_ACTIONS === 'true' ? () => {} : selectedCheckAttempt(root, dest,
-            ['check/app-build', 'check/probe-build', 'check/app-tests', 'check/app-coverage', 'check/resources/source', 'check/script-tests'], inputHash(root))
+            ['check/app-build', 'check/probe-build', 'check/app-tests', 'check/app-coverage', 'check/resources/source'], inputHash(root))
           let passed = false, primary
           try {
             for (const name of ['app-build', 'probe-build', 'resources']) {
@@ -360,7 +360,7 @@ export async function executeGroup(root, directory, group, { command = runComman
           if (suite.kind === 'engineering') proof = marker(await exec([suite.mode,
             ...(commonSource ? ['--common-from', commonSource] : [])]), 'CI_RESULT')
           if (suite.kind === 'scenario') proof = marker(await exec(['debug','run','--session',await ensureSession(),'--scenario',suite.scenario]),'EVIDENCE')
-          if (suite.kind === 'ui')
+          if (['ui', 'native'].includes(suite.kind))
             proof = marker(
               await exec([
                 'debug',
@@ -484,6 +484,14 @@ function assertOriginalPartial(root,directory,receipt,result) {
   const originalRun = path.dirname(path.resolve(base,original.origin))
   if (!originalRun.startsWith(base+path.sep) || digest(validateLocalPartial(root,originalRun)) !== digest(result))
     throw new Error('局部归档结果与原始封存结果不一致。')
+  if (receipt.registration) {
+    const binding = receipt.registration
+    const attempt = read(path.join(base, 'ios-verification-state.json')).localAttempts?.[path.relative(root, originalRun)]
+    if (binding.schema !== 1 || binding.kind !== 'ui-original' || binding.run !== path.relative(root, originalRun) ||
+        binding.resultHash !== digest(result) || receipt.startedAt !== attempt?.measurement?.startedAt ||
+        receipt.completedAt !== result.completedAt)
+      throw new Error('UI 登记改变了原始来源或执行时间。')
+  }
   for (const report of receipt.reports.filter(r=>r.role==='primary')) {
     const source = path.resolve(base,report.origin)
     if (!source.startsWith(base+path.sep) || !plainFile(source).equals(plainFile(path.join(directory,report.path))))
@@ -732,7 +740,7 @@ function validateReports(root, directory, suite, receipt,plan) {
       validateScenario(root,suite.scenario,result,name=>plainFile(reportFor(name)).toString(),name=>readScaleCold(reportFor(name)))
     }
   }
-  if (suite.kind === 'ui') {
+  if (['ui', 'native'].includes(suite.kind)) {
     const kind = suite.case ? 'case' : 'scenario'
     const target = suite.case ?? suite.scenario
     const expected = selection('--' + kind, target, []).cases
@@ -754,6 +762,7 @@ function validateReports(root, directory, suite, receipt,plan) {
     )
       throw new Error('UI 实际执行数或原始日志不符。')
     const readback = receipt.reports.find(r => r.role === 'primary' && r.origin?.endsWith('/readback.log'))
+    if (suite.kind === 'native') { assertOriginalPartial(root,directory,receipt,result); return commonRepairs }
     if (!readback) throw new Error('UI 缺少真实回读日志。')
     assertUiReadback(selection('--' + kind, target, []), plainFile(path.join(directory, readback.path)).toString())
     assertOriginalPartial(root,directory,receipt,result)
@@ -868,6 +877,26 @@ function assertAuditFailureBarrier(root, directory, suite, receipt) {
     if (plan.execution !== 'local') continue
     const measured = plan.suites.find(item => item.name === suite.name)
     if (!measured) throw new Error('审计历史缺少原计划范围。')
+    // 新的完整审计可承接更早已结束的终态；这不消费旧成功，也不要求重建旧执行输入。
+    // 无法证明终态/归属/严格先后时仍走下面的相关性及失败屏障校验。
+    const { id, ...body } = plan
+    if (!recordError && plan.schema === 1 && id === digest(body) && measured.kind === 'audit' &&
+        (plan.measurementFormat === undefined || plan.measurementFormat === 2)) {
+      let group
+      try { group = read(suiteGroupFile(root, candidate, plan, measured)) }
+      catch { /* 快路径不能证明已结束；由下方严格校验保留错误。 */ }
+      const terminal = group?.plan === plan.id && ['passed', 'failed', 'cancelled'].includes(group.status)
+      const bound = groupOnly
+        ? validTime(group?.startedAt) && validTime(group?.completedAt) && group.completedAt >= group.startedAt
+        : later.plan === plan.id && later.suite === suite.name && later.definition === digest(measured) &&
+          isDeepStrictEqual(later.source, plan.source) && ['passed', 'failed', 'cancelled'].includes(later.status) &&
+          validTime(later.startedAt) && validTime(later.completedAt) && later.completedAt >= later.startedAt &&
+          (group?.startedAt === undefined || validTime(group.startedAt) && group.startedAt <= later.startedAt) &&
+          ((group?.completedAt === undefined && group?.status === 'passed') ||
+            validTime(group?.completedAt) && group.completedAt >= later.completedAt)
+      const endedAt = group?.completedAt ?? (groupOnly ? undefined : later.completedAt)
+      if (terminal && bound && validTime(endedAt) && receipt.startedAt > endedAt) continue
+    }
     try { assertMeasuredPlan(root,plan,suite.name) }
     catch (error) { if (error.code === 'IOS_MEASUREMENT_CHANGED') continue; throw error }
     if (recordError) throw recordError
@@ -926,6 +955,7 @@ export function validateSuiteEvidence(root, directory, plan, suite, { reuse = fa
   if (group.plan !== plan.id || group.status !== 'passed')
     throw new Error('执行组未完成或清理失败。')
   assertAuditFailureBarrier(root,directory,suite,receipt)
+  assertSelectedFailureBarrier(root, suite, receipt)
   if (receipt.aggregation) return validateAggregatedSuite(root, directory, plan, suite, receipt)
   return validateReports(root, dest, suite, receipt,plan)
 }
@@ -961,7 +991,7 @@ export function aggregateSuiteReference(root, directory, plan, suite, sourceDire
 /** Every consumer re-reads the original plan, group terminal, receipt and report bytes. */
 function validateAggregatedSuite(root, directory, plan, suite, receipt) {
   const binding = receipt.aggregation
-  if (plan.profile !== 'final' || plan.execution !== 'local' || binding.schema !== 1)
+  if (!['final', 'release'].includes(plan.profile) || plan.execution !== 'local' || binding.schema !== 1)
     throw new Error('专项汇总只用于本地固定最终计划。')
   const source = resultsDirectory(root, binding.directory)
   if (source === directory) throw new Error('最终汇总不能引用自身。')
@@ -987,14 +1017,15 @@ function validateAggregatedSuite(root, directory, plan, suite, receipt) {
 /** Publish a fixed final plan only after every required complete suite is available.
  * This performs validation/copying only; it cannot launch tests or relabel partial UI successes.
  */
-export function assembleFinalResult(root, directory, inputs) {
+export function assembleFinalResult(root, directory, inputs, profile = 'final') {
+  if (!['final', 'release'].includes(profile)) throw new Error('汇总范围无效。')
   if (process.env.GITHUB_ACTIONS === 'true' || process.platform !== 'darwin')
     throw new Error('最终汇总只能在原 macOS 本机执行。')
   resultsDirectory(root, directory)
   if (fs.readdirSync(directory).length) throw new Error('最终汇总目录必须为空，不能覆盖旧结果。')
   if (!Array.isArray(inputs) || !inputs.length || inputs.length > 32 || new Set(inputs).size !== inputs.length)
     throw new Error('最终汇总需要 1–32 份不重复的完整专项来源。')
-  const plan = createPlan(root, 'final', { execution: 'local' })
+  const plan = createPlan(root, profile, { execution: 'local' })
   const sources = inputs.map(input => resultsDirectory(root, input))
   const selected = []
   // Preflight the entire set before copying: missing or invalid inputs leave no apparent final success.
@@ -1062,6 +1093,8 @@ export function reconcile(root, directory, jobsStatus, planStatus, { reuse = fal
     jobsStatus: jobsStatus ?? 'local',
     localEvidenceStatus,
     planStatus: planStatus ?? 'local',
+    releaseReady: plan.profile === 'release' && rows.every(r => r.status === 'passed') &&
+      (jobsStatus === undefined || jobsStatus === 'success') && (planStatus === undefined || planStatus === 'success'),
     completeCandidate:
       plan.profile === 'final' &&
       rows.every((r) => r.status === 'passed') &&
@@ -1233,6 +1266,8 @@ export function registerFullResult(root, directory, referenceInput, proofInput) 
   const reference = resultsDirectory(root, referenceInput)
   const oldPlan = read(path.join(reference, 'ci-plan.json'))
   const proof = path.resolve(root, proofInput)
+  if (/^\.local\/ios\/tmp\/ai-agent\/ios-debug-[A-Za-z0-9]+\/run-[A-Za-z0-9]+$/.test(path.relative(root, proof)))
+    return registerUiResult(root, directory, oldPlan, proof)
   if (!/^\.local\/ios\/tmp\/ai-agent\/ios-full-[A-Za-z0-9]+$/.test(path.relative(root, proof)))
     throw new Error('完整原生原件不属于本项目。')
   const result = read(path.join(proof, 'result.json'))
@@ -1266,5 +1301,45 @@ export function registerFullResult(root, directory, referenceInput, proofInput) 
   fs.writeFileSync(path.join(directory, 'group-macos.json'), JSON.stringify({ schema: 1, plan: plan.id,
     status: 'passed', kind: 'registered-standard-result', startedAt: result.startedAt,
     completedAt: result.finishedAt, registeredAt: Date.now() }), { flag: 'wx', mode: 0o600 })
+  return plan
+}
+
+/** Only a complete registered UI selection can be adopted; partial unions cannot
+ * acquire suite status. Original seals, ownership, terminals and times remain authoritative.
+ */
+export function assertRegisteredUiTarget(suite, result, startedAt) {
+  if (!['ui', 'native'].includes(suite?.kind) || result.scope !== 'partial' || result.status !== 'passed' ||
+      result.cancelled || result.failure || !Number.isSafeInteger(startedAt) ||
+      !Number.isSafeInteger(result.completedAt) || result.completedAt < startedAt)
+    throw new Error('UI 登记要求完整成功且已结束的原始场景。')
+  const kind = suite.case ? 'case' : 'scenario', target = suite.case ?? suite.scenario
+  if (result.requested?.kind !== kind || result.requested.name !== target ||
+      !isDeepStrictEqual(result.executedCases, selection('--' + kind, target, []).cases))
+    throw new Error('UI 登记不能拼接或替换实际用例。')
+}
+
+function registerUiResult(root, directory, plan, proof) {
+  if (plan.suites.length !== 1 || !['ui', 'native'].includes(plan.suites[0].kind))
+    throw new Error('UI 登记参考计划必须只含一个 UI 套件。')
+  const suite = plan.suites[0]
+  assertPlan(root, plan)
+  const result = validateLocalPartial(root, proof)
+  const startedAt = read(path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json'))
+    .localAttempts[path.relative(root, proof)].measurement.startedAt
+  assertRegisteredUiTarget(suite, result, startedAt)
+  const receipt = { schema: 1, plan: plan.id, suite: suite.name, definition: digest(suite),
+    source: plan.source, platform: process.platform, node: process.version, measurementHost: measurementHost(),
+    status: 'passed', exit: 0, startedAt, completedAt: result.completedAt,
+    registration: { schema: 1, kind: 'ui-original', run: path.relative(root, proof), resultHash: digest(result) }, reports: [] }
+  const dest = path.join(directory, suite.name)
+  fs.mkdirSync(dest, { mode: 0o700 })
+  receipt.reports.push(...collectEvidence(root, dest, proof, 'primary'))
+  validateReports(root, dest, suite, receipt, plan)
+  // Never replace measurement times with registration time: later negatives must still win.
+  fs.writeFileSync(path.join(directory, 'ci-plan.json'), JSON.stringify(plan, null, 2), { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(path.join(dest, 'receipt.json'), JSON.stringify(receipt, null, 2), { flag: 'wx', mode: 0o600 })
+  fs.writeFileSync(path.join(directory, 'group-macos.json'), JSON.stringify({ schema: 1, plan: plan.id,
+    status: 'passed', kind: 'registered-standard-result', startedAt,
+    completedAt: result.completedAt, registeredAt: Date.now() }), { flag: 'wx', mode: 0o600 })
   return plan
 }
