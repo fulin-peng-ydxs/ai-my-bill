@@ -506,6 +506,7 @@ async function runPartial(session, selected, toolchain, requested) {
           ...process.env,
           MYBILL_FULL_SESSION: session.directory,
           MYBILL_COMMON_REUSED: '',
+          MYBILL_MACOS_SCRIPTS_REUSED: '',
           MYBILL_FULL_ATTEMPT: run,
           MYBILL_RECOVERY_PHASES: selected.recoveryPhases.join(',')
         }
@@ -892,6 +893,7 @@ async function main(args) {
           MYBILL_NATIVE_ARTIFACT: nativeDirectory,
           MYBILL_FULL_SESSION: session?.directory ?? '',
           MYBILL_COMMON_REUSED: attempt.commonReuse ? 'yes' : '',
+          MYBILL_MACOS_SCRIPTS_REUSED: attempt.commonReuse?.macosSubset ? 'yes' : '',
           MYBILL_FULL_ATTEMPT: attempt.run
         }
       })

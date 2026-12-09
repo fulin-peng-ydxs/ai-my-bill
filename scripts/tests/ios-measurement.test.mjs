@@ -50,6 +50,32 @@ const ids = ['test08MergeCancel', 'test09MergeConfirm', 'test10RelaunchedMergeCa
 const suite = { name: 'ui-merge', kind: 'ui', runner: 'macos', scenario: 'merge-cycle', description: 'merge' }
 const environment = simulatorPerformancePolicy().environment
 
+test('维护约束：当前局部协议不探测历史兼容材料，不接纳历史摘要别名', t => {
+  const p = fixture(t), native = 'NativeTests/NativeSqliteTests/testIosStatusBarTheme'
+  p.write('config/ios-ci.json', { validationScope: 1 })
+  p.write('app/ios/App/NativeTests/NativeSqliteTests.swift', fs.readFileSync(path.join(repository, 'app/ios/App/NativeTests/NativeSqliteTests.swift'), 'utf8'))
+  p.write('config/ios-measurement-v1.json', 'invalid legacy material must not be consumed')
+  const chosen = [ids[0], native], current = caseMeasurements(p.root, chosen)
+  const watched = new Set(['config/ios-measurement-v1.json', 'scripts/lib/ios-success-path-compat.mjs',
+    'scripts/lib/ios-reviewed-success-view.mjs']), accesses = []
+  const originalRead = fs.readFileSync, originalExists = fs.existsSync
+  const rejectLegacy = file => {
+    if (typeof file !== 'string') return
+    const relative = path.relative(p.root, file)
+    if (watched.has(relative)) { accesses.push(relative); throw new Error('current protocol entered historical compatibility') }
+  }
+  fs.readFileSync = function (file, ...args) { rejectLegacy(file); return originalRead.call(this, file, ...args) }
+  fs.existsSync = function (file) { rejectLegacy(file); return originalExists.call(this, file) }
+  try {
+    assert.deepEqual(equivalentCaseInputs(p.root, chosen), Object.fromEntries(chosen.map(id => [id, [current[id]]])))
+    for (const definition of [{ kind: 'ui', case: ids[0] }, { kind: 'native', case: native }])
+      assert.deepEqual(equivalentSuiteInputs(p.root, definition), [suiteMeasurement(p.root, definition)])
+    assert.deepEqual(accesses, [])
+  } finally { fs.readFileSync = originalRead; fs.existsSync = originalExists }
+  assert.equal(fs.readFileSync(path.join(p.root, 'config/ios-measurement-v1.json'), 'utf8'),
+    'invalid legacy material must not be consumed')
+})
+
 test('已审查执行过渡只读还原原冻结输入，未知命令和策略变化拒绝且不缓存当前成功', t => {
   const p = fixture(t,true), revision = '9c63bd10c90fa71dd047611539f6b475f263f892'
   const originalExec = childProcess.execFileSync
@@ -261,6 +287,10 @@ function fixture(t, git = false) {
   if (git) {
     command('init', '-q'); command('config', 'user.name', 'test'); command('config', 'user.email', 'test@example.invalid')
     write('.gitignore', '.local/\n'); write('config/ios-ci.json', fs.readFileSync(path.join(repository, 'config/ios-ci.json'), 'utf8'))
+    // Historical protocol tests deliberately retain their original aggregation contract.
+    const policy = JSON.parse(fs.readFileSync(path.join(root, 'config/ios-ci.json')))
+    delete policy.validationScope
+    write('config/ios-ci.json', policy)
     write('app/package-lock.json', { packages: {} })
   }
   const commit = () => { command('add', '.'); command('-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture'); return command('rev-parse', 'HEAD') }
@@ -283,7 +313,7 @@ function proof(p, name, kind, target, time, changes = {}) {
   p.write(relative + '/readback.log', uiReadbackMarkers(selected).join('\n') + '\n')
   p.write(relative + '/fixture.json', { source: 'owned-synthetic' })
   const result = { scope: 'partial', requested: { kind, name: target }, executedCases: selected.cases,
-    configuration: 'Release', status: 'passed', inputHash: 'a'.repeat(64), environment: m.environment,
+    configuration: 'Release', status: 'passed', inputHash: 'a'.repeat(64), environment: m.environment, invocation,
     runId: m.runId, simulatorId: m.simulatorId, completedAt: time + 1,
     coverage: [...selected.cases.map(id => 'case/' + id), 'native-readback/DictionaryTouch/Release'],
     timings: [{ stage: 'check', status: 'passed', coverage: ['native-readback/DictionaryTouch/Release'], log: path.join(run, 'readback.log') }],
@@ -438,6 +468,79 @@ test('局部汇总：两份实际范围补齐套件，重读原日志且不改�
   assert.deepEqual(fs.readFileSync(path.join(a.run,'result.json')),original); assert.equal(fs.readFileSync(lock,'utf8'),originalLock)
   fs.appendFileSync(path.join(b.run,'readback.log'),'tampered')
   assert.equal(aggregatePartials(p.root,suite,environment,rows).status,'not-verified')
+})
+
+test('有限验证协议：有状态组须单轮通过，旧分项不能拼接，新失败保留到较晚完整组成功', t => {
+  const p = fixture(t), time = Date.now() - 2000
+  p.write('config/ios-ci.json', { validationScope: 1 })
+  const a = proof(p, 'atomicA', 'case', ids[0], time)
+  const b = proof(p, 'atomicB', 'scenario', 'merge-relaunch', time + 10)
+  const rows = [a, b]
+  assert.equal(aggregatePartials(p.root, suite, environment, rows).status, 'not-verified')
+  const complete = proof(p, 'atomicComplete', 'scenario', 'merge-cycle', time + 20)
+  const checked = aggregatePartials(p.root, suite, environment, [...rows, complete])
+  assert.equal(checked.status, 'passed', JSON.stringify(checked))
+  const failure = proof(p, 'atomicFailed', 'case', ids[1], time + 30)
+  failure.result.status = 'failed'
+  failure.result.failure = { required: ['case/' + ids[1]] }
+  p.write(failure.relative + '/result.json', failure.result)
+  assert.equal(aggregatePartials(p.root, suite, environment, [complete, failure]).status, 'not-verified')
+  const repair = proof(p, 'atomicRepair', 'scenario', 'merge-cycle', time + 40)
+  assert.equal(aggregatePartials(p.root, suite, environment, [complete, failure, repair]).status, 'passed')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(failure.run, 'result.json'))).status, 'failed')
+})
+
+test('有限验证协议：精确测试及共享 helper 失效，诊断工具变化不抹掉业务结果', t => {
+  const p = fixture(t)
+  p.write('config/ios-ci.json', { validationScope: 1 })
+  const before = caseMeasurements(p.root, ids)
+  p.write('scripts/lib/ios-ci-run.mjs', 'diagnostic-only tooling edit')
+  assert.deepEqual(caseMeasurements(p.root, ids), before)
+  p.write(swiftFile, swift.replace('print("cancel")', 'print("cancel updated")'))
+  const local = caseMeasurements(p.root, ids)
+  assert.notEqual(local[ids[0]], before[ids[0]])
+  assert.equal(local[ids[1]], before[ids[1]])
+  p.write(swiftFile, swift.replace('print("shared")', 'print("shared updated")'))
+  const shared = caseMeasurements(p.root, ids)
+  for (const id of ids) assert.notEqual(shared[id], before[id])
+  p.write('app/src/baseline.ts', 'export const baseline=2')
+  for (const id of ids) assert.notEqual(caseMeasurements(p.root, ids)[id], shared[id])
+})
+
+test('当前委托协议：容量内部辅助不扩散，未知共享行为绑定当前输入而不永久拒绝，旧协议仍严格', t => {
+  const p = fixture(t), file = 'scripts/lib/ios-capacity-registration.mjs'
+  p.write('config/ios-ci.json', { validationScope: 1 })
+  const source = fs.readFileSync(path.join(repository, file), 'utf8')
+  p.write(file, source)
+  p.write('app/ios/App/NativeTests/NativeSqliteTests.swift', fs.readFileSync(path.join(repository, 'app/ios/App/NativeTests/NativeSqliteTests.swift'), 'utf8'))
+  const chosen = [ids[0], 'NativeTests/NativeSqliteTests/testIosStatusBarTheme']
+  const before = caseMeasurements(p.root, chosen)
+  p.write(file, source + '\nfunction capacityOnlyUnusedHelper() { return 1 }\n')
+  assert.deepEqual(caseMeasurements(p.root, chosen), before)
+  assert.deepEqual(equivalentCaseInputs(p.root, chosen), Object.fromEntries(chosen.map(id => [id, [before[id]]])))
+  p.write(file, source + '\nconst sharedState = 1\n')
+  const unknown = caseMeasurements(p.root, chosen)
+  for (const id of chosen) assert.notEqual(unknown[id], before[id])
+  assert.deepEqual(equivalentCaseInputs(p.root, chosen), Object.fromEntries(chosen.map(id => [id, [unknown[id]]])))
+  p.write('config/ios-ci.json', {})
+  assert.throws(() => equivalentCaseInputs(p.root, chosen), /透传边界/)
+})
+
+test('有限 UI 驱动：容量夹具不扩散，交互与数据模块按实际夹具族绑定，随包测试名资源仍受保护', t => {
+  const p = fixture(t, true)
+  const policy = JSON.parse(fs.readFileSync(path.join(p.root, 'config/ios-ci.json')))
+  policy.validationScope = 1
+  p.write('config/ios-ci.json', policy)
+  const chosen = [ids[0], 'DictionaryUITests/DictionaryTouchTests/test51IosKeyboardNavigation']
+  const before = caseMeasurements(p.root, chosen)
+  p.write('scripts/fixtures/capacity-report.mjs', 'capacity-only observation change')
+  assert.deepEqual(caseMeasurements(p.root, chosen), before)
+  p.write('scripts/fixtures/ios_interaction.py', 'interaction-only fixture change')
+  const interaction = caseMeasurements(p.root, chosen)
+  assert.equal(interaction[chosen[0]], before[chosen[0]])
+  assert.notEqual(interaction[chosen[1]], before[chosen[1]])
+  p.write('app/public/help.spec.ts', 'shipped resource')
+  for (const id of chosen) assert.notEqual(caseMeasurements(p.root, chosen)[id], interaction[id])
 })
 
 test('局部汇总：不同数据基线/会话/环境不能拼接，旧输入及无摘要旧回执拒绝', t => {
@@ -779,7 +882,7 @@ test('导出类型 AST：基线解析依赖不继承 Agent 计时、拒绝私有
 function makeHashable(p) {
   for(const dir of ['app/test-support','scripts/lib','scripts/tests']) fs.mkdirSync(path.join(p.root,dir),{recursive:true})
   const required=[...controlInputs,'app/package.json','app/package-lock.json','app/capacitor.config.ts','app/vite.config.ts','app/tsconfig.json','app/tsconfig.tools.json','scripts/normalize-capacitor-spm.mjs']
-  for(const file of required) if(!fs.existsSync(path.join(p.root,file))) p.write(file,'')
+  for(const file of required) if(!fs.existsSync(path.join(p.root,file))) p.write(file,file === 'config/ios-ci.json' ? '{}' : '')
 }
 
 test('分离默认类型导出：接口/别名/default/export= 保守保护，真实 Vue 属性改变不能判等价',()=>{

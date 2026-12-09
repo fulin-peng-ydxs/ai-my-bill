@@ -19,9 +19,10 @@ const json = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
 
 /** 本机候选出包；不启动设备、不购买签名、不把工程检查等同于最终真机交付。 */
-export async function buildRelease(root, options, { command = runCommand, readCommand = (program, args) =>
-  execFileSync(program, args, { cwd: root, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim() } = {}) {
+export async function buildRelease(root, options, { command = runCommand, readCommand = (program, args, env) =>
+  execFileSync(program, args, { cwd: root, env, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim() } = {}) {
   const deadline = createExecutionDeadline()
+  const read = (program, args) => readCommand(program, args, deadline.env)
   const { team, device, signing } = options
   const stage = options.stage ?? 'candidate'
   if (stage !== 'candidate' || process.platform !== 'darwin' || !/^[A-Z0-9]{10}$/.test(team ?? '') ||
@@ -29,7 +30,7 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     throw new Error('candidate 需要 Mac、Team、设备 UDID 和 personal|development|ad-hoc 签名类型；正式归档使用 promote。')
   const version = synchronizeVersion(root), source = sourceIdentity(root)
   assertArtifactSpace(root, { release: true, estimateBytes: 2 * 1024 ** 3 })
-  if (readCommand('git', ['status', '--porcelain', '--untracked-files=normal'])) throw new Error('请先提交版本和源码，出包不接受未提交改动。')
+  if (read('git', ['status', '--porcelain', '--untracked-files=normal'])) throw new Error('请先提交版本和源码，出包不接受未提交改动。')
   // A signed review candidate must exist before pre-push human acceptance. It is never a gated release.
   const productionInput = productionIdentity(root).input
   assertBuildNotReused(root, version, source)
@@ -49,10 +50,10 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     await command(root, program, args, path.join(pending, log), remaining, { signal: controller.signal, env: deadline.env })
   }
   try {
-    // Xcode 的选择仅作用于本轮，不改全局 xcode-select。
-    if (!process.env.DEVELOPER_DIR && readCommand('xcode-select', ['-p']) === '/Library/Developer/CommandLineTools' && fs.existsSync('/Applications/Xcode.app'))
-      process.env.DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer'
-    const toolchain = { xcode: readCommand('xcodebuild', ['-version']), sdk: readCommand('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version']), node: process.version }
+    // 预检与全部子步骤共用本轮环境，不修改调用者环境或全局 xcode-select。
+    if (!deadline.env.DEVELOPER_DIR && read('xcode-select', ['-p']) === '/Library/Developer/CommandLineTools' && fs.existsSync('/Applications/Xcode.app'))
+      deadline.env.DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer'
+    const toolchain = { xcode: read('xcodebuild', ['-version']), sdk: read('xcrun', ['--sdk', 'iphoneos', '--show-sdk-version']), node: process.version }
     if (!/^Xcode 27\./.test(toolchain.xcode) || !/^27\./.test(toolchain.sdk)) throw new Error('出包工具链必须支持 iOS 27。')
     await run('npm', ['--prefix', 'app', 'run', 'native:sync'], 'resources.log')
     const archive = path.join(pending, 'App.xcarchive')
@@ -82,7 +83,7 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     await run(process.execPath, ['scripts/ios-signing-check.mjs', path.join(pending, 'App.app'), path.join(pending, 'candidate.json'), path.join(pending, 'signature.json')], 'signing.log')
     await run(process.execPath, ['scripts/verify-ios-resources.mjs', path.join(pending, 'App.app')], 'resource-check.log')
     const signature = json(path.join(pending, 'signature.json'))
-    if (sourceIdentity(root).hash !== source.hash || sourceIdentity(root).commit !== source.commit || readCommand('git', ['status', '--porcelain', '--untracked-files=normal']))
+    if (sourceIdentity(root).hash !== source.hash || sourceIdentity(root).commit !== source.commit || read('git', ['status', '--porcelain', '--untracked-files=normal']))
       throw new Error('构建期间源码发生变化，拒绝归档为冻结候选。')
     // 同一 build 的再次签名只允许同一源码；新源码必须先递增 build。
     assertBuildNotReused(root, version, source)

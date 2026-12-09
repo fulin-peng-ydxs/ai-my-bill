@@ -6,7 +6,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { synchronizeVersion, prepareRelease, assertBuildNotReused as sharedBuildGuard,
   assertReleasePullRequest, verifyReleaseArchive, archiveFiles } from '../lib/ios-release.mjs'
-import { assertBuildNotReused, assertSigningTeam } from '../lib/ios-release-build.mjs'
+import { assertBuildNotReused, assertSigningTeam, buildRelease } from '../lib/ios-release-build.mjs'
 import { hashPaths } from '../lib/ios-debug.mjs'
 
 function versionFixture(t, { cli = false } = {}) {
@@ -43,6 +43,112 @@ function commitVersions(root) {
   fixtureGit(root, '-c', 'user.name=Release Test', '-c', 'user.email=release@example.invalid',
     'commit', '--quiet', '-m', 'fixture version')
   return fixtureGit(root, 'rev-parse', 'HEAD')
+}
+
+function releaseEnvironmentFixture(t, { developerDir, selected, applicationExists = true, failArchive = false }) {
+  const root = versionFixture(t)
+  fs.copyFileSync('config/ios-artifacts.json', path.join(root, 'config/ios-artifacts.json'))
+  fs.writeFileSync(path.join(root, '.gitignore'), '.local/\n')
+  fixtureGit(root, 'init', '--quiet', '--initial-branch=release-base')
+  fixtureGit(root, 'add', '.')
+  commitVersions(root)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const originalDeveloperDir = process.env.DEVELOPER_DIR
+  const originalPath = process.env.PATH
+  // macOS 的 /usr/bin/git 也经 xcrun 分派；合成 Xcode 路径只用于被测命令，不传给夹具 Git。
+  const gitBinary = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  const bin = path.join(root, '.local/test-tools')
+  fs.mkdirSync(bin, { recursive: true })
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nunset DEVELOPER_DIR\nexec '${gitBinary.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 })
+  process.env.PATH = bin + path.delimiter + originalPath
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  if (developerDir === undefined) delete process.env.DEVELOPER_DIR
+  else process.env.DEVELOPER_DIR = developerDir
+  t.after(() => {
+    Object.defineProperty(process, 'platform', platform)
+    if (originalDeveloperDir === undefined) delete process.env.DEVELOPER_DIR
+    else process.env.DEVELOPER_DIR = originalDeveloperDir
+    process.env.PATH = originalPath
+  })
+  const exists = fs.existsSync, statfs = fs.statfsSync
+  t.mock.method(fs, 'existsSync', file => file === '/Applications/Xcode.app' ? applicationExists : exists(file))
+  // 工具协议夹具不依赖测试机器的磁盘余量，也不读写其真实 Xcode、签名或制品。
+  t.mock.method(fs, 'statfsSync', file => file === root ? { bavail: 1024 ** 3, bsize: 4096 } : statfs(file))
+  const reads = [], commands = []
+  const readCommand = (program, args, env = process.env) => {
+    reads.push({ program, args, developerDir: env.DEVELOPER_DIR })
+    if (program === 'git') return fixtureGit(root, ...args)
+    if (program === 'xcode-select') {
+      assert.deepEqual(args, ['-p'])
+      return selected
+    }
+    if (program === 'xcodebuild') {
+      assert.deepEqual(args, ['-version'])
+      if (!env.DEVELOPER_DIR && selected === '/Library/Developer/CommandLineTools') throw new Error('xcodebuild requires Xcode')
+      return 'Xcode 27.0\nBuild version controlled'
+    }
+    assert.equal(program, 'xcrun')
+    assert.deepEqual(args, ['--sdk', 'iphoneos', '--show-sdk-version'])
+    return '27.0'
+  }
+  const command = async (_root, program, args, log, _budget, { env }) => {
+    commands.push({ program, args, developerDir: env.DEVELOPER_DIR })
+    fs.writeFileSync(log, 'controlled external command\n')
+    if (program === 'npm') {
+      assert.deepEqual(args, ['--prefix', 'app', 'run', 'native:sync'])
+    } else if (program === 'xcodebuild') {
+      assert.equal(args[0], 'archive')
+      if (failArchive) throw new Error('controlled archive failure')
+      const app = path.join(args[args.indexOf('-archivePath') + 1], 'Products/Applications/App.app')
+      fs.mkdirSync(app, { recursive: true })
+      fs.writeFileSync(path.join(app, 'App'), 'synthetic app, not signed or installable')
+    } else {
+      assert.equal(program, process.execPath)
+      if (args[0] === 'scripts/ios-signing-check.mjs') {
+        const candidate = JSON.parse(fs.readFileSync(args[2], 'utf8'))
+        fs.writeFileSync(args[3], JSON.stringify({ source: candidate.source, artifactHash: candidate.artifactHash,
+          status: 'passed', profileExpiresAt: '2030-01-01T00:00:00Z' }))
+      } else assert.equal(args[0], 'scripts/verify-ios-resources.mjs')
+    }
+  }
+  return { root, reads, commands, readCommand, command }
+}
+
+for (const scenario of [
+  { name: '命令行工具默认目录自动选择完整 Xcode', selected: '/Library/Developer/CommandLineTools', expected: '/Applications/Xcode.app/Contents/Developer' },
+  { name: '空显式目录按未设置处理', developerDir: '', selected: '/Library/Developer/CommandLineTools', expected: '/Applications/Xcode.app/Contents/Developer' },
+  { name: '显式自定义 Xcode 优先', developerDir: '/controlled/Custom Xcode.app/Contents/Developer', expected: '/controlled/Custom Xcode.app/Contents/Developer' },
+  { name: '已有完整 Xcode 选择保持', selected: '/controlled/Selected Xcode.app/Contents/Developer' }
+]) {
+  test(`release 环境：${scenario.name}，预检与实际阶段一致且不污染进程环境`, async t => {
+    const p = releaseEnvironmentFixture(t, scenario)
+    const directory = await buildRelease(p.root, { team: 'EXAMPLE123', device: '00008120-0000000000000000', signing: 'personal' }, p)
+    assert.equal(verifyReleaseArchive(directory).stage, 'candidate')
+    assert.deepEqual(p.commands.map(call => call.program), ['npm', 'xcodebuild', process.execPath, process.execPath])
+    for (const call of [...p.reads.filter(call => ['xcodebuild', 'xcrun'].includes(call.program)), ...p.commands])
+      assert.equal(call.developerDir, scenario.expected, `${call.program} 使用与预检相同的环境`)
+    assert.equal(p.reads.some(call => call.program === 'xcode-select'), !scenario.developerDir)
+    assert.equal(process.env.DEVELOPER_DIR, scenario.developerDir)
+  })
+}
+
+for (const scenario of [
+  { name: '自动选择后归档失败', selected: '/Library/Developer/CommandLineTools', failArchive: true, expected: /controlled archive failure/, count: 2 },
+  { name: '缺少完整 Xcode 时预检失败', selected: '/Library/Developer/CommandLineTools', applicationExists: false, expected: /requires Xcode/, count: 0 }
+]) {
+  test(`release 环境：${scenario.name}保留失败且不污染进程环境`, async t => {
+    const p = releaseEnvironmentFixture(t, scenario)
+    await assert.rejects(buildRelease(p.root, { team: 'EXAMPLE123', device: '00008120-0000000000000000', signing: 'personal' }, p), error => {
+      assert.match(error.cause.message, scenario.expected)
+      return true
+    })
+    assert.equal(p.commands.length, scenario.count)
+    assert.equal(process.env.DEVELOPER_DIR, undefined)
+    const base = path.join(p.root, '.local/ios/candidates', fixtureGit(p.root, 'rev-parse', 'HEAD'), '0.2.0-4-personal')
+    const [name] = fs.readdirSync(base)
+    assert.ok(name.startsWith('.pending-'))
+    assert.equal(JSON.parse(fs.readFileSync(path.join(base, name, 'failed.json'), 'utf8')).status, 'failed')
+  })
 }
 
 test('release：历史版本夹具不继承当前发布轮且同步全部版本消费方', t => {
@@ -270,8 +376,9 @@ test('release：单一版本源、不可复用已交付构建号，冻结迁移�
 
 test('release：双门禁拒绝失败、取消、跳过、缺失和错误源码，不消费旧 PR 成功', () => {
   const commit = 'a'.repeat(40)
-  const pr = { state: 'OPEN', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: ['CI common result', 'Local evidence result'].map(name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }
+  const pr = { state: 'MERGED', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: ['CI common result', 'Local evidence result'].map(name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }
   assert.equal(assertReleasePullRequest(pr, commit).length, 2)
+  assert.throws(() => assertReleasePullRequest({ ...pr, state: 'OPEN' }, commit), /不匹配/, '通过双门禁但尚未合并不能正式归档')
   assert.throws(() => assertReleasePullRequest({ ...pr, state: 'CLOSED' }, commit), /不匹配/)
   assert.throws(() => assertReleasePullRequest({ ...pr, baseRefName: 'temporary' }, commit), /不匹配/)
   for (const conclusion of ['FAILURE', 'CANCELLED', 'SKIPPED', 'TIMED_OUT', 'NEUTRAL']) {
@@ -289,7 +396,7 @@ test('release：消费真实 CheckRun 与 StatusContext，任何负终态、未�
   const commit = 'a'.repeat(40)
   const common = { __typename: 'CheckRun', name: 'CI common result', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'common-url' }
   const local = { __typename: 'StatusContext', context: 'Local evidence result', state: 'SUCCESS', targetUrl: 'local-url' }
-  const pr = { state: 'OPEN', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: [common, local] }
+  const pr = { state: 'MERGED', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: [common, local] }
   assert.deepEqual(assertReleasePullRequest(pr, commit).map(row => row.url), ['common-url', 'local-url'])
   for (const state of ['PENDING', 'EXPECTED', 'ERROR', 'FAILURE', 'CANCELLED', 'SKIPPED', 'UNKNOWN']) {
     assert.throws(() => assertReleasePullRequest({ ...pr, statusCheckRollup: [common, { ...local, state }] }, commit), /双门禁/)

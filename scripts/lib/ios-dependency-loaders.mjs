@@ -13,7 +13,7 @@ export function dependencyAnalysisBudget(options = {}) {
   let steps = 0, depth = 0, total = 0, exhausted = false
   const fail = reason => {
     exhausted = true
-    throw new Error('依赖分析超出预算：' + reason)
+    throw Object.assign(new Error('依赖分析超出预算：' + reason), { code: 'IOS_DEPENDENCY_ANALYSIS_BUDGET' })
   }
   const step = (count = 1) => {
     if (exhausted) fail('已停止')

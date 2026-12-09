@@ -137,7 +137,7 @@ if [[ "${MYBILL_COMMON_REUSED:-}" != yes ]]; then
   run_phase check check/resources/source "${RUN_DIRECTORY}/resources.log" '' node scripts/verify-ios-resources.mjs
 fi
 if [[ "${MODE}" == common ]]; then exit 0; fi
-if [[ "${MODE}" == ios-build ]]; then
+if [[ "${MODE}" == ios-build && "${MYBILL_MACOS_SCRIPTS_REUSED:-}" != yes ]]; then
   run_phase check check/script-tests-macos "${RUN_DIRECTORY}/script-tests-macos.log" '' node scripts/lib/ios-checks.mjs run-macos-tests
 fi
 if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p)" == /Library/Developer/CommandLineTools && -d /Applications/Xcode.app ]]; then

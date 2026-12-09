@@ -518,7 +518,7 @@ for (const exceeded of ['elapsed', 'count']) {
 
 
 test('文档中的维护目录准备命令可执行，登记及保护仅覆盖新建目录', t => {
-  const p = fixture(t), guide = fs.readFileSync('agent-works/testing/guide.md', 'utf8')
+  const p = fixture(t), guide = fs.readFileSync('README.md', 'utf8')
   const section = guide.slice(guide.indexOf('### 续签收尾输入与操作'))
   const body = /node --input-type=module <<'JS'\n([\s\S]*?)\n   JS/.exec(section)?.[1]
   assert.ok(body)

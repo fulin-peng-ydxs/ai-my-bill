@@ -26,6 +26,7 @@ function fixture(t) {
     fs.writeFileSync(target, text)
   }
   for (const file of [program, 'scripts/lib/ios-execution-policy.mjs', 'app/ios/App/UITests/DictionaryTouchTests.swift',
+    'app/ios/App/NativeTests/NativeSqliteTests.swift',
     'scripts/lib/ios-scale-run.mjs', 'scripts/lib/ios-scenario-evidence.mjs', 'scripts/lib/ios-simulator-performance.mjs'])
     write(file, fs.readFileSync(path.join(repository, file)))
   return { root, write }

@@ -8,6 +8,8 @@
 
 付费签名仍未验证，模拟器结果不代表真机量化或严格 device 汇总通过。范围见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)。
 
+0.2.2/build6 为图标与白天顶部背景修复候选，用户已确认图标、白天背景及主题切换三项真机通过；仍待当前必要结果及合并门禁核验后归档，未替代上述已交付版本。
+
 ## 离线 iOS App 开发入口
 
 在仓库根目录使用 [.nvmrc](.nvmrc) 和 [package.json](package.json) 锁定的 Node 24 / npm；本地夹具与安全检查使用 Python 3 标准库；原生检查需要完整 Xcode 27、iOS 27 SDK 及 iOS 27.0 simulator runtime。无需启动旧 Web、Spring Boot 或 PostgreSQL。
@@ -33,7 +35,7 @@ npm run debug:ios-app -- check --check app-tests --file src/domain/money.spec.ts
 | `npm run check:ios-app:simulator -- --from "$IOS_NATIVE_EVIDENCE"` | 完整原生 SQLite 集成；须提供相关局部成功命令输出的 `EVIDENCE=` 路径 |
 | `npm run check:ios-app:touch -- --from "$IOS_TOUCH_EVIDENCE"` | 完整原页面触摸与回读；单页修复优先使用对应局部场景 |
 
-后三个入口已包含公共工程检查，同一轮无需再单独运行 `check:app`。完整入口的来源、失败锁与重复执行限制见[局部调试流程](agent-works/testing/guide.md#原生局部调试与完整验收)。交互、外观和容量复核的场景与预算见[专项选择](agent-works/testing/guide.md#ios-交互与容量复核)，不因一般修改自动执行完整验收。
+后三个入口已包含公共工程检查，同一轮无需再单独运行 `check:app`。完整入口的来源、失败锁与重复执行限制见[局部调试流程](agent-works/testing/guide.md#原生局部调试与完整验收)。交互、外观和容量复核的场景与判据见[专项选择](agent-works/testing/guide.md#ios-交互与容量复核)，不因一般修改自动执行完整验收。
 
 在功能分支首次用 `setup:local` 安装仓库 hook；日常用 `status:local` 查看，缺项或未知时用 `verify:local` 核对并补验，推送用 `push:local` 准备签名回执。hook 本身不启动模拟器，缺少有效准备材料时拒绝直接推送。完整行为见[本地提交、推送和合并](agent-works/testing/guide.md#本地提交推送和合并)。
 
@@ -48,14 +50,6 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 缓存、日志和结果按端保存在 `.local/ios/`；位置与加载规则见[环境配置](agent-works/architecture/environment-configuration.md)，回收见[产物保留规则](agent-works/testing/guide.md#本地产物保留与自动清理)。脚本只为本次命令选择完整 Xcode，非默认安装位置可设置 `DEVELOPER_DIR`，不修改全局 `xcode-select`。
 
-### 本机导出与备份
-
-“明细”的导出图标保存当前筛选 CSV，“我的 → 数据与安全 → 导出全部数据”保存全部 CSV；CSV 用于查看，不用于恢复完整账本。创建完整备份时输入至少 8 个字符的密码，再在系统“文件”选择保存位置。取消保存可重新保存，不改变账本；请另行保管密码，忘记后无法恢复该文件。
-
-从文件恢复时选择 `.mybill` 并输入密码，校验后查看账目、调整和草稿范围，再确认整库替换。备份后的新增/修改不会合并；错误密码或文件校验失败时保留当前账本。清空本机数据需要危险确认，会删除账目、个人配置、草稿、回收站及内部快照，使用当前默认配置创建新账本；已主动保存到“文件”的副本保留。可在“最近数据管理结果 → 恢复内部快照”选择恢复点，先校验并预览，再确认替换；启动显示“账本暂不可用”时，使用“恢复账本”进入相同面板，也可选择外部密码备份。故障文件保全不属于健康快照；清除保全副本不会清除当前账本。
-
-账本与内部快照排除系统备份，换机需依靠已导出的副本。选择“我的 iPhone → 我的账单”仅把导出副本放在本 App 的 Documents，App 内清空保留它，卸载仍会随沙盒删除；需要长期保留时请在“文件”复制到其他位置。格式、文件保护和原子切换机制见[数据管理架构](agent-works/architecture/architecture-decisions.md#机制备份快照与数据集切换)。
-
 ## 签名安装与首次使用
 
 在 Mac 上安装匹配的 Xcode 和 iOS SDK 后，运行 `npm run ios:open`，也可直接打开 `app/ios/App/App.xcodeproj`。在 App → Signing & Capabilities 中选择自己的 Team，连接并解锁 iPhone、完成系统要求的信任与开发者模式，然后由 Xcode 构建安装。账号、密码和系统授权只在 Apple/Xcode 界面操作。本次交付采用免费签名，付费日常签名转后续事项；`build:ios-app` 生成未签名产物，不能直接安装。直接通过 Xcode、Device Hub 等安装不会自动更新项目安装登记；后续清理前按[安装登记与设备核对](agent-works/testing/guide.md#安装登记与设备核对)处理。
@@ -65,6 +59,14 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 从图标进入后先等待本地账本初始化，成功后显示“记一笔、报表、明细、我的”。新账本可从“选项管理”维护字典，再录入一笔收支并在明细中核对。打开失败保留原账本，沿页面提示重试；不删除数据库解决版本不兼容。
 
 真机安装、查看和排障等操作结束后，按[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)关闭本轮目标设备的 Device Hub 预览，再交给用户在手机上完成业务验收。
+
+### 本机导出与备份
+
+“明细”的导出图标保存当前筛选 CSV，“我的 → 数据与安全 → 导出全部数据”保存全部 CSV；CSV 用于查看，不用于恢复完整账本。创建完整备份时输入至少 8 个字符的密码，再在系统“文件”选择保存位置。取消保存可重新保存，不改变账本；请另行保管密码，忘记后无法恢复该文件。
+
+从文件恢复时选择 `.mybill` 并输入密码，校验后查看账目、调整和草稿范围，再确认整库替换。备份后的新增/修改不会合并；错误密码或文件校验失败时保留当前账本。清空本机数据需要危险确认，会删除账目、个人配置、草稿、回收站及内部快照，使用当前默认配置创建新账本；已主动保存到“文件”的副本保留。可在“最近数据管理结果 → 恢复内部快照”选择恢复点，先校验并预览，再确认替换；启动显示“账本暂不可用”时，使用“恢复账本”进入相同面板，也可选择外部密码备份。故障文件保全不属于健康快照；清除保全副本不会清除当前账本。
+
+账本与内部快照排除系统备份，换机需依靠已导出的副本。选择“我的 iPhone → 我的账单”仅把导出副本放在本 App 的 Documents，App 内清空保留它，卸载仍会随沙盒删除；需要长期保留时请在“文件”复制到其他位置。格式、文件保护和原子切换机制见[数据管理架构](agent-works/architecture/architecture-decisions.md#机制备份快照与数据集切换)。
 
 ## 版本与候选出包
 
@@ -93,7 +95,7 @@ npm run release:ios -- candidate --team "$APPLE_TEAM" --device "$IPHONE_UDID" --
 npm run release:ios -- install "$REVIEW_DIRECTORY"
 npm run release:ios -- accept "$REVIEW_DIRECTORY" "$HUMAN_FEEDBACK_JSON" "$INSTALLATION_JSON"
 # 本地必需检查及人工验收通过后，沿正常功能分支/PR 流程推送。
-# 对应 PR 双门禁成功后归档已经验收的同一包：
+# 对应 PR 双门禁成功且已合并后归档已经验收的同一包：
 npm run release:ios -- promote "$REVIEW_DIRECTORY" "$RELEASE_PR" --final "$FINAL_DIRECTORY"
 npm run release:ios -- verify "$RELEASE_DIRECTORY"
 ```
@@ -102,13 +104,69 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 
 `install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，先完成[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)，再交由用户业务验收。收到用户实际反馈后写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
 
-`FINAL_DIRECTORY` 为本地 `final` 计划执行并汇总通过的结果目录，操作见[最终验收范围](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)。缺失或过时结果须补齐实际缺项，不修改旧报告。
+`--final` 是归档核验材料参数，接受本地 `release` 或 `final` 通过目录。维护版先用 `npm run ci:ios-app -- plan release` 从最近正式交付计算范围，执行或汇总所选检查；首次交付或明确集中复核使用 `final`。具体操作与补验规则见[统一验证入口](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)。归档只读核验同一人工验收包，不触发编译、设备或测试，缺项单独补齐，不修改旧报告。
 
-`promote`（别名 `archive`，参数相同）核验当前生产内容、人工结果、完整 final 原件和真实双门禁，归档已验收的同一包，不重新编译或重签。正式制品进入 `.local/ios/releases/`，交付关联进入 `.local/ios/deliveries/`；原候选清单和字节不改写，重签另建制品，不覆盖旧包或自动上传公开 Release。
+`promote`（别名 `archive`，参数相同）核验当前生产内容、人工结果、所需 `release/final` 原件和已合并 PR 的真实双门禁，归档已验收的同一包，不重新编译或重签。正式制品进入 `.local/ios/releases/`，交付关联进入 `.local/ios/deliveries/`；原候选清单和字节不改写，重签另建制品，不覆盖旧包或自动上传公开 Release。
 
-已交付内容只续签时，按[续签收尾输入与操作](agent-works/testing/guide.md#续签收尾输入与操作)准备本轮材料，再执行 `npm run release:ios -- retain-renewal "$MAINTENANCE_DIRECTORY"`。当前收尾命令消费已有的实际签名、安装及就绪材料，签名和采集由续签执行者完成。成功后输出独立的签名维护制品路径、释放临时保护并执行受管回收；沿用原版本/build 和原业务范围，不登记新的业务验收。旧续签包回收条件见[产物保留规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
+已交付内容只续签时，按[续签收尾输入与操作](#续签收尾输入与操作)准备本轮材料，再执行 `npm run release:ios -- retain-renewal "$MAINTENANCE_DIRECTORY"`。当前收尾命令消费已有的实际签名、安装及就绪材料，签名和采集由续签执行者完成。成功后输出独立的签名维护制品路径、释放临时保护并执行受管回收；沿用原版本/build 和原业务范围，不登记新的业务验收。旧续签包回收条件见[产物保留规则](agent-works/testing/guide.md#本地产物保留与自动清理)。
 
 人工验收触发及复用按[设备选择](agent-works/testing/guide.md#离线-app-设备选择)判断。产物可先用 `npm run artifacts:ios -- plan` 只读查看，实际回收按[保留与清理规则](agent-works/testing/guide.md#本地产物保留与自动清理)执行。
+
+### 续签收尾输入与操作
+
+仅适用于已交付生产内容不变的签名维护，机制及字段见[签名维护与材料契约](agent-works/architecture/release-architecture.md#机制签名维护收尾)。执行者为本机续签脚本或开发者/AI；用户处理系统授权，业务反馈仍走人工验收。当前没有一键续签和采集全部材料的入口，签名身份及安装前置按[首次使用](#签名安装与首次使用)准备，不得自填成功记录。
+
+1. 在仓库根目录、项目 Node 环境中准备本轮私有目录。以下代码只登记目录准备成功，并设置收尾前保护，不签名、不安装、不生成验收通过。将输出路径保存为 `MAINTENANCE_DIRECTORY`；后续写入该目录，不能借用其他任务目录。
+
+   ```bash
+   node --input-type=module <<'JS'
+   import fs from 'node:fs'
+   import path from 'node:path'
+   import { registerArtifact, finishArtifact } from './scripts/lib/ios-artifacts.mjs'
+   const root = fs.realpathSync(process.cwd())
+   let base = root
+   for (const part of ['.local', 'ios', 'tmp', 'ai-agent']) {
+     base = path.join(base, part)
+     if (!fs.existsSync(base)) fs.mkdirSync(base, { mode: 0o700 })
+     if (fs.realpathSync(base) !== base || !fs.lstatSync(base).isDirectory()) throw new Error('维护路径不安全')
+   }
+   const directory = fs.mkdtempSync(path.join(base, 'ios-command-'))
+   const id = registerArtifact(root, path.relative(root, directory), { kind: 'log', protected: true })
+   finishArtifact(root, id, { failed: false, protected: true })
+   console.log(directory)
+   JS
+   ```
+
+2. 保持原交付归档不变，将完成真实续签的副本放到本轮 `App.app`，按[材料契约](agent-works/architecture/release-architecture.md#续签材料契约)准备签名关联及安装摘要。`DEVICE_UDID` 须与原候选相符，先记录真实安装开始时间，再依次采集安装、启动和进程输出；重试保留首次失败原件，使用其他文件名，不覆盖失败。
+
+   ```bash
+   xcrun devicectl --json-output "$MAINTENANCE_DIRECTORY/device-install.json" \
+     device install app --device "$DEVICE_UDID" "$MAINTENANCE_DIRECTORY/App.app"
+   xcrun devicectl --json-output "$MAINTENANCE_DIRECTORY/device-launch.json" \
+     device process launch --device "$DEVICE_UDID" --terminate-existing com.mybill.offline
+   xcrun devicectl --json-output "$MAINTENANCE_DIRECTORY/device-processes.json" \
+     device info processes --device "$DEVICE_UDID"
+   ```
+
+   确认目标页面及进程真实就绪，完成[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)，再按材料契约记录观察字段；该记录不代表业务验收通过。
+
+3. 材料齐备后执行收尾：
+
+   ```bash
+   npm run release:ios -- retain-renewal "$MAINTENANCE_DIRECTORY"
+   ```
+
+   成功判据是输出新的 releases 维护归档路径、续签索引绑定相同包、临时 App 副本移除且整目录保护解除；不递增版本/build，不代填人工反馈。它另行调用受管回收；若提示“续签已归档，产物回收未完成”，先核对输出归档及 `last-cleanup.json`，只重试回收，不重新安装。
+
+缺材料、包/设备不符或验签失败时保留源包和保护，补齐真实缺项后在同一目录重试。发布中断沿用自动生成的 closeout intent/记录，不编辑这些文件，也不改旧原始报告。已成功安装且就绪的目录只重试收尾，无需重复手机操作；已回收的历史包仅保留关联，不能作为重新安装输入。
+
+## 业务依据与历史追溯
+
+判断业务要求时先追溯已确认依据，再核对后续变更；不能以当前实现缺失取消有效要求。
+
+- [初始需求](agent-works/initial-development/requirement.md)及[需求闭环](agent-works/initial-development/requirement-closure.md)保留原业务范围、编号和确认依据，属于已归档基线。
+- [离线改造计划](agent-works/offline-ios-app/plan.md)记录仅 iPhone、无账号和服务端、不迁移旧数据等范围变更及 D01—D07 决定；[前置技术指引](agent-works/offline-ios-app/pre-development-technical-guide.md)保留原文，须结合已确认路线及后续变更使用。
+- 归档用于追溯当时要求和证据，不作为当前实现或验收状态的唯一依据，也不随新版本更新正文。原联网/PWA 范围已由离线决定替代，不据历史描述恢复退役能力。后续用户确认优先；当前交付状态见本页，技术和界面契约见[代码入口与文档导航](#代码入口与文档导航)。
 
 ## 代码入口与文档导航
 
@@ -120,6 +178,7 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 | `app/test-support`、`app/native-tests`、`app/ios/App/NativeTests`、`app/ios/App/UITests` | 隔离合成场景、原生 SQLite 与 XCUITest；不进入生产包 |
 | `scripts`、`config/ios-ci.json`、`.github/workflows` | 本地工具、套件登记与远端常规/可信回执门禁 |
 | [AGENTS](AGENTS.md) | 项目特有约束、目录边界及规则读取时机 |
+| [业务依据与历史追溯](#业务依据与历史追溯) | 原业务基线、离线改造决定及归档材料的使用边界 |
 | [DESIGN](DESIGN.md) | 保留原页面的视觉、交互、组件与响应式契约 |
 | [系统架构](agent-works/architecture/architecture-decisions.md) | 模块关系、运行链路、本地账本与数据恢复机制 |
 | [CI 与验证工具架构](agent-works/architecture/ci-verification.md) | 规划、输入依赖、隔离缓存、可信结果与进程生命周期 |

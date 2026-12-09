@@ -1,7 +1,8 @@
 import { performance } from 'node:perf_hooks'
 import { localGate } from '../lib/ios-local-gate.mjs'
 import { automaticLocalGate, prepareLocalGate, rememberLocalResult, sealEvidence, verifyEnvelope, requiredLocalSuites, publishEnvelope, readEnvelope, noteParent, notesRef, pushSourceBranch, refreshPullRequest } from '../lib/ios-local-delivery.mjs'
-import { manualRequirement } from '../lib/ios-manual-acceptance.mjs'
+import { manualRequirement, productionIdentity } from '../lib/ios-manual-acceptance.mjs'
+import { archiveFiles } from '../lib/ios-release.mjs'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { installLocalHooks } from '../lib/ios-local-hooks.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
@@ -27,7 +28,7 @@ import {
   requiredLocalFromPolicies,
   remoteSuite
 } from '../lib/ios-ci-plan.mjs'
-import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult,
+import { resultsDirectory, executeGroup, reconcile, runCommand, assertFullRegistrationBinding, registerFullResult, assertRegisteredUiTarget,
   aggregateSuiteReference, assembleFinalResult, validateSuiteEvidence, prepareDependencies, archiveGroup } from '../lib/ios-ci-run.mjs'
 import { suiteGroupFile } from '../lib/ios-ci-run.mjs'
 import { requestedScope, requireJobs, assertNpmSources } from '../lib/ios-ci.mjs'
@@ -39,6 +40,7 @@ import { processCleanup, finishCleanup, descendantGroups, spawnManaged } from '.
 import { commandScope } from '../lib/ios-process-scope.mjs'
 import { resolveSimctl } from '../lib/ios-simctl.mjs'
 import { assertBootStatus } from '../lib/ios-boot-proof.mjs'
+import { selection, hashPaths } from '../lib/ios-debug.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
 import { documentReferences, markdownAnchors, documentChecks, documentCases, assertDocumentCases, assertDesignReport } from '../lib/ios-document-checks.mjs'
 import { verifyReadiness } from '../lib/ios-push-readiness.mjs'
@@ -48,8 +50,288 @@ import { selectedCheckAttempt, selectedCheckFailures } from '../lib/ios-selected
 import { assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
 import { measurementInputs } from '../lib/ios-evidence-inputs.mjs'
 import { suitePlanMeasurement } from '../lib/ios-ci-plan.mjs'
+import { refineValidationSuites, validationInput, latestDeliveryBaseline } from '../lib/ios-validation-policy.mjs'
+import { checkScopeInputs } from '../lib/ios-validation-policy.mjs'
+import { maintenanceCommonRepairs } from '../lib/ios-release-final.mjs'
+import { readState } from '../lib/ios-verification.mjs'
 
 const repository = new URL('../../', import.meta.url).pathname
+const errorLeaves = error => error instanceof AggregateError ? error.errors.flatMap(errorLeaves) : [error]
+
+test('维护约束：普通 App 单测复用既有入口，不要求新增套件或设备验证', t => {
+  const p = fixture(t), file = 'app/src/domain/new-feature.spec.ts'
+  p.write('app/package.json', { scripts: { build: 'vite build' } })
+  p.write('app/index.html', '<script type="module" src="/src/main.ts"></script>')
+  p.write('app/src/main.ts', 'export const main=1')
+  p.write(file, 'export const example=1')
+  const changes = new Map([[file, { before: null, after: 'export const example=1' }]])
+  const selected = selectSuites(registry(p.root), 'change', [file], { execution: 'local', changes, root: p.root })
+  assert.ok(selected.some(suite => suite.name === 'app-tests'))
+  assert.deepEqual(selected.filter(suite => !remoteSuite(suite)).map(suite => suite.name), [])
+  assert.ok(!selected.some(suite => ['app-common', 'touch', 'scale-10000', 'scale-100000'].includes(suite.name)))
+})
+
+test('维护约束：同一外观改动按动作选测，日常开发和 PR、维护归档不隐式升级 final', () => {
+  const policy = registry(repository), file = 'app/src/platform/appearance.ts'
+  const before = fs.readFileSync(path.join(repository, file), 'utf8')
+  const changes = new Map([[file, { before, after: before + '\n// controlled appearance change\n' }]])
+  for (const [profile, execution] of [['change', 'local'], ['pull-request', 'remote'], ['release', 'local']]) {
+    const suites = selectSuites(policy, profile, [file], { execution, changes, root: repository })
+    const names = suites.map(suite => suite.name)
+    for (const excluded of ['touch', 'native-sqlite', 'scale-10000', 'scale-100000'])
+      assert.ok(!names.includes(excluded), profile + ': ' + excluded)
+    if (execution === 'local') assert.ok(names.includes('native-appearance') && names.includes('ui-ios-interaction'))
+    else assert.ok(suites.every(remoteSuite))
+  }
+  const full = selectSuites(policy, 'final').map(suite => suite.name)
+  for (const required of ['touch', 'native-sqlite', 'scale-10000', 'scale-100000'])
+    assert.ok(full.includes(required), '显式 final 保留固定完整范围：' + required)
+})
+
+test('维护发布工程负面范围：App 工程失败只登记实际阶段，不虚构工具整组失败', async t => {
+  const previous = process.env.GITHUB_ACTIONS
+  try {
+    for (const remote of [false, true]) {
+      process.env.GITHUB_ACTIONS = String(remote)
+      const p = hashableFixture(t), { directory } = prepare(p, 'app-engineering', 'engineeringnegative')
+      await assert.rejects(executeGroup(p.root, directory, 'linux', { command: async () => {
+        throw new Error('controlled App build failure')
+      } }), /controlled App build failure/)
+      const failures = selectedCheckFailures(p.root)
+      assert.equal(failures.length, remote ? 0 : 1, '远端不伪造本地登记，本地保留实际失败')
+      if (!remote) assert.deepEqual(failures[0].required, ['check/app-build', 'check/probe-build', 'check/app-tests',
+        'check/app-coverage', 'check/resources/source'])
+    }
+  } finally {
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = previous
+  }
+})
+
+test('维护发布模块修复：真实登记与原计划的不同摘要编码不误拦，其他模块和新失败不能混用', t => {
+  const p = hashableFixture(t), r = registry(repository), module = 'resources'
+  for (const file of moduleTestFiles(repository, r, module)) p.write(file, '// controlled source inventory')
+  const { plan, directory } = prepare(p, 'tools-resources', 'modulerepair'), suite = plan.suites[0]
+  const relative = path.relative(p.root, directory), dest = path.join(directory, suite.name)
+  fs.mkdirSync(dest)
+  const input = inputHash(p.root), time = Date.now() - 1000, required = ['check/script-tests'], state = readState(p.root)
+  state.localFailures.module = { inputHash: input, required, completedAt: time, suiteName: suite.name,
+    scopeInputs: checkScopeInputs(p.root, required) }
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  const files = moduleTestFiles(p.root, registry(p.root), module)
+  const log = 'ok 1 - controlled module\n# tests 1\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n'
+  const startedAt = time + 10
+  p.write(relative + '/' + suite.name + '/module.log', log)
+  p.write(relative + '/' + suite.name + '/tools.tap', log)
+  p.write(relative + '/' + suite.name + '/module.json', { schema: 1, module, files,
+    args: ['--test', '--test-reporter=tap', ...files], platform: process.platform, exit: 0,
+    startedAt: startedAt + 1, completedAt: startedAt + 2, logHash: digest(log) })
+  selectedCheckAttempt(p.root, dest, required, input)('passed')
+  const completedAt = Date.now()
+  p.write(relative + '/' + suite.name + '/receipt.json', { schema: 1, plan: plan.id, source: plan.source,
+    suite: suite.name, definition: digest(suite), node: process.version, platform: process.platform,
+    measurementHost: measurementHost(), startedAt, completedAt, status: 'passed', exit: 0,
+    reports: ['module.log', 'module.json', 'tools.tap'].map(file => ({ path: file,
+      hash: digest(fs.readFileSync(path.join(dest, file))), role: 'command' })) })
+  p.write(relative + '/group-linux.json', { plan: plan.id, status: 'passed', startedAt, completedAt })
+  assert.notEqual(input, plan.measurementInput, '两种输入编码有不同职责，不能直接比较')
+  assert.equal(maintenanceCommonRepairs(p.root)[0].target, 'check/script-tests')
+  state.localFailures.module.suiteName = 'tools-cache'
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/)
+  state.localFailures.module.suiteName = suite.name
+  state.localFailures.module.completedAt = completedAt
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/)
+})
+
+test('有限验证策略：外观与版本元数据不扩成数据库或容量，真实数据和未知原生变化保守保留', () => {
+  const policy = registry(repository)
+  const appearance = 'app/src/platform/appearance.ts'
+  const project = 'app/ios/App/App.xcodeproj/project.pbxproj'
+  const lock = 'app/package-lock.json'
+  const icon = 'app/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png'
+  const changes = new Map([
+    [appearance, { before: 'export const theme=1', after: 'export const theme=2' }],
+    [project, { before: 'CURRENT_PROJECT_VERSION = 5; MARKETING_VERSION = 0.2.1;', after: 'CURRENT_PROJECT_VERSION = 6; MARKETING_VERSION = 0.2.2;' }],
+    [lock, { before: JSON.stringify({ version: '0.2.1', packages: { '': { version: '0.2.1' } } }),
+      after: JSON.stringify({ version: '0.2.2', packages: { '': { version: '0.2.2' } } }) }]
+  ])
+  const files = [...changes.keys(), icon]
+  const selected = selectSuites(policy, 'release', files, { execution: 'local', changes, root: repository })
+  const names = selected.map(suite => suite.name)
+  assert.ok(names.includes('native-appearance') && names.includes('ui-ios-interaction'))
+  assert.ok(names.includes('app-engineering'))
+  for (const name of ['native-sqlite', 'touch', 'scale-10000', 'scale-100000', 'native-build'])
+    assert.ok(!names.includes(name), name)
+  assert.ok(names.includes('dependency-audit') && names.includes('secrets-history'))
+  const native = { name: 'native-sqlite', kind: 'full', mode: 'ios-smoke', reasons: files }
+  assert.equal(refineValidationSuites([native], files, changes, undefined).length, 1, '旧策略不可被 head 策略悄悄降级')
+  for (const unknown of ['app/src/data/migrations/0010_new.sql', 'app/ios/App/App/Unknown.swift']) {
+    const mixed = [...files, unknown]
+    assert.equal(refineValidationSuites([{ ...native, reasons: mixed }], mixed, changes, 1).length, 1, unknown)
+  }
+  const changedDependency = structuredClone(changes)
+  changedDependency.set(lock, { before: '{"packages":{}}', after: '{"packages":{"node_modules/runtime":{"version":"2"}}}' })
+  assert.equal(refineValidationSuites([native], files, changedDependency, 1).length, 1)
+  assert.ok(selectSuites(policy, 'final').some(suite => suite.name === 'touch'), '显式集中验收不缩小')
+})
+
+test('有限验证输入：文档和工具不污染 App 用例，生产、共享 helper 和测试定义变化仍失效', t => {
+  const p = fixture(t)
+  p.write('app/package.json', { scripts: { build: 'vite build' } })
+  p.write('app/index.html', '<script type="module" src="/src/sample.ts"></script>')
+  p.write('app/src/sample.ts', 'export const value=1')
+  const first = validationInput(p.root, 'production')
+  p.write('README.md', 'new docs')
+  p.write('scripts/lib/ios-ci-run.mjs', 'new tooling')
+  assert.equal(validationInput(p.root, 'production'), first)
+  const script = validationInput(p.root, 'scripts')
+  p.write('scripts/lib/ios-ci-run.mjs', 'changed tooling')
+  assert.notEqual(validationInput(p.root, 'scripts'), script)
+  p.write('app/src/sample.spec.ts', 'new unit case')
+  assert.equal(validationInput(p.root, 'production'), first)
+  const tests = validationInput(p.root, 'app-tests')
+  p.write('app/src/sample.spec.ts', 'changed unit case')
+  assert.notEqual(validationInput(p.root, 'app-tests'), tests)
+  p.write('app/src/sample.ts', 'export const value=2')
+  assert.notEqual(validationInput(p.root, 'production'), first)
+  const current = validationInput(p.root, 'production')
+  p.write('app/ios/App/App/public/index.html', 'generated')
+  p.write('app/ios/App/App/capacitor.config.json', '{"generated":true}')
+  p.write('app/ios/App/App/config.xml', '<generated/>')
+  assert.equal(validationInput(p.root, 'production'), current)
+  const engineering = suitePlanMeasurement(p.root, registry(p.root).suites['app-engineering'])
+  const sdk = suitePlanMeasurement(p.root, registry(p.root).suites['native-build'])
+  p.write('app/native-tests/probe.ts', 'changed probe build source')
+  assert.notEqual(suitePlanMeasurement(p.root, registry(p.root).suites['app-engineering']), engineering)
+  assert.notEqual(suitePlanMeasurement(p.root, registry(p.root).suites['native-build']), sdk,
+    'SDK 工程套件包含工具/探针检查，不冒充单阶段编译证明')
+  fs.symlinkSync(path.join(p.root, 'README.md'), path.join(p.root, 'app/src/unknown.ts'))
+  assert.throws(() => validationInput(p.root, 'production'), /符号链接/)
+})
+
+test('生产测试名源码：实际导入与未知加载保留输入和容量，确证测试独占才排除', t => {
+  const p = fixture(t), file = 'app/src/data/reports/runtime.spec.ts'
+  p.write('app/package.json', { scripts: { build: 'vite build' } })
+  p.write('app/index.html', '<script type="module" src="/src/main.ts"></script>')
+  p.write('app/src/main.ts', 'import {value} from "./data/reports/runtime.spec"; console.log(value)')
+  p.write(file, 'export const value=1')
+  const before = validationInput(p.root, 'production')
+  p.write(file, 'export const value=2')
+  assert.notEqual(validationInput(p.root, 'production'), before)
+  const select = (prior, after) => selectSuites(registry(p.root), 'release', [file], {
+    root: p.root, execution: 'local', changes: new Map([[file, { before: prior, after }]])
+  }).map(suite => suite.name)
+  assert.ok(select('export const value=1', 'export const value=2').includes('scale-10000'))
+  p.write('app/src/main.ts', 'export const main=1')
+  const isolated = validationInput(p.root, 'production')
+  p.write(file, 'export const value=3')
+  assert.equal(validationInput(p.root, 'production'), isolated)
+  assert.ok(!select('export const value=2', 'export const value=3').includes('scale-10000'))
+  p.write('app/src/main.ts', 'import(variable)')
+  const unknown = validationInput(p.root, 'production')
+  p.write(file, 'export const value=4')
+  assert.notEqual(validationInput(p.root, 'production'), unknown)
+  assert.ok(select('export const value=3', 'export const value=4').includes('scale-10000'))
+})
+
+test('维护发布基线：只取最新实际交付，拒绝最新缺验收、伪造来源和调用者自选范围', t => {
+  const p = fixture(t), commit = p.git('rev-parse', 'HEAD')
+  const artifact = '.local/ios/releases/fixture'
+  fs.mkdirSync(path.join(p.root, artifact), { recursive: true })
+  const manifest = { version: '0.2.1', build: 5, artifactHash: 'a'.repeat(64), productionInput: 'b'.repeat(64) }
+  const delivery = { artifact, artifactHash: manifest.artifactHash, createdAt: new Date(Date.now() - 1000).toISOString(),
+    source: { commit, input: manifest.productionInput },
+    finalEvidence: { completeCandidate: true, productionInput: manifest.productionInput, resultHash: 'c'.repeat(64) },
+    pr: { gates: ['CI common result', 'Local evidence result'].map(name => ({ name, status: 'passed' })) } }
+  const name = '.local/ios/deliveries/11111111-1111-4111-8111-111111111111.json'
+  p.write(name, delivery)
+  const options = { verifyArchive: () => manifest, identity: () => ({ input: manifest.productionInput }) }
+  assert.equal(latestDeliveryBaseline(p.root, options).commit, commit)
+  p.write(name, { ...delivery, finalEvidence: undefined })
+  assert.throws(() => latestDeliveryBaseline(p.root, options), /最新交付/)
+  p.write(name, delivery)
+  assert.throws(() => latestDeliveryBaseline(p.root, { ...options, identity: () => ({ input: 'c'.repeat(64) }) }), /制品不一致/)
+  assert.throws(() => createPlan(p.root, 'release', { execution: 'remote' }), /远端仅运行常规/)
+  const prior = latestDeliveryBaseline(p.root, options)
+  const newerArtifact = '.local/ios/releases/fixture6'
+  fs.mkdirSync(path.join(p.root, newerArtifact), { recursive: true })
+  const newer = { ...manifest, version: '0.2.2', build: 6, artifactHash: 'd'.repeat(64) }
+  const plan = { id: 'e'.repeat(64), source: { commit }, deliveryBaseline: prior }
+  const retryOptions = { ...options, verifyArchive: file => file.endsWith('/fixture6') ? newer : manifest }
+  p.write('.local/ios/deliveries/22222222-2222-4222-8222-222222222222.json', {
+    ...delivery, artifact: newerArtifact, artifactHash: newer.artifactHash, createdAt: new Date().toISOString(),
+    finalEvidence: { scope: 'maintenance-release', releaseReady: true, productionInput: newer.productionInput,
+      resultHash: 'f'.repeat(64), plan: plan.id, baseline: prior }
+  })
+  assert.equal(latestDeliveryBaseline(p.root, retryOptions).build, 6)
+  assert.equal(latestDeliveryBaseline(p.root, { ...retryOptions, completedPlan: plan }).build, 5)
+  assert.equal(latestDeliveryBaseline(p.root, { ...retryOptions, completedPlan: { ...plan, id: 'wrong' } }).build, 6)
+})
+
+test('维护发布容量：真实数据和原生文件风险补一万，版本元数据、单测及外观不扩容', () => {
+  const policy = registry(repository)
+  const select = (file, before, after) => selectSuites(policy, 'release', [file], {
+    root: repository, execution: 'local', changes: new Map([[file, { before, after }]])
+  }).map(suite => suite.name)
+  for (const file of ['app/src/data/reports/reportQueryService.ts', 'app/src/infrastructure/database/nativeAdapter.ts',
+    'app/ios/App/App/LedgerDataFiles.swift']) {
+    const before = fs.readFileSync(path.join(repository, file), 'utf8')
+    const names = select(file, before, before + '\n// actual implementation review\n')
+    assert.ok(names.includes('scale-10000'), file)
+    assert.ok(!names.includes('scale-100000') && !names.includes('touch'))
+  }
+  for (const file of ['app/src/platform/appearance.ts', 'app/src/data/reports/dimensionReports.spec.ts']) {
+    const before = fs.readFileSync(path.join(repository, file), 'utf8')
+    assert.ok(!select(file, before, before + '\n// change\n').includes('scale-10000'), file)
+  }
+  assert.ok(!select('app/package.json', '{"version":"0.2.1"}', '{"version":"0.2.2"}').includes('scale-10000'))
+  assert.ok(select('app/package.json', '{"dependencies":{"runtime":"1"}}', '{"dependencies":{"runtime":"2"}}').includes('scale-10000'))
+})
+
+test('维护发布真实规划：常规责任交给 PR 双门禁，不在本机重复执行；发布安全检查仍保留', t => {
+  const p = fixture(t), source = productionIdentity(p.root), artifact = '.local/ios/releases/baseline'
+  const directory = path.join(p.root, artifact)
+  p.write(artifact + '/App.app/main', 'controlled archive bytes')
+  const artifactHash = hashPaths(path.join(directory, 'App.app'), ['.'])
+  const profileExpiresAt = new Date(Date.now() + 86400000).toISOString()
+  p.write(artifact + '/candidate.json', { source, version: '0.2.1', buildVersion: '5', appId: 'com.mybill.offline', artifactHash })
+  p.write(artifact + '/signature.json', { source, artifactHash, status: 'passed', profileExpiresAt })
+  p.write(artifact + '/release.json', { schema: 1, artifactId: 'controlled', finalDelivery: false, source,
+    productionInput: source.input, version: '0.2.1', build: 5, artifactHash, bundleId: 'com.mybill.offline',
+    signing: 'personal', profileExpiresAt, files: archiveFiles(directory) })
+  p.write('.local/ios/deliveries/33333333-3333-4333-8333-333333333333.json', {
+    source, artifact, artifactHash, createdAt: new Date().toISOString(),
+    finalEvidence: { completeCandidate: true, productionInput: source.input, resultHash: 'e'.repeat(64) },
+    pr: { gates: ['CI common result', 'Local evidence result'].map(name => ({ name, status: 'passed' })) }
+  })
+  p.write('README.md', 'documentation-only maintenance change')
+  const plan = createPlan(p.root, 'release')
+  assert.equal(plan.commonViaPr, true)
+  assert.ok(plan.remoteCommon.some(suite => suite.name === 'documents'))
+  assert.ok(!plan.suites.some(suite => ['scripts', 'app-common', 'app-engineering', 'documents'].includes(suite.name)))
+  assert.deepEqual(plan.suites.map(suite => suite.name).sort(), ['dependency-audit', 'secrets-history'])
+  assert.deepEqual(assertPlan(p.root, plan), plan)
+})
+
+test('原生单例编排：受管设备保持到用例结束，失败只关闭本轮会话，不提前关闭或冒充 UI', async t => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  t.after(() => Object.defineProperty(process, 'platform', descriptor))
+  const p = fixture(t), { directory } = prepare(p, 'native-appearance')
+  const events = [], session = path.join(p.root, '.local/ios/tmp/ai-agent/ios-debug-native')
+  await assert.rejects(executeGroup(p.root, directory, 'macos', { command: async (_root, _program, args) => {
+    events.push(args)
+    if (args.includes('create')) return 'SESSION=' + session + '\n'
+    if (args.includes('run')) throw new Error('controlled native case stop')
+    return ''
+  } }), /controlled native case stop/)
+  assert.deepEqual(events[0].slice(-2), ['--after-boot', 'suspend'])
+  assert.ok(events[1].includes('NativeTests/NativeSqliteTests/testIosStatusBarTheme'))
+  assert.equal(events.filter(args => args.includes('close')).length, 1)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'group-macos.json'))).status, 'failed')
+})
 
 test('模块选测：App 工程与工具分离，CLI/SQL/配置消费者保留，未知与共享核心仍整组', () => {
   const r = registry(repository)
@@ -129,9 +411,10 @@ test('模块兜底：新文件、删除、缺源、陌生路径和语法不明�
   const base = structuredClone(r); base.ciCheckScope = 2
   base.rules.push({ paths: [source], suites: ['native-sqlite'] })
   assert.ok(requiredLocalFromPolicies(base, modified, [source], changes, repository).some(s => s.name === 'native-sqlite'))
-  const measurement = measurementInputs(repository)
-  for (const name of ['scripts', 'tools-resources', 'app-engineering'])
-    assert.equal(suitePlanMeasurement(repository, r.suites[name]), measurement, '证据摘要不缩减：' + name)
+  assert.equal(suitePlanMeasurement(repository, r.suites.scripts), validationInput(repository, 'scripts', 'script-tests'))
+  assert.equal(suitePlanMeasurement(repository, r.suites['tools-resources']), validationInput(repository, 'scripts', 'resources'))
+  assert.equal(suitePlanMeasurement(repository, r.suites['app-engineering']),
+    digest([validationInput(repository, 'app-tests'), validationInput(repository, 'production'), validationInput(repository, 'native-driver')]))
 })
 
 test('模块差异输入：SQL 与 Python 使用真实 Git 前后内容，非 import 消费者进入计划', t => {
@@ -249,6 +532,7 @@ test('测试专属选测：单测、Vitest 和测试依赖仅验类型/全单测
     assert.ok(names([spec, other]).includes('app-common'), other)
   assert.ok(names([spec], r, new Map()).includes('app-common'))
   const legacy = { ...r }; delete legacy.ciCheckScope
+  delete legacy.validationScope
   assert.ok(names([spec], legacy).includes('app-common'))
   legacy.rules = [...r.rules, { paths: [spec], suites: ['native-sqlite'] }]
   assert.ok(requiredLocalFromPolicies(legacy, r, [spec], changes, p.root).some(s => s.name === 'native-sqlite'),
@@ -882,6 +1166,63 @@ test('并发审计屏障：先开始后失败、取消、未完成及外层失�
   assert.throws(() => validateSuiteEvidence(p.root, future.directory, future.plan, future.plan.suites[0]), /审计时间无效/)
 })
 
+test('新审计仅承接已结束旧终态，不复用无法重建的旧输入或丢弃并发屏障', t => {
+  const p = fixture(t), time = Date.now() - 2000
+  p.write('scripts/lib/ios-ci-plan.mjs', 'export function executionMatrix(plan) { return { include: [...new Set(plan.suites.map((s) => s.runner))].map(group => ({ group, runner: group })) } }')
+  p.commit()
+  const prepared = prepare(p, 'dependency-audit', 'old-unreconstructable-audit')
+  const { id, measurementFormat, ...body } = prepared.plan
+  // 原计划保留自洽摘要，但整份输入不能由提交重建；它不能作为成功来源复用。
+  const legacyBody = { ...body, measurementInput: 'f'.repeat(64) }
+  const legacy = { ...prepared, plan: { ...legacyBody, id: digest(legacyBody) } }
+  const relative = path.relative(p.root, legacy.directory)
+  p.write(relative + '/ci-plan.json', legacy.plan)
+  assert.throws(() => assertMeasuredPlan(p.root, legacy.plan, 'dependency-audit'), /完整重现/)
+  const current = prepare(p, 'dependency-audit', 'current-complete-audit')
+  writeAuditProof(p, current, time + 100, { completedAt: time + 200 })
+  const consume = () => validateSuiteEvidence(p.root, current.directory, current.plan, current.plan.suites[0], { reuse: true })
+  for (const status of ['passed', 'failed', 'cancelled']) {
+    writeAuditProof(p, legacy, time, { status, completedAt: time + 99 })
+    const receipt = fs.readFileSync(path.join(legacy.directory, 'dependency-audit/receipt.json'))
+    assert.doesNotThrow(consume, status + ' 的已结束旧终态由之后实际开始的新审计承接')
+    assert.deepEqual(fs.readFileSync(path.join(legacy.directory, 'dependency-audit/receipt.json')), receipt)
+  }
+  writeAuditProof(p, legacy, time, { completedAt: time + 99 })
+  fs.unlinkSync(path.join(legacy.directory, 'group-audit.json'))
+  p.write(relative + '/group-linux.json', { plan: legacy.plan.id, status: 'passed', startedAt: time })
+  assert.doesNotThrow(consume, '已证明旧 Linux 分组的成功终态保留原结束时间例外')
+  p.write(relative + '/group-audit.json', { plan: legacy.plan.id, status: 'failed', startedAt: time, completedAt: time + 99 })
+  fs.unlinkSync(path.join(legacy.directory, 'dependency-audit/receipt.json'))
+  assert.doesNotThrow(consume, '已结束但叶子丢失的旧组仍可由之后的新完整审计承接')
+  for (const options of [
+    { status: 'running', completedAt: time + 99 },
+    { status: 'failed', completedAt: time + 100 },
+    { status: 'cancelled', completedAt: time + 300 },
+    { completedAt: time + 99, groupStatus: 'running' },
+    { completedAt: time + 99, groupStatus: 'failed', groupCompletedAt: time + 300 }
+  ]) {
+    writeAuditProof(p, legacy, time, options)
+    assert.throws(consume, /完整重现|未完成/, JSON.stringify(options))
+  }
+  for (const mutate of [
+    (leaf, group) => { delete group.completedAt; group.status = 'failed' },
+    (leaf, group) => { group.completedAt = leaf.completedAt - 1 },
+    leaf => { leaf.completedAt = leaf.startedAt - 1 },
+    leaf => { leaf.source = { ...leaf.source, commit: 'a'.repeat(40) } },
+    leaf => { leaf.definition = '0'.repeat(64) }
+  ]) {
+    writeAuditProof(p, legacy, time, { status: 'failed', completedAt: time + 99 })
+    const leafFile = path.join(legacy.directory, 'dependency-audit/receipt.json')
+    const groupFile = path.join(legacy.directory, 'group-audit.json')
+    const leaf = JSON.parse(fs.readFileSync(leafFile)), group = JSON.parse(fs.readFileSync(groupFile))
+    mutate(leaf, group)
+    p.write(path.relative(p.root, leafFile), leaf)
+    p.write(path.relative(p.root, groupFile), group)
+    assert.throws(consume, /完整重现|未完成/, '终态时间或归属不完整不得承接')
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(legacy.directory, 'ci-plan.json'))), legacy.plan)
+})
+
 test('最终汇总复用完整专项且保留原时间、原件和终态绑定', async t => {
   const p = fixture(t), original = prepare(p, 'secrets', 'original')
   await executeGroup(p.root, original.directory, 'linux')
@@ -1038,10 +1379,37 @@ function isRunningProcess(pid) {
   const result = spawnSync('ps', ['-p', String(pid), '-o', 'stat='], { encoding: 'utf8' })
   return result.status === 0 && !result.stdout.trim().startsWith('Z')
 }
-function killOwnedGroup(pid) {
+function killOwnedGroup(pid, { signal = process.kill, snapshot = () =>
+  spawnSync('ps', ['-axo', 'pgid=,stat='], { encoding: 'utf8' }) } = {}) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return
-  try { process.kill(-pid, 'SIGKILL') } catch (e) { if (e.code !== 'ESRCH') throw e }
+  try { signal(-pid, 'SIGKILL') } catch (error) {
+    if (error.code === 'ESRCH') return
+    if (error.code === 'EPERM') {
+      // Darwin can retain an empty/zombie-only group after the asserted exit.
+      // Never swallow a permission error for live members or an unknown snapshot.
+      const result = snapshot()
+      const rows = typeof result.stdout === 'string' ? result.stdout.trim().split('\n').filter(Boolean) : undefined
+      if (result.status === 0 && !result.error && rows?.every(row => /^\s*\d+\s+\S+\s*$/.test(row)) &&
+          !rows.some(row => {
+            const [group, state] = row.trim().split(/\s+/)
+            return Number(group) === pid && !state.startsWith('Z')
+          })) return
+    }
+    throw error
+  }
 }
+
+test('受管测试收尾仅容忍已无存活成员的 EPERM，真实权限或快照失败仍保留', () => {
+  const denied = Object.assign(new Error('controlled EPERM'), { code: 'EPERM' })
+  const signal = () => { throw denied }
+  for (const stdout of ['', ' 91 Z\n 42 S\n'])
+    assert.doesNotThrow(() => killOwnedGroup(91, { signal, snapshot: () => ({ status: 0, stdout }) }))
+  for (const result of [{ status: 0, stdout: '91 S\n' }, { status: 1, stdout: '' },
+    { status: 0, stdout: 'unknown' }, { status: 0 }, { status: 0, stdout: '', error: new Error('ps failed') }])
+    assert.throws(() => killOwnedGroup(91, { signal, snapshot: () => result }), error => error === denied)
+  assert.doesNotThrow(() => killOwnedGroup(91, { signal: () => { throw Object.assign(new Error(), { code: 'ESRCH' }) },
+    snapshot: () => { throw new Error('must not read ps') } }))
+})
 
 /** 取消验收从 abort 前计时，命令终态和 PID 退出共用截止点，不能等执行超时兜底。 */
 async function abortAndWait(controller, outcome, pid) {
@@ -1252,6 +1620,8 @@ function fixture(t) {
     'app/ios/App/UITests/DictionaryTouchTests.swift',
     fs.readFileSync(path.join(repository, 'app/ios/App/UITests/DictionaryTouchTests.swift'), 'utf8')
   )
+  write('app/ios/App/NativeTests/NativeSqliteTests.swift',
+    fs.readFileSync(path.join(repository, 'app/ios/App/NativeTests/NativeSqliteTests.swift'), 'utf8'))
   write('scripts/check-secrets.sh', '#!/bin/sh\nprintf "SECRET_CHECK_EXECUTED\\n"\n')
   write('app/package-lock.json', {
     lockfileVersion: 3,
@@ -1278,6 +1648,16 @@ function fixture(t) {
   }
   const base = commit()
   return { root, write, git, commit, base }
+}
+function hashableFixture(t) {
+  const p = fixture(t)
+  for (const name of ['app/src', 'app/native-tests', 'app/test-support', 'app/public'])
+    fs.mkdirSync(path.join(p.root, name), { recursive: true })
+  for (const file of [...controlInputs, 'app/capacitor.config.ts', 'app/vite.config.ts',
+    'app/tsconfig.json', 'app/tsconfig.tools.json', 'scripts/normalize-capacitor-spm.mjs'])
+    if (!fs.existsSync(path.join(p.root, file))) p.write(file, '')
+  p.write('app/package.json', { name: 'fixture' })
+  return p
 }
 function prepare(p, profile = 'secrets', suffix = 'result', range) {
   const plan = createPlan(p.root, profile, range)
@@ -1869,7 +2249,7 @@ test('启动归属和构建消费回归由常规 CI 自动发现，远端仍不�
   assert.ok(!selected.some(s=>s.kind==='ui'||s.kind==='scenario'||s.kind==='environment'||s.kind==='full'))
 })
 
-test('远端规划、执行与对账先准备同一锁定解析器，审计各触发入口仍不安装依赖', t => {
+test('远端按计划范围准备同一锁定解析器，组合计划的审计组不漏装且纯审计不安装', t => {
   const p = fixture(t)
   const workflow = fs.readFileSync(path.join(repository, '.github/workflows/offline-ios.yml'), 'utf8')
   const planning = workflow.slice(workflow.indexOf('\n  plan:'), workflow.indexOf('\n  checks:'))
@@ -1879,7 +2259,8 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
   assert.match(receipt, /needs: plan/)
   assert.doesNotMatch(workflow, /MYBILL_EXECUTION_DEADLINE|Start shared execution deadline|timeout-minutes: 240/)
   assert.match(planning, /if: steps\.request\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
-  assert.match(execution, /if: matrix\.group != 'audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.match(execution, /if: needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
+  assert.doesNotMatch(execution, /if: matrix\.group != 'audit'/)
   assert.match(result, /if: needs\.plan\.result == 'success' && needs\.plan\.outputs\.profile != 'dependency-audit'\n        run: npm run ci:ios-app -- dependencies/)
   assert.ok(planning.indexOf('npm run ci:ios-app -- dependencies') < planning.indexOf('npm run ci:ios-app -- prepare'))
   assert.ok(result.indexOf('npm run ci:ios-app -- dependencies') < result.indexOf('npm run ci:ios-app -- result'))
@@ -1902,6 +2283,10 @@ test('远端规划、执行与对账先准备同一锁定解析器，审计各�
     })
     assert.equal(actual.status, 0, actual.stderr)
     assert.equal(fs.readFileSync(output, 'utf8'), `profile=${profile}\n`, name)
+    const prepare = /if: needs\.plan\.outputs\.profile != '([^']+)'\n        run: npm run ci:ios-app -- dependencies/.exec(execution)
+    assert.ok(prepare)
+    for (const group of ['linux', 'macos', 'audit'])
+      assert.equal(profile !== prepare[1], profile !== 'dependency-audit', `${name}/${profile}/${group}`)
   }
 })
 
@@ -2173,6 +2558,7 @@ test('CI 取消后新补偿组仍归外层清理，登记前后中断不放行�
         'before-publish', 'before-publish-node', 'after-publish', 'bind-failure']) {
         await t.test(mode, async (t) => {
           const p = processFixture(t), initial = path.join(p.root, 'initial.json'), late = path.join(p.root, 'late.pid')
+          const innerReady = path.join(p.root, 'inner.pid')
           const gate = path.join(p.root, 'gate.json'), sealFailure = path.join(p.root, 'seal-failure.json')
           const workerResult = path.join(p.root, 'worker-result.json')
           const launcherProbe = p.write('launcher-probe.cjs', `
@@ -2200,6 +2586,7 @@ elif [ "$2" = 'create' ]; then
   while :; do sleep 1; done
 elif [ "$3" = 'devices' ]; then
   trap '' TERM
+  ${mode === 'timeout' ? 'sleep 0.65;' : ''}
   printf '%s' "$$" > ${JSON.stringify(late)}
   while :; do sleep 1; done
 else exit 2
@@ -2209,7 +2596,9 @@ fi
           const xcode = p.write('bin/xcodebuild', '#!/bin/sh\nprintf "Xcode 27.0\\n"\n')
           fs.chmodSync(xcode, 0o755)
           // 平台及工具链都由夹具提供；Linux 也执行相同控制器回归，不把它算作原生 SDK 验收。
-          const platform = p.write('.local/controlled-platform.mjs', "Object.defineProperty(process,'platform',{value:'darwin'});\n" +
+          const platform = p.write('.local/controlled-platform.mjs',
+            `process.getBuiltinModule('fs').writeFileSync(${JSON.stringify(innerReady)},String(process.pid));\n` +
+            "Object.defineProperty(process,'platform',{value:'darwin'});\n" +
             (mode === 'before-publish-node' ? "import fs from 'node:fs';const exists=fs.existsSync;fs.existsSync=(file)=>file==='/bin/zsh'?false:exists(file);\n" : ''))
           let preload
           if (mode.endsWith('publish') || mode === 'before-publish-node' || mode === 'bind-failure') {
@@ -2272,7 +2661,14 @@ catch(error){fs.writeFileSync(${JSON.stringify(workerResult)},JSON.stringify({er
           const started = Date.now()
           try {
             await waitForProcessState(() => fs.existsSync(initial))
-            // 取消从创建进程实际就绪后开始；真实超时场景仍由执行器自己的执行预算触发。
+            // Establish the compensation window before testing its outer cleanup.
+            // Startup scheduling is not required to fit inside a 500ms kill grace.
+            const innerPid = Number(fs.readFileSync(innerReady))
+            assert.ok(Number.isSafeInteger(innerPid) && innerPid > 1 && isRunningProcess(innerPid))
+            process.kill(innerPid, 'SIGTERM')
+            await waitForProcessState(() => fs.existsSync(preload ? gate : late))
+            if (!preload) assert.ok(isRunningProcess(Number(fs.readFileSync(late))), '补偿工具实际就绪后才触发外层停止')
+            // The original execution clock keeps running; timeout remains 5000ms.
             const cancelRequestedAt = Date.now()
             if (mode !== 'timeout') worker.kill('SIGTERM')
             assert.equal(await ended, 1)
@@ -2370,6 +2766,47 @@ test('CI 关闭标记失败仍读取登记组并先清理内层，保留失败�
   }
 })
 
+test('CI 快照、关闭、登记读取与收尾同时失败时逐项保留，重复强杀不重复登记异常', () => {
+  const originalSpawn = childProcess.spawnSync, originalKill = process.kill
+  const originalTimer = globalThis.setTimeout
+  const snapshot = new Error('controlled snapshot timeout')
+  const seal = new Error('controlled seal write failure')
+  const groups = new Error('controlled groups read failure')
+  const finalization = new Error('controlled scope finish failure')
+  const signals = [], callbacks = []
+  let retained
+  try {
+    childProcess.spawnSync = () => ({ error: snapshot, status: null })
+    syncBuiltinESMExports()
+    process.kill = (pid, signal) => { signals.push([pid, signal]); return true }
+    globalThis.setTimeout = (callback) => { callbacks.push(callback); return undefined }
+    const cleanup = processCleanup(200301, { graceMs: 500, scope: {
+      seal() { throw seal },
+      groups() { throw groups },
+      finish(error) { retained = error; throw finalization }
+    } })
+    cleanup.stop()
+    callbacks[0]()
+    assert.throws(() => cleanup.finish(), error => {
+      assert.ok(error instanceof AggregateError)
+      assert.equal(error.errors.length, 4)
+      assert.equal(error.errors[0].cause, snapshot)
+      assert.deepEqual(error.errors.slice(1), [seal, groups, finalization])
+      return true
+    })
+    assert.equal(retained.errors.length, 3, '登记收尾接收此前全部失败，保留失败状态')
+    const completed = signals.length
+    callbacks[0]()
+    cleanup.finish()
+    assert.equal(signals.length, completed, '收尾失败后旧回调也不能再次清理')
+  } finally {
+    childProcess.spawnSync = originalSpawn
+    syncBuiltinESMExports()
+    process.kill = originalKill
+    globalThis.setTimeout = originalTimer
+  }
+})
+
 test('CI 共享清理器不延长重复停止的宽限，完成后旧回调失效，进程树读取失败不伪报成功', (t) => {
   const p = fixture(t), ps = p.write('bin/'+(process.platform==='darwin'?'python3':'ps'), '#!/bin/sh\nexit 1\n')
   fs.chmodSync(ps, 0o755)
@@ -2458,7 +2895,7 @@ const r=spawnSync(${JSON.stringify(executable)},process.argv.slice(2),{stdio:'in
     await assert.rejects(runCommand(p.root,process.execPath,['-e','process.exit(7)'],path.join(p.root,'failed.log'),1000),error=>{
       assert.ok(error instanceof AggregateError)
       assert.match(error.errors[0].message,/exit=7/)
-      assert.match(error.errors[1].message,/无法读取受管进程树/)
+      assert.ok(errorLeaves(error.errors[1]).some(item => /无法读取受管进程树/.test(item.message)))
       return true
     })
     p.write('scripts/lib/ios-app-full.sh','exit 7\n')
@@ -2727,9 +3164,10 @@ const result=spawnSync(${JSON.stringify(executable)},args,{stdio:'inherit'});pro
         assert.ok(error instanceof AggregateError)
         assert.equal(error.code,'IOS_PROCESS_CLEANUP_FAILED')
         assert.match(error.errors[0].message,/取消/)
-        assert.match(error.errors[1].message,/无法读取受管进程树/)
-        assert.equal(error.errors[1].cause.code,'ETIMEDOUT')
-        assert.equal(error.errors[1].cause.path,tool)
+        const snapshotFailure = errorLeaves(error.errors[1]).find(item => /无法读取受管进程树/.test(item.message))
+        assert.ok(snapshotFailure, '清理汇总必须保留实际快照失败')
+        assert.equal(snapshotFailure.cause.code,'ETIMEDOUT')
+        assert.equal(snapshotFailure.cause.path,tool)
       }else{
         assert.match(error.message,/取消/)
         assert.ok(!(error instanceof AggregateError),'正式预算内的慢快照必须完成清理')
@@ -3854,7 +4292,7 @@ test('CI 查询直接读取配置，配置合法性与完整范围下限保留�
     cwd: p.root, encoding: 'utf8' })
   const checked = invoke('check'), listed = invoke('list')
   assert.equal(checked.status, 0, checked.stderr)
-  assert.deepEqual(JSON.parse(checked.stdout), { status: 'passed', suites: 50 })
+  assert.deepEqual(JSON.parse(checked.stdout), { status: 'passed', suites: 51 })
   assert.equal(listed.status, 0, listed.stderr)
   assert.deepEqual(JSON.parse(listed.stdout), registry(p.root).suites)
   assert.equal(fs.readFileSync(file, 'utf8'), '# 手写验证说明\n')
@@ -4595,6 +5033,21 @@ test('取消后的迟到超时回调不能覆盖先发生的取消，生产执�
   lateTimeout() // Model an already queued callback, without shortening any execution timer.
   const error=await outcome,primary=error instanceof AggregateError?error.errors[0]:error
   assert.equal(primary.code,'IOS_CANCELLED')
+})
+
+// Registration validates a whole selector, never a union of successful cases.
+test('UI 原件登记保留完整选择、终态与原始时间边界', () => {
+  const suite = registry(repository).suites['ui-ios-interaction']
+  const now = Date.now()
+  const valid = { scope: 'partial', status: 'passed', startedAt: now - 20, completedAt: now - 10,
+    requested: { kind: 'scenario', name: suite.scenario },
+    executedCases: selection('--scenario', suite.scenario, []).cases }
+  assert.doesNotThrow(() => assertRegisteredUiTarget(suite, valid, valid.startedAt))
+  for (const delta of [{ status: 'failed' }, { cancelled: true }, { failure: {} },
+    { completedAt: undefined }, { completedAt: now - 30 }, { executedCases: valid.executedCases.slice(1) },
+    { requested: { kind: 'scenario', name: 'keyboard-ready' } }])
+    assert.throws(() => assertRegisteredUiTarget(suite, { ...valid, ...delta }, valid.startedAt))
+  assert.throws(() => assertRegisteredUiTarget({ kind: 'scenario', scenario: suite.scenario }, valid, valid.startedAt))
 })
 
 test('可信读取兼容：原生单例仅接受已知用例和 macOS，不激活登记或降低既有范围', () => {

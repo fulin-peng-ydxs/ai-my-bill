@@ -11,8 +11,9 @@ import { uiSourceScope, uiScopePolicyInput } from '../lib/ios-ui-dependencies.mj
 import { caseMeasurement, caseMeasurements, suiteMeasurement } from '../lib/ios-execution-inputs.mjs'
 import { controlInputs, inputHash, requireEvidence, requireEvidenceSet, readState, beginFull, recordLocal, needsPhaseRepair } from '../lib/ios-verification.mjs'
 import { coverageReport } from '../lib/ios-coverage.mjs'
-import { captureCommonChecks, readCommonChecks, readOriginalFullCommon, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier } from '../lib/ios-common-checks.mjs'
-import { verifyFinalCandidate, registeredUiRepair } from '../lib/ios-release-final.mjs'
+import { captureCommonChecks, readCommonChecks, readOriginalFullCommon, restoreCommonChecks, validateCommonReuse, validateCommonChecks, registerEngineering, assertCommonFailureBarrier, assertSelectedFailureBarrier } from '../lib/ios-common-checks.mjs'
+import { verifyFinalCandidate, verifyMaintenanceCandidate, registeredUiRepair, maintenanceCommonRepairs } from '../lib/ios-release-final.mjs'
+import { checkScopeInputs, validationInput } from '../lib/ios-validation-policy.mjs'
 import { productionIdentity } from '../lib/ios-manual-acceptance.mjs'
 import { executeGroup, resultsDirectory, reconcile, validateSuiteEvidence } from '../lib/ios-ci-run.mjs'
 import { localGate } from '../lib/ios-local-gate.mjs'
@@ -20,7 +21,7 @@ import { automaticLocalGate, rememberLocalResult } from '../lib/ios-local-delive
 import { requiredModePhases } from '../lib/ios-test-reports.mjs'
 import { nativeCases } from '../lib/ios-debug.mjs'
 import { checkDefinition } from '../lib/ios-checks.mjs'
-import { standaloneCompilerProofs, compilerInput, registerCompilerAttempt, verifiedCompilerProofs } from '../lib/ios-compiler-proofs.mjs'
+import { standaloneCompilerProofs, compilerInput, registerCompilerAttempt, verifiedCompilerProofs, withCompilerFailures, compilerStageRepairs } from '../lib/ios-compiler-proofs.mjs'
 import { partialMeasurement, registerPartial, finishPartialMeasurement } from '../lib/ios-local-measurement.mjs'
 import { partialRuns } from '../lib/ios-local-partials.mjs'
 import { measurementHost } from '../lib/ios-evidence-inputs.mjs'
@@ -160,6 +161,11 @@ function fixture(t) {
   write('app/package-lock.json', { lockfileVersion: 3, packages: { '': { name: 'fixture' } } })
   write('scripts/tests/ios-fixture.test.mjs', '')
   write('config/ios-ci.json', fs.readFileSync(path.join(repository, 'config/ios-ci.json'), 'utf8'))
+  const policy = JSON.parse(fs.readFileSync(path.join(root, 'config/ios-ci.json')))
+  policy.macosScriptFiles = ['scripts/tests/ios-fixture.test.mjs']
+  policy.commonOnlyScriptFiles = []
+  write('config/ios-ci.json', policy)
+  write('app/ios/App/NativeTests/NativeSqliteTests.swift', fs.readFileSync(path.join(repository, 'app/ios/App/NativeTests/NativeSqliteTests.swift'), 'utf8'))
   write('app/ios/App/UITests/DictionaryTouchTests.swift', fs.readFileSync(path.join(repository, 'app/ios/App/UITests/DictionaryTouchTests.swift'), 'utf8'))
   write('app/src/sample.ts', 'export const value = 1')
   return { root, write }
@@ -690,6 +696,10 @@ test('生效配置：显式配置排除未使用默认项，直接导入及其�
 
 function pageFixture(t) {
   const p = fixture(t)
+  // Positive page isolation needs a valid App/UI delegation; a missing adapter
+  // deliberately binds all inputs and cannot prove independent-page reuse.
+  p.write('scripts/lib/ios-capacity-registration.mjs',
+    fs.readFileSync(path.join(repository, 'scripts/lib/ios-capacity-registration.mjs'), 'utf8'))
   // These positive scope fixtures exercise the reviewed navigation contract;
   // current unreviewed Swift changes are covered by the fallback cases below.
   p.write('app/ios/App/UITests/DictionaryTouchTests.swift',
@@ -779,6 +789,33 @@ test('UI 场景守卫：只更新其他用例的审查数据不扩散，批量�
   const ids = [queryCase, 'DictionaryUITests/DictionaryTouchTests/test32LedgerFilterReset']
   const batch = caseMeasurements(p.root, ids)
   for (const id of ids) assert.equal(batch[id], caseMeasurement(p.root, id))
+})
+
+test('当前输入摘要：分析预算不足不生成替代摘要，恢复后不失效，未知用途仍保守绑定', t => {
+  const p = fixture(t)
+  p.write('app/index.html', '<script type="module" src="/src/main.ts"></script>')
+  p.write('app/src/main.ts', 'export const main = 1')
+  p.write('app/src/unused.spec.ts', 'export const unused = 1')
+  assert.ok(dependencyUsage({ root: p.root, fileScope: true }).files instanceof Set)
+  const before = validationInput(p.root, 'production')
+  let tick = 0
+  const clock = t.mock.method(performance, 'now', () => tick += 6000)
+  try {
+    assert.throws(() => validationInput(p.root, 'production'), {
+      code: 'IOS_DEPENDENCY_ANALYSIS_BUDGET'
+    }, '不得把分析中断转换成另一份较宽的成功输入')
+  } finally { clock.mock.restore() }
+  assert.equal(validationInput(p.root, 'production'), before)
+  p.write('app/src/unused.spec.ts', 'export const unused = 2')
+  assert.equal(validationInput(p.root, 'production'), before, '无关测试修改不扩散')
+  p.write('app/src/main.ts', 'import "./unused.spec"')
+  const consumed = validationInput(p.root, 'production')
+  p.write('app/src/unused.spec.ts', 'export const unused = 3')
+  assert.notEqual(validationInput(p.root, 'production'), consumed, '实际使用的测试命名源码仍绑定')
+  p.write('app/index.html', '<script>unknownEntry()</script>')
+  const unknown = validationInput(p.root, 'production')
+  p.write('app/src/unused.spec.ts', 'export const unused = 4')
+  assert.notEqual(validationInput(p.root, 'production'), unknown, '未知语法仍保守保留，不授予豁免')
 })
 
 test('原生输入隔离：UI 导航守卫和纯测试依赖不作废 SQLite，构建/运行依赖仍失效', t => {
@@ -880,6 +917,165 @@ test('公共检查：跨平台/输入/输出变化、失败、取消、缺报告
   assert.throws(() => readCommonChecks(p.root, p.directory), /原件/)
   fs.rmSync(p.result.timings[0].log)
   assert.throws(() => readCommonChecks(p.root, p.directory))
+})
+
+test('有限公共复用：Darwin 全部工具可证明 macOS 子集，旧格式和篡改范围不能冒充', t => {
+  const p = commonFixture(t)
+  const run = path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-subset')
+  fs.mkdirSync(run)
+  const reuse = restoreCommonChecks(p.root, p.directory, { run })
+  const timings = JSON.parse(fs.readFileSync(path.join(run, 'timings.json')))
+  const subset = timings.find(phase => phase.coverage.includes('check/script-tests-macos'))
+  assert.equal(Boolean(subset), process.platform === 'darwin')
+  if (process.platform !== 'darwin') return
+  const consumer = { timings, commonReuse: reuse, commonChecks: captureCommonChecks(p.root, { timings }) }
+  assert.doesNotThrow(() => validateCommonReuse(p.root, consumer, file => fs.readFileSync(file, 'utf8')))
+  const start = subset.startedAt
+  subset.startedAt++
+  assert.throws(() => validateCommonReuse(p.root, consumer, file => fs.readFileSync(file, 'utf8')), /子集复用/)
+  subset.startedAt = start
+  reuse.macosSubset = false
+  assert.throws(() => validateCommonReuse(p.root, consumer, file => fs.readFileSync(file, 'utf8')), /子集复用/)
+  p.result.commonChecks.schema = 1
+  delete p.result.commonChecks.scriptFiles
+  saveCommon(p, p.directory, p.result)
+  const legacy = path.join(p.root, '.local/ios/tmp/ai-agent/ios-command-legacy-subset')
+  fs.mkdirSync(legacy)
+  assert.equal(restoreCommonChecks(p.root, p.directory, { run: legacy }).macosSubset, undefined)
+})
+
+test('有限失败范围：无关工具修改不能抹去 App 新失败，其他模块不被扩大，修复保留原失败', t => {
+  const p = fixture(t), time = Date.now() - 1000, state = readState(p.root)
+  const required = ['check/app-tests']
+  state.localFailures.app = { inputHash: inputHash(p.root), scopeInputs: checkScopeInputs(p.root, required),
+    completedAt: time, required }
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  p.write('scripts/lib/diagnostics.mjs', 'tooling change')
+  const suite = { name: 'app-tests', kind: 'check', check: 'app-test-suite' }
+  assert.throws(() => assertSelectedFailureBarrier(p.root, suite, { startedAt: time - 1 }), /较新失败/)
+  assert.doesNotThrow(() => assertSelectedFailureBarrier(p.root, suite, { startedAt: time + 1 }))
+  assert.ok(readState(p.root).localFailures.app)
+  state.localFailures.app.status = 'running'
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => assertSelectedFailureBarrier(p.root, suite, { startedAt: time - 1 }), /未完成/)
+  state.localFailures.app.status = 'failed'
+  state.localFailures.app.scopeInputs = { 'check/app-tests': 'bad hash' }
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => assertSelectedFailureBarrier(p.root, suite, { startedAt: time + 1 }), /专项输入无效/)
+})
+
+test('原生单例编译屏障：新编译失败仍拦旧成功，精确 App/Debug 修复不扩张为 UI 或业务通过', () => {
+  const suite = { kind: 'native', case: 'NativeTests/NativeSqliteTests/testIosStatusBarTheme' }
+  const input = 'a'.repeat(64), target = 'native-build/App/Debug'
+  const failure = withCompilerFailures('', { failureTimes: {}, repairs: [] }, suite, input,
+    [{ completedAt: 100, required: [target, 'native-build/DictionaryTouch/Release'] }])
+  assert.deepEqual(failure.failureTimes, { [target]: 100 })
+  const proof = { status: 'passed', input, stages: { [target]: 101 }, completedAt: 102, run: 'compiler', reportHash: 'hash' }
+  assert.deepEqual(compilerStageRepairs(failure, [proof], input, suite).failureTimes, {})
+  assert.equal(compilerStageRepairs(failure, [{ ...proof, stages: { [target]: 99 } }], input, suite).failureTimes[target], 100)
+  const newer = withCompilerFailures('', failure, suite, input, [{ completedAt: 103, required: [target] }])
+  assert.equal(compilerStageRepairs(newer, [proof], input, suite).failureTimes[target], 103)
+})
+
+test('维护发布消费：仅核验所选原件和相关屏障，不执行设备、不修改原报告、不冒充完整验收', t => {
+  const p = fixture(t), directory = path.join(p.root, '.local/ios/tmp/ai-agent/ios-ci-maintenance')
+  const plan = { id: 'plan', profile: 'release', execution: 'local', commonViaPr: true, source: { commit: 'a'.repeat(40) },
+    deliveryBaseline: { build: 5 }, suites: [{ name: 'ui-ios-interaction', kind: 'ui' }] }
+  const original = { status: 'passed', releaseReady: true, plan: plan.id, profile: plan.profile, execution: 'local',
+    source: plan.source, suites: [{ suite: 'ui-ios-interaction', status: 'passed' }] }
+  p.write(path.relative(p.root, directory) + '/ci-result.json', original)
+  const bytes = fs.readFileSync(path.join(directory, 'ci-result.json'))
+  const time = Date.now() - 1000
+  p.write(path.relative(p.root, directory) + '/ui-ios-interaction/receipt.json', { startedAt: time })
+  const options = { validatePlan: () => plan, identity: () => ({ input: 'production' }), recheck: () => structuredClone(original),
+    attempts: () => [], gate: (_root, _dir, inputs, flags) => {
+      assert.equal(flags.writeReports, false)
+      assert.equal(inputs.length, 1)
+      return { status: 'passed' }
+    } }
+  const check = extra => verifyMaintenanceCandidate(p.root, directory, plan, original, { input: 'production' }, { ...options, ...extra })
+  assert.equal(check().scope, 'maintenance-release')
+  assert.equal(check().commonVerification, 'merged-pr-double-gate')
+  assert.equal(check().completeCandidate, false)
+  assert.throws(() => check({ gate: () => ({ status: 'not-verified', error: 'readback missing' }) }), /readback missing/)
+  for (const status of ['failed', 'cancelled', 'running'])
+    assert.throws(() => check({ attempts: () => [{ suite: 'ui-ios-interaction', status, completedAt: time + 1 }] }), /较新登记失败/)
+  assert.doesNotThrow(() => check({ attempts: () => [{ suite: 'native-sqlite', status: 'failed', completedAt: time + 1 }] }), '无关数据库旧失败不扩散到外观发布')
+  assert.throws(() => check({ recheck: () => ({ ...original, status: 'incomplete' }) }), /复核失败/)
+  assert.deepEqual(fs.readFileSync(path.join(directory, 'ci-result.json')), bytes)
+  const state = readState(p.root), required = ['check/app-tests']
+  state.localFailures.newer = { inputHash: inputHash(p.root), scopeInputs: checkScopeInputs(p.root, required),
+    completedAt: Date.now() - 1, required }
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => check(), /普通检查失败/)
+})
+
+test('维护发布公共失败：精确 App 局部修复有效，新失败及取消收尾、错误归属不能被 PR 旧成功覆盖', t => {
+  const p = fixture(t), time = Date.now() - 5000
+  p.write('app/src/sample.spec.ts', 'test fixture')
+  const target = 'app-test/src/sample.spec.ts#sample', state = readState(p.root)
+  state.localFailures.app = { inputHash: inputHash(p.root), completedAt: time, required: [target],
+    scopeInputs: checkScopeInputs(p.root, [target]) }
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/)
+  const proof = compilerProof(p, time + 100, 'apptestrepair', 'app-tests')
+  const resultPath = proof.relative + '/result.json', result = JSON.parse(fs.readFileSync(path.join(p.root, resultPath)))
+  result.coverage = [target, 'check/app-tests']
+  p.write(resultPath, result)
+  p.write(proof.relative + '/vitest.json', { success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0,
+    testResults: [{ name: path.join(p.root, 'app/src/sample.spec.ts'), status: 'passed',
+      assertionResults: [{ fullName: 'sample', status: 'passed' }] }] })
+  const bytes = fs.readFileSync(path.join(p.root, resultPath))
+  assert.equal(maintenanceCommonRepairs(p.root)[0].target, target)
+  const terminal = JSON.parse(fs.readFileSync(path.join(p.root, proof.invocation)))
+  for (const patch of [{ status: 'failed' }, { cancelled: true }, { cleanupCompleted: false },
+    { check: { ...terminal.check, run: 'wrong-owner' } }]) {
+    p.write(proof.invocation, { ...terminal, ...patch })
+    assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/)
+  }
+  p.write(proof.invocation, terminal)
+  state.localFailures.app = { ...state.localFailures.app, required: ['check/app-tests'], completedAt: time,
+    scopeInputs: checkScopeInputs(p.root, ['check/app-tests']) }
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/, '单用例不能冒充完整 App 检查')
+  for (const required of [[target], ['check/app-coverage']]) {
+    state.localFailures.app = { ...state.localFailures.app, required, completedAt: result.startedAt + 1,
+      scopeInputs: checkScopeInputs(p.root, required) }
+    p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+    assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/)
+  }
+  assert.deepEqual(fs.readFileSync(path.join(p.root, resultPath)), bytes)
+  assert.ok(readState(p.root).localFailures.app)
+})
+
+test('维护发布公共失败：真实同平台完整来源可修复，后续失败及损坏收尾仍拦截', t => {
+  const p = commonFixture(t), state = readState(p.root), input = inputHash(p.root)
+  const required = ['check/app-tests', 'check/app-coverage'], relative = p.directory
+  state.localFailures.old = { inputHash: input, required, completedAt: p.result.startedAt - 1,
+    scopeInputs: checkScopeInputs(p.root, required) }
+  state.engineeringAttempts = { [relative]: { run: path.join(p.root, relative), mode: 'common', ownerPid: process.pid,
+    inputHash: input, startedAt: p.result.startedAt, completedAt: p.result.finishedAt,
+    required: requiredModePhases('common').map(([, key]) => key), status: 'passed' } }
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.equal(maintenanceCommonRepairs(p.root).length, 2)
+  const original = fs.readFileSync(path.join(p.root, p.result.invocation))
+  p.write(p.result.invocation, { ...JSON.parse(original), status: 'failed' })
+  assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/)
+  fs.writeFileSync(path.join(p.root, p.result.invocation), original)
+  state.localFailures.old.completedAt = p.result.finishedAt + 1
+  p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', state)
+  assert.throws(() => maintenanceCommonRepairs(p.root), /普通检查失败/)
+  assert.ok(readState(p.root).localFailures.old)
+})
+
+test('维护发布无相关失败：不扫描历史成功目录，不隐式补跑公共检查', t => {
+  const p = fixture(t), base = path.join(p.root, '.local/ios/tmp/ai-agent'), original = fs.readdirSync
+  fs.readdirSync = function (file, ...args) {
+    if (path.resolve(String(file)) === base) throw new Error('unexpected historical success scan')
+    return original.call(this, file, ...args)
+  }
+  try { assert.deepEqual(maintenanceCommonRepairs(p.root), []) }
+  finally { fs.readdirSync = original }
 })
 
 test('公共单用例失败：app-test 目标与整组键一致阻断，新阶段后允许复用但不删失败', t => {
@@ -1055,8 +1251,9 @@ test('发布最终验收：后续失败/取消/未完成保持屏障，不被旧
   assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /容量失败/)
 })
 
-test('归档登记修复：只消费失败后完整 UI 专项原件，旧成功、错输入及损坏终态仍拒绝', t => {
-  const p = finalFixture(t), suiteName = 'ui-query-input', directory = '.local/ios/tmp/ai-agent/ios-ci-query-repair'
+for (const suiteName of ['ui-query-input', 'native-appearance'])
+test('归档登记修复：只消费失败后完整专项原件，旧成功、错输入及损坏终态仍拒绝：' + suiteName, t => {
+  const p = finalFixture(t), directory = '.local/ios/tmp/ai-agent/ios-ci-query-repair'
   const plan = createPlan(p.root, suiteName), suite = plan.suites.find(row => row.name === suiteName)
   const startedAt = Date.now() - 200, completedAt = startedAt + 50
   const row = { suite: suiteName, status: 'passed', directory, input: plan.measurementInput,
@@ -1088,6 +1285,15 @@ test('归档登记修复：只消费失败后完整 UI 专项原件，旧成功�
   p.write(directory + '/ci-plan.json', { ...plan, suites: [{ ...suite, scenario: 'other' }] })
   assert.throws(() => registeredUiRepair(p.root, failure, [row], p.environment, validate), /不符/)
   assert.deepEqual(fs.readFileSync(path.join(p.root, reportFile)), original)
+})
+
+test('完整归档同样承接新增原生单例的外层失败，不把旧完整 SQLite 通过当作后来修复', t => {
+  const p = finalFixture(t)
+  p.write('.local/ios/tmp/ai-agent/ios-ci-local-index/attempt-' + randomUUID() + '.json', {
+    schema: 1, entries: [{ suite: 'native-appearance', status: 'failed',
+      startedAt: p.startedAt + 10, completedAt: p.startedAt + 20 }]
+  })
+  assert.throws(() => verifyFinalCandidate(p.root, p.directory, p.production, p.options), /已登记失败/)
 })
 
 test('最终安装屏障与本地阶段判据一致：完整 hosted 安装承接 App，其他目标和较新失败仍拒绝', t => {
@@ -1513,7 +1719,7 @@ test('公共工程登记：未完成、失败和取消贯穿各消费入口，�
   assertRejected()
   const now = Date.now()
   const fresh = { run: attempt.run + 'Later', finishedAt: now,
-    timings: requiredModePhases('common').map(([, key]) => ({ status: 'passed', coverage: [key],
+    timings: [...requiredModePhases('common'), ['check', 'check/script-tests-macos']].map(([, key]) => ({ status: 'passed', coverage: [key],
       startedAt: now - 10, finishedAt: now - 5 })) }
   assert.doesNotThrow(() => assertCommonFailureBarrier(p.root, fresh, input), '中断登记可由下一轮实际执行承接')
   assert.throws(() => assertCommonFailureBarrier(p.root, { ...fresh, run: attempt.run }, input), /未完成/,
