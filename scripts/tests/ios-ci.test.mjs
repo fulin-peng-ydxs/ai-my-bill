@@ -4004,8 +4004,9 @@ test('执行登记：执行中原子收尾为真实终态，不遗留假失败�
 
 test('工具平台边界：纯协议文件不重复加入 macOS，平台文件与未知新增保持覆盖', t => {
   const actual = scriptTestFiles(repository, 'macos')
-  assert.deepEqual(actual, ['scripts/tests/ios-ci-processes.test.mjs', 'scripts/tests/ios-release-platform.test.mjs',
+  for (const file of ['scripts/tests/ios-ci-processes.test.mjs', 'scripts/tests/ios-release-platform.test.mjs',
     'scripts/tests/ios-verification-platform.test.mjs', 'scripts/tests/ios-verification-policy-platform.test.mjs'])
+    assert.ok(actual.includes(file), '保留宿主下限，同时允许后续合法新增：' + file)
   for (const file of ['scripts/tests/ios-ci.test.mjs', 'scripts/tests/ios-measurement.test.mjs',
     'scripts/tests/ios-manual-acceptance.test.mjs', 'scripts/tests/ios-signing.test.mjs'])
     assert.ok(!actual.includes(file), file)
