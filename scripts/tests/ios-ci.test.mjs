@@ -89,14 +89,23 @@ test('维护约束：同一外观改动按动作选测，日常开发和 PR、�
 })
 
 test('维护发布工程负面范围：App 工程失败只登记实际阶段，不虚构工具整组失败', async t => {
-  const p = hashableFixture(t), { directory } = prepare(p, 'app-engineering', 'engineeringnegative')
-  await assert.rejects(executeGroup(p.root, directory, 'linux', { command: async () => {
-    throw new Error('controlled App build failure')
-  } }), /controlled App build failure/)
-  const failures = selectedCheckFailures(p.root)
-  assert.equal(failures.length, 1)
-  assert.deepEqual(failures[0].required, ['check/app-build', 'check/probe-build', 'check/app-tests',
-    'check/app-coverage', 'check/resources/source'])
+  const previous = process.env.GITHUB_ACTIONS
+  try {
+    for (const remote of [false, true]) {
+      process.env.GITHUB_ACTIONS = String(remote)
+      const p = hashableFixture(t), { directory } = prepare(p, 'app-engineering', 'engineeringnegative')
+      await assert.rejects(executeGroup(p.root, directory, 'linux', { command: async () => {
+        throw new Error('controlled App build failure')
+      } }), /controlled App build failure/)
+      const failures = selectedCheckFailures(p.root)
+      assert.equal(failures.length, remote ? 0 : 1, '远端不伪造本地登记，本地保留实际失败')
+      if (!remote) assert.deepEqual(failures[0].required, ['check/app-build', 'check/probe-build', 'check/app-tests',
+        'check/app-coverage', 'check/resources/source'])
+    }
+  } finally {
+    if (previous === undefined) delete process.env.GITHUB_ACTIONS
+    else process.env.GITHUB_ACTIONS = previous
+  }
 })
 
 test('维护发布模块修复：真实登记与原计划的不同摘要编码不误拦，其他模块和新失败不能混用', t => {
