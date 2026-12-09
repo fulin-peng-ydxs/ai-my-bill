@@ -129,7 +129,7 @@ export function prepareRelease(root, { type, from } = {}) {
 
 /** 只消费 PR 的真实终态；失败、取消、跳过、未知或同名重复检查均拒绝。 */
 export function assertReleasePullRequest(pr, commit) {
-  if (!pr || !['OPEN', 'MERGED'].includes(pr.state) || pr.baseRefName !== 'codex/offline-ios-app' || !(pr.headRefOid === commit || pr.state === 'MERGED' && pr.mergeCommit?.oid === commit))
+  if (!pr || pr.state !== 'MERGED' || pr.baseRefName !== 'codex/offline-ios-app' || !(pr.headRefOid === commit || pr.mergeCommit?.oid === commit))
     throw new Error('PR 与冻结源码不匹配。')
   const result = []
   for (const name of ['CI common result', 'Local evidence result']) {

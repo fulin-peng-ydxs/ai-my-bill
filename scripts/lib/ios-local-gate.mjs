@@ -42,7 +42,7 @@ export function measuredStageProofs(suite, original) {
 }
 
 /** Match complete registered local suites, re-reading original evidence through the existing reconciler. */
-export function localGate(root, directory, input, { reuse = false, readEnvironment = nativeEnvironment, barriers = {} } = {}) {
+export function localGate(root, directory, input, { reuse = false, readEnvironment = nativeEnvironment, barriers = {}, writeReports = true } = {}) {
   const report = { schema: 1, status: 'incomplete', completeCandidate: false, scope: 'required-local-checks', suites: [] }
   try {
     const read = file => {
@@ -50,24 +50,24 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
       return JSON.parse(fs.readFileSync(file, 'utf8'))
     }
     const plan = assertPlan(root, read(path.join(directory, 'ci-plan.json')))
-    if (!['change', 'pull-request'].includes(plan.profile)) throw new Error('本地核验须使用按变更计划。')
+    if (!['release', 'change', 'pull-request'].includes(plan.profile)) throw new Error('本地核验须使用按变更计划。')
     report.plan = plan.id
     report.source = plan.source
     const required = plan.execution === 'remote' ? plan.localRequired : plan.suites.filter(s => !remoteSuite(s))
-    const paths = read(path.resolve(root, input))
+    const paths = Array.isArray(input) ? input : read(path.resolve(root, input))
     if (!Array.isArray(paths) || paths.some(p => typeof p !== 'string')) throw new Error('本地证据清单必须为结果目录数组。')
     const directories = paths.map(p => resultsDirectory(root, p))
-    const groups = required.filter(suite => suite.kind === 'ui').map(suite =>
+    const groups = required.filter(suite => ['ui', 'native'].includes(suite.kind)).map(suite =>
       selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases)
     if (required.some(s => s.kind === 'full' && s.mode === 'ios-smoke'))
       groups.push(nativeCases.map(name => 'NativeTests/NativeSqliteTests/' + name))
-    const needsPartials = required.some(s => s.kind === 'ui' || s.kind === 'full' && s.mode === 'ios-smoke')
+    const needsPartials = required.some(s => ['ui', 'native'].includes(s.kind) || s.kind === 'full' && s.mode === 'ios-smoke')
     const needsCompiler = needsPartials || required.some(s => s.kind === 'full' && s.mode === 'ios-touch')
     const snapshot = reuse && needsPartials ? partialRuns(root, { groups }) : { rows: [], errors: [], legacyFailures: [] }
     const partials = snapshot.rows
     if (snapshot.errors.length) report.isolatedEvidence = snapshot.errors
     const environment = reuse && required.length && (directories.length || partials.length || snapshot.legacyFailures.length) ? readEnvironment() : undefined
-    if (new Set(directories).size !== directories.length || directories.includes(directory)) throw new Error('本地证据目录重复或引用自身。')
+    if (new Set(directories).size !== directories.length || (writeReports && directories.includes(directory))) throw new Error('本地证据目录重复或引用自身。')
     const definitions = new Map(), compilerProofs = [], suiteOwners = new Map(), originals = new Map(), preparationCache = new Map()
     let currentInputs
     try { if (needsCompiler) currentInputs = inputHash(root) } catch { /* 未能完整核对源码时不共享构建检查。 */ }
@@ -184,7 +184,9 @@ export function localGate(root, directory, input, { reuse = false, readEnvironme
     report.error = errorMessage(error)
   }
   // Keep each failed check, while replacing the latest summary so an old green cannot survive failure.
-  writeJson(path.join(directory, 'local-readiness-' + randomUUID() + '.json'), report)
-  writeJson(path.join(directory, 'local-readiness.json'), report)
+  if (writeReports) {
+    writeJson(path.join(directory, 'local-readiness-' + randomUUID() + '.json'), report)
+    writeJson(path.join(directory, 'local-readiness.json'), report)
+  }
   return report
 }

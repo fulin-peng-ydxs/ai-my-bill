@@ -1,7 +1,7 @@
 name: offline-ios
 
 # PR 执行固定安全基础项与按变更命中的常规检查，设备专项仅在本地。
-# 工具回归自动发现依赖用途与生命周期、样式作用域、各消费入口失败屏障及外层终态测试；仅操作合成目录。
+# 工具回归自动发现实际依赖用途、当前/历史输入边界、归档失败屏障和合并终态测试；仅操作合成目录。
 # 生产 App 的人工验收和本地结果由独立可信 local-evidence 工作流核验。
 on:
   pull_request:
@@ -75,6 +75,20 @@ jobs:
         id: plan
         run: |
           npm run ci:ios-app -- prepare
+      - name: Enforce remote regular-check boundary
+        env:
+          IOS_PLAN_DIRECTORY: ${{ steps.plan.outputs.directory }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs'
+          import path from 'node:path'
+          import { remoteSuite } from './scripts/lib/ios-ci-plan.mjs'
+          const plan = JSON.parse(fs.readFileSync(path.join(process.env.IOS_PLAN_DIRECTORY, 'ci-plan.json'), 'utf8'))
+          if (plan.execution !== 'remote' || ['release', 'final'].includes(plan.profile) ||
+              plan.suites.some(suite => !remoteSuite(suite))) {
+            throw new Error('Remote CI must not execute simulator, installation or release acceptance suites')
+          }
+          NODE
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.plan.outputs.artifact }}

@@ -275,13 +275,13 @@ function currentPreparationProofs(root, environment, snapshot) {
 
 /** One failure authority for native and UI. A local native repair never replaces the full SQLite suite. */
 export function partialFailureStatus(root, suite, environment, snapshot) {
-  const ui = suite.kind === 'ui', native = suite.kind === 'full' && suite.mode === 'ios-smoke'
+  const ui = suite.kind === 'ui', native = suite.kind === 'native' || suite.kind === 'full' && suite.mode === 'ios-smoke'
   if (!ui && !native) return { failureTimes: {}, repairs: [], errors: [] }
   const owners = ui ? snapshot.preparationOwners : undefined
   if (owners !== undefined && (!(owners instanceof Set) || !owners.size))
     throw new Error('设备阶段隔离缺少已验证的业务归属。')
-  const expected = ui ? selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases : []
-  const relevant = id => ui ? expected.includes(id) : id.startsWith('NativeTests/')
+  const expected = ui || suite.kind === 'native' ? selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases : []
+  const relevant = id => ui || suite.kind === 'native' ? expected.includes(id) : id.startsWith('NativeTests/')
   const failures = [], successes = [], errors = []
   for (const row of snapshot.rows) {
     const m = row.measurement
@@ -405,9 +405,11 @@ export function partialFailureStatus(root, suite, environment, snapshot) {
 
 /** Independent checked fixtures can cover a suite; every proof retains its own readback and ownership. */
 export function aggregatePartials(root, suite, environment, rows, barrier = 0, caseInputs) {
-  if (suite.kind !== 'ui') return undefined
+  if (!['ui', 'native'].includes(suite.kind)) return undefined
   const expected = selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases
   const inputs = caseInputs ?? equivalentCaseInputs(root, expected)
+  const policyFile = path.join(root, 'config/ios-ci.json')
+  const atomic = fs.existsSync(policyFile) && JSON.parse(fs.readFileSync(policyFile, 'utf8')).validationScope === 1
   const candidates = new Map(), failures = new Map(), errors = []
   const keyboard = 'DictionaryUITests/DictionaryTouchTests/test00DebugKeyboardReady'
   const prerequisites = new Map()
@@ -452,14 +454,16 @@ export function aggregatePartials(root, suite, environment, rows, barrier = 0, c
       if (!result || result.status !== 'passed') { rememberFailure(); continue }
       if (row.error) throw new Error(row.error)
       checkedPartial(root, run, m, result, row)
-      const group = hash([m.runId, m.simulatorId, m.baseline, m.environment])
+      // New protocol: a stateful group passes in one sealed run. Never assemble
+      // individually green cancel/confirm/relaunch cases into an invented run.
+      const group = hash([m.runId, m.simulatorId, m.baseline, m.environment, ...(atomic ? [run] : [])])
       if (!candidates.has(group)) candidates.set(group, new Map())
       for (const id of relevant) {
         const prior = candidates.get(group).get(id)
         const proof = { run, completedAt: result.completedAt, startedAt: m.startedAt,
             runId:m.runId, simulatorId:m.simulatorId, baseline:m.baseline,
             reportHash: hash([fs.readFileSync(file, 'utf8'), fs.readFileSync(path.join(run, 'test.log'), 'utf8'),
-              fs.readFileSync(path.join(run, 'readback.log'), 'utf8'), m]) }
+              ...(suite.kind === 'ui' ? [fs.readFileSync(path.join(run, 'readback.log'), 'utf8')] : []), m]) }
         if (!prior || prior.completedAt < result.completedAt) candidates.get(group).set(id, proof)
         const owner = hash([m.runId,m.simulatorId,m.environment])
         if (neutralKeyboard && id === keyboard && (!prerequisites.has(owner) || prerequisites.get(owner).completedAt < result.completedAt))
@@ -476,7 +480,7 @@ export function aggregatePartials(root, suite, environment, rows, barrier = 0, c
     const valid = new Map([...group].filter(([id, proof]) => proof.startedAt > Math.max(barrier, failures.get(id) ?? 0)))
     const first = group.values().next().value
     const prerequisite = first && prerequisites.get(hash([first.runId,first.simulatorId,JSON.stringify(environment)]))
-    if (prerequisite && prerequisite.startedAt > Math.max(barrier, failures.get(keyboard) ?? 0))
+    if (!atomic && prerequisite && prerequisite.startedAt > Math.max(barrier, failures.get(keyboard) ?? 0))
       valid.set(keyboard,prerequisite)
     if (valid.size > best.size) best = valid
   }

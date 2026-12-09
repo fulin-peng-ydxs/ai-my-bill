@@ -5,7 +5,7 @@ import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { selection } from './ios-debug.mjs'
 import { assertNpmSources } from './ios-ci.mjs'
 import { bootCiProducerInput, ciProducerInput } from './ios-execution-inputs.mjs'
-import { swiftSelectionInput } from './ios-swift-selection.mjs'
+import { swiftRoutingInput, swiftMethodRemainder } from './ios-swift-selection.mjs'
 import { bootProgramInput } from './ios-boot-scope.mjs'
 import { cliWithoutCheckMetadata, failureOnlyVerificationChange } from './ios-success-path-compat.mjs'
 import { testOnlyDependencyChange } from './ios-dependency-inputs.mjs'
@@ -89,8 +89,17 @@ export function relevantChange(suite, file, changes, root, dependencies, ciBootS
       } catch {
         return true
       }
-      return cases.some(id => swiftSelectionInput(change.before, id.split('/').at(-1)) !==
-        swiftSelectionInput(change.after, id.split('/').at(-1)))
+      // Shared keyboard readiness is executed by its existing reference suite;
+      // it is not a change to every business case that uses that preparation.
+      const businessCases = cases.filter(id => !id.endsWith('/test00DebugKeyboardReady'))
+      if (!businessCases.length) return true
+      const before = swiftMethodRemainder(change.before, 'test00DebugKeyboardReady')
+      const after = swiftMethodRemainder(change.after, 'test00DebugKeyboardReady')
+      // Report preparation can call the same readiness method transitively.
+      // Neutralize only this named preparation for routing; measured inputs stay exact.
+      const comparable = before !== undefined && after !== undefined
+      return businessCases.some(id => swiftRoutingInput(comparable ? before : change.before, id.split('/').at(-1)) !==
+        swiftRoutingInput(comparable ? after : change.after, id.split('/').at(-1)))
     }
   }
   return true

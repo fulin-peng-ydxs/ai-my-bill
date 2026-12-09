@@ -199,7 +199,7 @@ final class DictionaryTouchTests: XCTestCase {
             return value.isEmpty || value == field.placeholderValue
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 3), .completed, "键盘准备改变了搜索：\(String(describing: field.value))")
-        dismissSearchKeyboard()
+        dismissNavigationSearchKeyboard()
         tapVisibleText("记一笔")
         print("DEBUG_NATIVE_KEYBOARD_READY")
     }
@@ -216,30 +216,31 @@ final class DictionaryTouchTests: XCTestCase {
         }
     }
 
+    private func dismissNavigationSearchKeyboard() {
+        guard app.keyboards.firstMatch.exists else { return }
+        var target: CGRect?
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let screen = self.app.frame
+            let button = self.app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"])).firstMatch
+            guard button.exists else { return false }
+            let frame = button.frame
+            if !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 && screen.contains(frame) {
+                target = frame
+                return true
+            }
+            return false
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "键盘缺少屏内的完成按钮")
+        guard let target else { return }
+        // 此路径的 UIKit 按钮可有有效屏内 frame，却无法提供 AX 激活点。
+        // 只点按已读取的原生按钮位置，并以键盘实际消失核验操作，不重试输入。
+        let screen = app.frame
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: target.midX - screen.minX, dy: target.midY - screen.minY)).tap()
+        disappears(app.keyboards.firstMatch)
+    }
+
     func test51IosKeyboardNavigation() {
-        let dismissNavigationSearchKeyboard = { [self] in
-            guard app.keyboards.firstMatch.exists else { return }
-            var target: CGRect?
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                let screen = self.app.frame
-                let button = self.app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"])).firstMatch
-                guard button.exists else { return false }
-                let frame = button.frame
-                if !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 && screen.contains(frame) {
-                    target = frame
-                    return true
-                }
-                return false
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "键盘缺少屏内的完成按钮")
-            guard let target else { return }
-            // 此路径的 UIKit 按钮可有有效屏内 frame，却无法提供 AX 激活点。
-            // 只点按已读取的原生按钮位置，并以键盘实际消失核验操作，不重试输入。
-            let screen = app.frame
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-                .withOffset(CGVector(dx: target.midX - screen.minX, dy: target.midY - screen.minY)).tap()
-            disappears(app.keyboards.firstMatch)
-        }
         let original = XCUIDevice.shared.orientation
         defer { XCUIDevice.shared.orientation = original }
         // 受管脚本已把 App 置前台时，setUp 不会走 launch 分支；仍需激活冷 WebKit。
@@ -568,8 +569,18 @@ final class DictionaryTouchTests: XCTestCase {
         openKind("商品")
         tap("管理Touch Created")
         tap("修改名称")
-        replaceEntryField("dictionary-name", "名称", "Touch Renamed")
+        let field = nameField()
+        guard let old = field.value as? String else { XCTFail("名称原值不可读取"); return }
+        // 聚焦输入正文，避免靠右边界的点按不能建立原生输入会话。
+        print("RENAME_FIELD_FRAME \(field.frame)")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3), "名称输入的原生键盘尚未就绪\n\(app.debugDescription)")
+        XCTAssertGreaterThan(app.keyboards.firstMatch.keys.count, 0)
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(1, old.count)) + "Touch Renamed")
+        expectValue(field, "Touch Renamed")
+        // 模态弹窗不暴露 UIKit 完成按钮；使用原保存动作结束编辑，不依赖系统工具栏。
         tap("保存名称")
+        disappears(app.keyboards.firstMatch)
         appears("Touch Renamed")
         tap("关闭")
         appears("管理Touch Renamed")

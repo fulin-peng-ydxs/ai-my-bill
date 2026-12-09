@@ -11,6 +11,8 @@ import { standaloneCompilerProofs, verifiedCompilerProofs, compilerFailures } fr
 import { validateTouchReuse } from './ios-touch-checkpoints.mjs'
 import { readTouchInputs } from './ios-touch-inputs.mjs'
 import { selectedCheckFailures } from './ios-selected-checks.mjs'
+import { scriptTestFiles } from './ios-script-files.mjs'
+import { checkScopeInputs, scopedFailureMatches, validationProtocol } from './ios-validation-policy.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const host = () => [process.version, process.platform, process.arch, release()].join('/')
@@ -91,6 +93,8 @@ export function registerEngineering(root, attempt, result, terminal) {
     status: terminal ? terminal.status : 'running',
     completedAt: terminal?.finishedAt ?? attempt.startedAt,
     required: measured?.length ? [...new Set(measured)] : requiredModePhases(attempt.mode).map(([, key]) => key),
+    scopeInputs: old?.scopeInputs ?? (validationProtocol(root) === 1 && attempt.inputHash === inputHash(root)
+      ? checkScopeInputs(root, requiredModePhases(attempt.mode).map(([, key]) => key)) : undefined),
     ...(terminal?.error ? { error: terminal.error } : {}),
     ...(terminal?.cleanupErrors ? { cleanupErrors: terminal.cleanupErrors } : {}),
     ...(terminal?.cancelled ? { cancelled: true } : {})
@@ -99,11 +103,9 @@ export function registerEngineering(root, attempt, result, terminal) {
   writeJson(path.join(evidenceRoot(root), 'ios-verification-state.json'), state)
 }
 
-/** Every consumer uses actual stage starts, including archived/reused phases; reading is not a repair. */
-export function assertCommonFailureBarrier(root, result, currentInput = inputHash(root)) {
+/** Shared target-scoped negatives for full and maintenance consumers. */
+export function commonFailureRequirements(root, currentInput = inputHash(root)) {
   const state = readState(root)
-  const repairs = []
-  let compilers
   const failures = [...engineeringFailures(root, state), ...selectedCheckFailures(root),
     ...Object.values(state.localFailures).filter(f=>!f.compilerInput), ...compilerFailures(root,currentInput), ...state.history
     .filter(attempt => attempt.status !== 'passed' && attempt.failure?.required?.length)
@@ -111,42 +113,83 @@ export function assertCommonFailureBarrier(root, result, currentInput = inputHas
       inputHash: attempt.inputHash, completedAt: attempt.finishedAt ?? attempt.startedAt,
       required: attempt.failure.required
     }))]
-  for (const failure of failures) {
-    if (failure.inputHash !== currentInput) continue
-    for (const target of failure.required ?? []) {
-      const key = target.startsWith('app-test/') ? 'check/app-tests' : target
-      if (!commonKeys.has(key)) continue
-      // An interrupted registration can be repaired by a later real command;
-      // its own unfinished report must never repair itself.
-      if (failure.status === 'running' && result.run === failure.run)
-        throw new Error('公共检查存在未完成执行，不能复用自身结果：' + target)
-      const repaired = result.timings?.some(phase => phase.status === 'passed' && phase.coverage?.includes(key) &&
-        Number.isSafeInteger(phase.startedAt) && Number.isSafeInteger(phase.finishedAt) &&
-        Number.isSafeInteger(failure.completedAt) && failure.completedAt > 0 &&
-        phase.startedAt > failure.completedAt && phase.finishedAt >= phase.startedAt &&
-        phase.finishedAt <= result.finishedAt && phase.finishedAt <= Date.now())
-      if (repaired) continue
-      // The existing standalone compiler protocol can repair source-only stages without
-      // rerunning native business. It cannot repair App tests, coverage or device stages.
-      if (/^check\/(?:app-build|probe-build|resources\/source)$/.test(key) &&
-          Number.isSafeInteger(failure.completedAt) && failure.completedAt > 0) {
-        compilers ??= verifiedCompilerProofs(root, currentInput, undefined, {
-          targets: ['check/app-build', 'check/probe-build', 'check/resources/source'],
-          after: Math.min(...failures.filter(item => Number.isSafeInteger(item.completedAt) && item.completedAt > 0)
-            .map(item => item.completedAt))
-        })
-        const proof = compilers.filter(proof => proof.stages[key] > failure.completedAt)
-          .sort((left, right) => right.stages[key] - left.stages[key])[0]
-        if (proof) {
-          repairs.push({ target: key, run: proof.run, startedAt: proof.stages[key],
-            completedAt: proof.completedAt, reportHash: proof.reportHash, sharedCompiler: true })
-          continue
-        }
+  const scopes = checkScopeInputs(root, [...commonKeys, 'check/script-tests-macos'])
+  return failures.flatMap(failure => (failure.required ?? []).flatMap(target => {
+    const key = target.startsWith('app-test/') ? 'check/app-tests' : target
+    if (!commonKeys.has(key) && !(key === 'check/script-tests-macos' && process.platform === 'darwin') ||
+        !scopedFailureMatches(root, failure, target, currentInput, scopes)) return []
+    if (!Number.isSafeInteger(failure.completedAt) || failure.completedAt <= 0 || failure.completedAt > Date.now())
+      throw new Error('公共检查失败登记时间无效。')
+    return [{ failure, target, key }]
+  }))
+}
+
+/** Every consumer uses actual stage starts, including archived/reused phases; reading is not a repair. */
+export function assertCommonFailureBarrier(root, result, currentInput = inputHash(root)) {
+  const requirements = commonFailureRequirements(root, currentInput)
+  const failures = requirements.map(row => row.failure), repairs = []
+  let compilers
+  for (const { failure, target, key } of requirements) {
+    const macosSubset = key === 'check/script-tests-macos' && process.platform === 'darwin'
+    // An interrupted registration can be repaired by a later real command;
+    // its own unfinished report must never repair itself.
+    if (failure.status === 'running' && result.run === failure.run)
+      throw new Error('公共检查存在未完成执行，不能复用自身结果：' + target)
+    const repaired = result.timings?.some(phase => phase.status === 'passed' &&
+      (phase.coverage?.includes(key) || macosSubset && phase.coverage?.includes('check/script-tests') &&
+        result.commonChecks?.schema === 2 &&
+        JSON.stringify(result.commonChecks.scriptFiles) === JSON.stringify(scriptTestFiles(root))) &&
+      Number.isSafeInteger(phase.startedAt) && Number.isSafeInteger(phase.finishedAt) &&
+      Number.isSafeInteger(failure.completedAt) && failure.completedAt > 0 &&
+      phase.startedAt > failure.completedAt && phase.finishedAt >= phase.startedAt &&
+      phase.finishedAt <= result.finishedAt && phase.finishedAt <= Date.now())
+    if (repaired) continue
+    // The existing standalone compiler protocol can repair source-only stages without
+    // rerunning native business. It cannot repair App tests, coverage or device stages.
+    if (/^check\/(?:app-build|probe-build|resources\/source)$/.test(key) &&
+        Number.isSafeInteger(failure.completedAt) && failure.completedAt > 0) {
+      compilers ??= verifiedCompilerProofs(root, currentInput, undefined, {
+        targets: ['check/app-build', 'check/probe-build', 'check/resources/source'],
+        after: Math.min(...failures.filter(item => Number.isSafeInteger(item.completedAt) && item.completedAt > 0)
+          .map(item => item.completedAt))
+      })
+      const proof = compilers.filter(proof => proof.stages[key] > failure.completedAt)
+        .sort((left, right) => right.stages[key] - left.stages[key])[0]
+      if (proof) {
+        repairs.push({ target: key, run: proof.run, startedAt: proof.stages[key],
+          completedAt: proof.completedAt, reportHash: proof.reportHash, sharedCompiler: true })
+        continue
       }
-      throw new Error('公共检查存在更新失败，不能复用旧成功：' + target)
     }
+    throw new Error('公共检查存在更新失败，不能复用旧成功：' + target)
   }
   return [...new Map(repairs.map(proof => [proof.target, proof])).values()]
+}
+
+/** Leaf suites use the same negative ledger as common/full consumers. Scoped
+ * inputs prevent unrelated tool edits from hiding a newer App failure.
+ */
+export function assertSelectedFailureBarrier(root, suite, receipt) {
+  if (suite.kind !== 'check') return
+  const keys = suite.check === 'app-test-suite' ? ['check/app-tests', 'check/app-coverage']
+    : suite.check === 'app-engineering' ? ['check/app-build', 'check/probe-build', 'check/resources/source', 'check/app-tests', 'check/app-coverage']
+      : suite.check === 'script-tests-macos' ? ['check/script-tests', 'check/script-tests-macos']
+        : ['script-module', 'script-tests'].includes(suite.check) ? ['check/script-tests'] : []
+  if (!keys.length) return
+  const state = readState(root)
+  const failures = [...selectedCheckFailures(root), ...engineeringFailures(root, state), ...Object.values(state.localFailures)]
+    .filter(failure => failure.required?.some(target => keys.includes(targetKey(target))))
+  if (!failures.length) return
+  const currentInput = inputHash(root), scopes = checkScopeInputs(root, keys)
+  for (const failure of failures) {
+    if (suite.check === 'script-module' && failure.suiteName?.startsWith('tools-') && failure.suiteName !== suite.name) continue
+    for (const target of failure.required ?? []) {
+      const key = targetKey(target)
+      if (!keys.includes(key) || !scopedFailureMatches(root, failure, key, currentInput, scopes)) continue
+      if (!(receipt.startedAt > failure.completedAt))
+        throw new Error('专项存在较新失败、取消或未完成：' + target)
+    }
+  }
 }
 
 /** Older/phase-only producers remain readable but cannot issue reusable common-check capability. */
@@ -183,7 +226,8 @@ export function captureCommonChecks(root, result) {
   const coverage = phases.find(phase => phase.coverage.includes('check/app-coverage'))
   for (const name of ['coverage-final.json', 'coverage-summary.json']) files.add(path.join(path.dirname(coverage.report), name))
   return {
-    schema: 1, input: inputHash(root), host: host(), outputs: contentHash(root, outputPaths()),
+    schema: 2, input: inputHash(root), host: host(), outputs: contentHash(root, outputPaths()),
+    scriptFiles: scriptTestFiles(root),
     files: Object.fromEntries([...files].map(file => [file, hash(plain(file))]))
   }
 }
@@ -196,7 +240,7 @@ function inspectCommonChecks(root, directory, currentInput, executionSource, req
   const result = JSON.parse(plain(path.join(run, 'result.json'))), proof = result.commonChecks
   if (result.status !== 'passed' || !['common', 'ios-build', 'ios-smoke', 'ios-touch'].includes(result.mode) ||
     (['common', 'ios-build'].includes(result.mode) && result.scope !== 'engineering') ||
-    !proof || proof.schema !== 1 || proof.input !== currentInput || proof.host !== host() ||
+    !proof || ![1, 2].includes(proof.schema) || proof.input !== currentInput || proof.host !== host() ||
     !Number.isSafeInteger(result.finishedAt) || result.finishedAt > Date.now()) throw new Error('公共检查失败、输入或平台已失效。')
   const raw = file => {
     if (!file.startsWith(base + path.sep)) throw new Error('公共检查文件越界。')
@@ -205,6 +249,8 @@ function inspectCommonChecks(root, directory, currentInput, executionSource, req
     return bytes.toString()
   }
   const phases = validateCommonChecks(root, result, raw)
+  if (proof.schema === 2 && JSON.stringify(proof.scriptFiles) !== JSON.stringify(scriptTestFiles(root)))
+    throw new Error('公共检查实际工具文件集合已变化。')
   const tests = phases.find(phase => phase.coverage.includes('check/app-tests'))
   const appTests = vitestTargets(JSON.parse(raw(tests.report)), root)
   if (phases.some(phase => phase.finishedAt > result.finishedAt)) throw new Error('公共检查阶段晚于原执行终态。')
@@ -259,10 +305,16 @@ export function restoreCommonChecks(root, directory, attempt) {
       logHash: checked.proof.files[phase.log]
     }
   }))
+  const allScripts = phases.find(phase => phase.coverage.includes('check/script-tests'))
+  const reuseMacos = process.platform === 'darwin' && checked.proof.schema === 2 &&
+    scriptTestFiles(root, 'macos').every(file => checked.proof.scriptFiles.includes(file))
+  if (reuseMacos) phases.push({ ...allScripts, coverage: ['check/script-tests-macos'],
+    derivedSubset: 'check/script-tests' })
   writeJson(path.join(attempt.run, 'timings.json'), phases)
   return {
     run: path.relative(root, checked.run), resultHash: checked.resultHash, input: checked.proof.input,
-    host: checked.proof.host, phases: phases.length, sourceResult: checked.resultRaw, sourceTerminal: checked.terminal,
+    host: checked.proof.host, phases: checked.phases.length, sourceResult: checked.resultRaw, sourceTerminal: checked.terminal,
+    ...(reuseMacos ? { macosSubset: true } : {}),
     ...(checked.repairs.length ? { repairs: checked.repairs } : {})
   }
 }
@@ -296,6 +348,22 @@ export function validateCommonReuse(root, result, raw, currentInput) {
       for (const name of ['coverage-final.json', 'coverage-summary.json'])
         if (hash(raw(path.join(path.dirname(phase.report), name))) !== original.commonChecks.files[path.join(path.dirname(source.report), name)])
           throw new Error('公共复用覆盖率原件已变化。')
+  }
+  const derived = (result.timings ?? []).filter(phase => phase.derivedSubset ||
+    phase.reusedFrom && phase.coverage?.includes('check/script-tests-macos'))
+  if (reuse.macosSubset || derived.length) {
+    const source = old.find(phase => phase.coverage.includes('check/script-tests'))
+    const phase = derived[0]
+    if (process.platform !== 'darwin' || reuse.macosSubset !== true || original.commonChecks.schema !== 2 ||
+        JSON.stringify(original.commonChecks.scriptFiles) !== JSON.stringify(scriptTestFiles(root)) ||
+        derived.length !== 1 || phase.derivedSubset !== 'check/script-tests' || phase.stage !== source?.stage ||
+        JSON.stringify(phase.coverage) !== JSON.stringify(['check/script-tests-macos']) ||
+        phase.startedAt !== source.startedAt || phase.finishedAt !== source.finishedAt ||
+        phase.status !== 'passed' || phase.reusedFrom?.run !== reuse.run || phase.reusedFrom.resultHash !== reuse.resultHash ||
+        phase.reusedFrom.log !== source.log || phase.reusedFrom.logHash !== original.commonChecks.files[source.log] ||
+        hash(raw(phase.log)) !== original.commonChecks.files[source.log])
+      throw new Error('macOS 子集复用缺少同平台完整执行来源。')
+    assertScriptReport(root, raw(phase.log), 'darwin')
   }
   return repairs
 }

@@ -2,6 +2,17 @@
   "schema": 1,
   "ciBootScope": 2,
   "ciCheckScope": 3,
+  "maintenancePerformancePaths": [
+    "app/src/data/reports/**",
+    "app/src/data/entries/{querySql,readbackQuery,repository,entryService,writePolicy}.ts",
+    "app/src/data/management/{dataManagement,csvExport}.ts",
+    "app/src/data/{appDatabase,ledgerDatabase}.ts",
+    "app/src/data/migrations/**",
+    "app/src/infrastructure/database/**",
+    "app/src/platform/{ledgerFiles,ledgerTransfers}.ts",
+    "app/ios/App/App/{LedgerFilesPlugin,LedgerDataFiles}.swift",
+    "app/**/Package.resolved"
+  ],
   "suites": {
     "secrets": {
       "kind": "secrets",
@@ -305,6 +316,12 @@
       "module": "scenarios",
       "runner": "linux",
       "description": "Linux 工具模块：scenarios"
+    },
+    "native-appearance": {
+      "kind": "native",
+      "case": "NativeTests/NativeSqliteTests/testIosStatusBarTheme",
+      "runner": "macos",
+      "description": "原生状态栏及窗口主题单例，不扩为完整账本验收"
     }
   },
   "profiles": {
@@ -1182,5 +1199,6 @@
         "scripts/ios-capacity-report.mjs"
       ]
     }
-  }
+  },
+  "validationScope": 1
 }

@@ -53,7 +53,7 @@ try {
         : mode === 'install-gate' ? ['--input','--output']
         : mode === 'local-gate' ? ['--results','--input']
         : mode === 'register' ? ['--results','--input','--from']
-        : mode === 'assemble-final' ? ['--results','--from']
+        : ['assemble-final', 'assemble-release'].includes(mode) ? ['--results','--from']
         : mode === 'result'
             ? ['--results']
             : []
@@ -61,11 +61,11 @@ try {
     throw new Error('参数不适用于该 CI 命令。')
   if (mode === 'dependencies') {
     console.log(await prepareDependencies(root))
-  } else if (mode === 'assemble-final') {
+  } else if (['assemble-final', 'assemble-release'].includes(mode)) {
     if (!options['--results'] || !options['--from']?.length) throw new Error('assemble-final 需要新 --results 和完整专项 --from。')
     const directory = resultsDirectory(root, options['--results'], true)
     useArtifact(directory, true)
-    const result = assembleFinalResult(root, directory, options['--from'])
+    const result = assembleFinalResult(root, directory, options['--from'], mode === 'assemble-release' ? 'release' : 'final')
     console.log(JSON.stringify(result, null, 2))
     if (result.status !== 'passed') process.exitCode = 1
   } else if (mode === 'register') {
@@ -193,7 +193,7 @@ try {
     }
   } else
     throw new Error(
-      '用法：ci:ios-app -- check|list；plan [change|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos|audit；register --results NEW_PATH --input REFERENCE_CI --from STANDARD_RESULT；assemble-final --results NEW_PATH --from COMPLETE_CI [--from OTHER_CI]；result --results PATH。'
+      '用法：ci:ios-app -- check|list；plan [change|release|scripts|common|app|final|套件] --base SHA；local-gate --results PATH --input JSON；run --results PATH --group linux|macos|audit；register --results NEW_PATH --input REFERENCE_CI --from STANDARD_RESULT；assemble-final --results NEW_PATH --from COMPLETE_CI [--from OTHER_CI]；assemble-release 参数同 assemble-final；result --results PATH。'
     )
 } catch (error) {
   console.error(errorMessage(error))

@@ -457,8 +457,8 @@ test('iOS 搜索触摸等待完整键盘并处理首次引导，不作废其他�
   assert.match(body,/if orientation == \.landscapeLeft \{ expectValue\(search,"中文输入"\) \}[\s\S]*if orientation == \.portrait \{\s*search.typeText\("中文输入"\)[\s\S]*else \{[\s\S]*app.typeText\(String\(repeating: XCUIKeyboardKey.delete.rawValue,count:4\)\)/)
   assert.equal((body.match(/search.coordinate\(/g) ?? []).length,1,'每个方向只聚焦一次，退格不再次定位字段或光标')
   assert.doesNotMatch(body,/search.typeText\(String\(repeating: XCUIKeyboardKey.delete/)
-  const dismissal = body.slice(body.indexOf('let dismissNavigationSearchKeyboard = { [self] in'),body.indexOf('let original'))
-  assert.match(dismissal,/^let dismissNavigationSearchKeyboard = \{ \[self\] in/)
+  const dismissal = swift.slice(swift.indexOf('private func dismissNavigationSearchKeyboard()'), swift.indexOf('func test51IosKeyboardNavigation()'))
+  assert.match(dismissal,/^private func dismissNavigationSearchKeyboard\(\)/)
   assert.match(dismissal,/label IN %@[\s\S]*frame.width > 0 && frame.height > 0 && screen.contains\(frame\)/)
   assert.match(dismissal,/XCTWaiter.wait\(for: \[ready\], timeout: 3\)[\s\S]*target.midX - screen.minX[\s\S]*target.midY - screen.minY[\s\S]*\.tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
   assert.match(dismissal,/\["Done", "完成"\]\)\).firstMatch[\s\S]*guard button.exists else \{ return false \}/)
@@ -940,7 +940,7 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
   const assertKeyboard = source => {
     const body = source.slice(source.indexOf('func test00DebugKeyboardReady()'), source.indexOf('func test51IosKeyboardNavigation()'))
     assert.match(body, /tap\("明细"\)[\s\S]*tapVisibleText\("搜索账目", containing: true\)[\s\S]*XCTAssertTrue\(keyboard.waitForExistence\(timeout: 3\)/)
-    assert.match(body, /XCTAssertGreaterThan\(keyboard.keys.count, 0,[\s\S]*XCTWaiter.wait\(for: \[empty\][\s\S]*dismissSearchKeyboard\(\)[\s\S]*tapVisibleText\("记一笔"\)/)
+    assert.match(body, /XCTAssertGreaterThan\(keyboard.keys.count, 0,[\s\S]*XCTWaiter.wait\(for: \[empty\][\s\S]*dismissNavigationSearchKeyboard\(\)[\s\S]*tapVisibleText\("记一笔"\)/)
     assert.match(body, /XCTAssertTrue\(field.waitForExistence\(timeout: 3\)/)
     assert.match(body, /keyboard.waitForExistence\(timeout: 3\)[\s\S]*completeKeyboardIntroductionIfPresent\(\)[\s\S]*XCTAssertGreaterThan\(keyboard.keys.count/)
     const introduction = source.slice(source.indexOf('private func completeKeyboardIntroductionIfPresent()'), source.indexOf('func test51IosKeyboardNavigation()'))
@@ -1772,6 +1772,47 @@ test('完整明细限定夹具资金渠道，前序日期变化不影响分页�
   }
 })
 
+
+test('导航键盘收尾只绑定搜索前置与横竖屏导航，保留真实按钮和关闭终态', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const start = source.indexOf('private func dismissNavigationSearchKeyboard()')
+  const end = source.indexOf('func test51IosKeyboardNavigation()', start)
+  const body = source.slice(start, end)
+  const verify = value => {
+    assert.match(value, /guard app.keyboards.firstMatch.exists else \{ return \}/)
+    assert.match(value, /label IN %@[\s\S]*\["Done", "完成"\][\s\S]*guard button.exists/)
+    assert.match(value, /!frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 && screen.contains\(frame\)/)
+    assert.match(value, /XCTWaiter.wait\(for: \[ready\], timeout: 3\)[\s\S]*guard let target[\s\S]*withOffset\(CGVector\(dx: target.midX - screen.minX, dy: target.midY - screen.minY\)\).tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
+  }
+  verify(body)
+  for (const removed of ['guard button.exists', 'screen.contains(frame)', '.tap()', 'disappears(app.keyboards.firstMatch)'])
+    assert.throws(() => verify(body.replace(removed, '')), removed)
+  const changed = source.slice(0, start) + body.replace('var target: CGRect?', 'var target: CGRect?; print("changed target")') + source.slice(end)
+  for (const name of ['test00DebugKeyboardReady', 'test51IosKeyboardNavigation'])
+    assert.notEqual(swiftSelectionInput(source, name), swiftSelectionInput(changed, name), name)
+  for (const name of ['test02RenameProduct', 'test15ExpenseWriteReopen', 'test31LedgerPagingSearch', 'test44DataCsv', 'test52IosCandidatesAndDate'])
+    assert.equal(swiftSelectionInput(source, name), swiftSelectionInput(changed, name), name)
+})
+
+test('商品改名以原保存动作结束编辑，输入和页面及 SQLite 回读不依赖系统完成按钮', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('func test02RenameProduct()'), source.indexOf('func test03CreateCategory()'))
+  const verify = value => {
+    assert.match(value, /guard let old = field.value as\? String/)
+    assert.match(value, /field\.coordinate\(withNormalizedOffset: CGVector\(dx: 0\.5, dy: 0\.5\)\)\.tap\(\)/)
+    assert.equal([...value.matchAll(/field\.coordinate\(/g)].length, 1)
+    assert.match(value, /keyboards.firstMatch.waitForExistence\(timeout: 3\)[\s\S]*keyboards.firstMatch.keys.count, 0/)
+    assert.match(value, /app.typeText\(String\(repeating: XCUIKeyboardKey.delete.rawValue, count: max\(1, old.count\)\) \+ "Touch Renamed"\)/)
+    assert.match(value, /expectValue\(field, "Touch Renamed"\)[\s\S]*tap\("保存名称"\)[\s\S]*disappears\(app.keyboards.firstMatch\)[\s\S]*appears\("管理Touch Renamed"\)[\s\S]*XCTAssertFalse[\s\S]*DICTIONARY_TOUCH_CREATED_RENAMED/)
+    assert.doesNotMatch(value, /replaceEntryField|dismissEntryKeyboard|dismissNativeKeyboard/)
+  }
+  verify(body)
+  assert.throws(() => verify(body.replace('CGVector(dx: 0.5, dy: 0.5)', 'CGVector(dx: 0.99, dy: 0.5)')))
+  for (const removed of ['expectValue(field, "Touch Renamed")', 'tap("保存名称")', 'disappears(app.keyboards.firstMatch)', 'XCTAssertFalse'])
+    assert.throws(() => verify(body.replace(removed, '')), removed)
+  const readback = fs.readFileSync(new URL('../fixtures/dictionary-touch.py', import.meta.url), 'utf8')
+  assert.match(readback, /2: 'Touch Renamed'/)
+})
 
 test('键盘前置优先真实搜索控件，OCR 仅作后备且保留完整键盘断言', () => {
   const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')

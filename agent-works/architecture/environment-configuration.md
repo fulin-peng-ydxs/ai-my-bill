@@ -28,7 +28,7 @@ CI 规划消费 GITHUB_EVENT_PATH、GITHUB_EVENT_NAME、GITHUB_RUN_ID、GITHUB_R
 
 本地 hook 的仓库/目标分支/原 hook/公钥信息位于 Git 私有目录 `codex/local-gate.json`，其中 hooksPath/hooksState/hookActivation 保存转发目录、内容快照及未完成切换意图；core.hooksPath 指向完整发布的 `.git/codex/hooks-*`，版本化入口仍在 `.githooks`，完整发布与恢复机制见[可信本地入口](ci-verification.md#机制统一规划与可信远端)。私钥仅在 macOS 钥匙串的随机 com.mybill.local-evidence 服务项；本地尝试索引和报告位于 `.local/ios/tmp/ai-agent/`，不进入 App。仓库变量 IOS_LOCAL_EVIDENCE_SIGNERS 是 keyId 到 PEM 公钥的 JSON 映射，不含私钥；IOS_EVIDENCE_HEAD/BASE 用于 PR 只读核验，可信工作流通过 IOS_EVIDENCE_PR 和 IOS_EVIDENCE_PUBLISH=true 读取实际 PR 并发布状态。该可信任务独享 GH_TOKEN 的 contents/pull-requests 只读及 statuses 写权限，普通 PR 代码不得接触写令牌。回执通过 refs/notes/ios-local-evidence 发布，信任边界见[可信远端机制](ci-verification.md#机制统一规划与可信远端)。
 
-安全工具固定缓存为 `.local/ios/tools`，下载沿用系统 curl 的 TLS 校验。macOS 远端常规组固定 DEVELOPER_DIR=/Applications/Xcode_27.app/Contents/Developer（Xcode 27.0），运行前核验 SDK，不修改全局选择，不启动模拟器。日常本地按变更选择独立模拟器，远端只做常规/回执/日审计，最终集中本地与真机验收；操作及受阻处置见[统一验证策略](../testing/guide.md#统一套件按需-ci-与最终验收)，场景输入失效机制见[执行输入](ci-verification.md#机制执行输入与场景依赖)。
+安全工具固定缓存为 `.local/ios/tools`，下载沿用系统 curl 的 TLS 校验。macOS 远端常规组固定 DEVELOPER_DIR=/Applications/Xcode_27.app/Contents/Developer（Xcode 27.0），运行前核验 SDK，不修改全局选择，不启动模拟器。日常本地按变更选择独立模拟器，远端只做常规/回执/日审计，按改动和发布动作确定本地及人工验收范围；操作及受阻处置见[统一验证策略](../testing/guide.md#统一套件按需-ci-与最终验收)，场景输入失效机制见[执行输入](ci-verification.md#机制执行输入与场景依赖)。
 
 `MYBILL_PROCESS_SCOPE` 由受管执行器生成并继承，绑定本轮私有目录、随机令牌和父登记 ID，不从开发配置加载，也不构成验收授权。目录 `.local/ios/tmp/ai-agent/ios-process-*` 权限为 700、文件为 600，仅保存进程归属，不承载账本、安装或缓存；登记、放行和清理机制见[进程生命周期](ci-verification.md#机制进程与设备生命周期)。
 
@@ -45,7 +45,7 @@ CI 规划消费 GITHUB_EVENT_PATH、GITHUB_EVENT_NAME、GITHUB_RUN_ID、GITHUB_R
 | `MYBILL_APP_ID` / `MYBILL_APP_NAME` | Xcode App 构建设置，默认 `com.mybill.offline` / `我的账单`；Capacity 构建显式传入独立 Bundle / 名称 | Capacity 两个测试 target 的构建前置和运行守卫只接受 `com.mybill.offline.capacity`，不放宽 NativeTests/DictionaryUITests 的模拟器守卫；显示名称用于区分验收 App |
 | `MYBILL_CAPACITY_CONTEXT` | 每次容量运行生成 JSON，经临时 xctestrun 传入：runId、mode、deviceId、count、sourceHash、artifactHash，页面/冷启动另绑定 datasetId | 最大 4096 字节，规模仅 10000/100000；测试核对 Bundle、环境和模拟器 UDID。device 模式仅供连接目标手机的可信 Mac；报告继续核对 Release、签名及完整采样，不接受模拟器代跑 |
 
-测试上下文配置不进入 Run/Archive 环境或正式 App 资源；App 身份/显示名构建设置除外，也不读取 `.local/web`。运行操作、阶段预算及会话清理见[局部调试规范](../testing/guide.md#原生局部调试与完整验收)；分层缓存、安装和沙盒迁移机制见[安装归属与分层缓存](ci-verification.md#机制测试隔离与分层准备)，证据消费及失败约束见[结果封存与失败屏障](ci-verification.md#机制结果登记封存与失败屏障)；清单缺失负例及实际数据未写入判据见[工程检查](../testing/guide.md#工程检查)。
+测试上下文配置不进入 Run/Archive 环境或正式 App 资源；App 身份/显示名构建设置除外，也不读取 `.local/web`。运行操作、耗时分类、系统期限及会话清理见[局部调试规范](../testing/guide.md#原生局部调试与完整验收)；分层缓存、安装和沙盒迁移机制见[安装归属与分层缓存](ci-verification.md#机制测试隔离与分层准备)，证据消费及失败约束见[结果封存与失败屏障](ci-verification.md#机制结果登记封存与失败屏障)；清单缺失负例及实际数据未写入判据见[工程检查](../testing/guide.md#工程检查)。
 
 本地维护登记在 `.local/ios/maintenance/`（`artifacts.json` 管理开发产物，`signature-renewals.json` 保存续签及回收关联，`installed-apps.json` 保存设备/App 最近经项目流程确认的成功安装绑定），人工反馈及签名安装记录在 `.local/ios/acceptance/`，验收候选在 `.local/ios/candidates/`，正式交付关联在 `.local/ios/deliveries/`；均不入 Git 或 App。远端 `Local evidence result` 消费经签名的最小验收元数据，不上传反馈原文、设备 UDID 或安装包。
 

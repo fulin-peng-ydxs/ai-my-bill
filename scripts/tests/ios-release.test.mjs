@@ -376,8 +376,9 @@ test('release：单一版本源、不可复用已交付构建号，冻结迁移�
 
 test('release：双门禁拒绝失败、取消、跳过、缺失和错误源码，不消费旧 PR 成功', () => {
   const commit = 'a'.repeat(40)
-  const pr = { state: 'OPEN', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: ['CI common result', 'Local evidence result'].map(name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }
+  const pr = { state: 'MERGED', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: ['CI common result', 'Local evidence result'].map(name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }
   assert.equal(assertReleasePullRequest(pr, commit).length, 2)
+  assert.throws(() => assertReleasePullRequest({ ...pr, state: 'OPEN' }, commit), /不匹配/, '通过双门禁但尚未合并不能正式归档')
   assert.throws(() => assertReleasePullRequest({ ...pr, state: 'CLOSED' }, commit), /不匹配/)
   assert.throws(() => assertReleasePullRequest({ ...pr, baseRefName: 'temporary' }, commit), /不匹配/)
   for (const conclusion of ['FAILURE', 'CANCELLED', 'SKIPPED', 'TIMED_OUT', 'NEUTRAL']) {
@@ -395,7 +396,7 @@ test('release：消费真实 CheckRun 与 StatusContext，任何负终态、未�
   const commit = 'a'.repeat(40)
   const common = { __typename: 'CheckRun', name: 'CI common result', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'common-url' }
   const local = { __typename: 'StatusContext', context: 'Local evidence result', state: 'SUCCESS', targetUrl: 'local-url' }
-  const pr = { state: 'OPEN', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: [common, local] }
+  const pr = { state: 'MERGED', baseRefName: 'codex/offline-ios-app', headRefOid: commit, statusCheckRollup: [common, local] }
   assert.deepEqual(assertReleasePullRequest(pr, commit).map(row => row.url), ['common-url', 'local-url'])
   for (const state of ['PENDING', 'EXPECTED', 'ERROR', 'FAILURE', 'CANCELLED', 'SKIPPED', 'UNKNOWN']) {
     assert.throws(() => assertReleasePullRequest({ ...pr, statusCheckRollup: [common, { ...local, state }] }, commit), /双门禁/)

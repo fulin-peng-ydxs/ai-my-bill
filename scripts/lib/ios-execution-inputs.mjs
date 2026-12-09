@@ -1,3 +1,4 @@
+import { validationInput, validationProtocol } from './ios-validation-policy.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
@@ -11,6 +12,7 @@ import { bootProgramInput, bootGroupInput } from './ios-boot-scope.mjs'
 import { uiSourceScope, uiPageSeeds, uiScopePolicyInput } from './ios-ui-dependencies.mjs'
 import { nativeDependencyInput } from './ios-dependency-inputs.mjs'
 import { dependencyUsage } from './ios-dependency-usage.mjs'
+import { swiftSelectionInput } from './ios-swift-selection.mjs'
 
 const scopedPolicySha = 'd9836315f57faecc7aa4bcfb677aa71a1b3ed11751390c73d60a185df18d54c2'
 const scopedPolicyPath = 'scripts/lib/ios-scenario-dependencies.mjs'
@@ -259,12 +261,34 @@ function uiExecutionInput(root, id, dependencyContext) {
 }
 
 export function caseMeasurement(root, id, execution) {
+  if (validationProtocol(root) === 1 && /^(?:DictionaryUITests|NativeTests)\//.test(id))
+    return caseMeasurements(root, [id])[id]
   if (id.startsWith('NativeTests/')) return hash([1, id, suiteMeasurement(root, { kind: 'full', mode: 'ios-smoke' })])
   execution ??= uiExecutionInput(root, id)
   return hash([1, execution, id, swiftCaseInput(fs.readFileSync(path.join(root, swiftPath), 'utf8'), id.split('/').at(-1))])
 }
 
 export function caseMeasurements(root, ids) {
+  if (validationProtocol(root) === 1 &&
+      ids.every(id => /^(?:DictionaryUITests|NativeTests)\//.test(id))) {
+    const source = file => fs.readFileSync(path.join(root, file), 'utf8')
+    const production = validationInput(root, 'production')
+    const drivers = new Map()
+    return Object.fromEntries(ids.map(id => {
+      const native = id.startsWith('NativeTests/'), kind = native ? 'native-driver' : 'ui-driver'
+      let definition = ''
+      if (!native) {
+        try { definition = selection('--case', id, []).fixture }
+        catch { definition = 'unclassified' } // preparation helpers retain all UI driver inputs
+      }
+      const key = kind + '/' + definition
+      if (!drivers.has(key)) drivers.set(key, validationInput(root, kind, definition))
+      const caseProduction = native ? production : validationInput(root, 'production', '', uiSourceScope(root, id))
+      const methodInput = native ? swiftSelectionInput : swiftCaseInput
+      return [id, hash([1, caseProduction, drivers.get(key), id, methodInput(source(
+        native ? 'app/ios/App/NativeTests/NativeSqliteTests.swift' : swiftPath), id.split('/').at(-1))])]
+    }))
+  }
   const scopes = new Map()
   const dependencyContext = ids.some(id => !id.startsWith('NativeTests/')) ? { root, usage: dependencyUsage({ root }) } : undefined
   return Object.fromEntries(ids.map(id => {
@@ -275,7 +299,7 @@ export function caseMeasurements(root, ids) {
 }
 
 export function suiteMeasurement(root, suite) {
-  if (suite.kind === 'ui') return hash([1, suite.case ?? suite.scenario,
+  if (['ui', 'native'].includes(suite.kind)) return hash([1, suite.case ?? suite.scenario,
     caseMeasurements(root, selection(suite.case ? '--case' : '--scenario', suite.case ?? suite.scenario, []).cases)])
   const boot = suite.kind === 'environment'
   const program = path.join(root, 'scripts/ios-app.mjs')
