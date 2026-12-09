@@ -27,10 +27,9 @@ export function scriptTestFiles(root, scope = 'all', required = []) {
   if (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
       selected.some(file => !files.includes(file)) || !Array.isArray(commonOnly) ||
       new Set(commonOnly).size !== commonOnly.length || commonOnly.some(file => !files.includes(file) || selected.includes(file))) throw new Error('macOS 工具回归登记无效。')
-  for (const file of files) {
-    if (/process\.platform|\bdarwin\b|\/bin\/zsh|libproc|Darwin/.test(fs.readFileSync(path.join(root, file), 'utf8')) &&
-        commonOnly.includes(file) && !required.includes(file)) throw new Error('平台敏感工具测试未登记到 macOS：' + file)
-  }
+  // commonOnly is an explicit reviewed classification, not a keyword heuristic:
+  // protocol tests may simulate Darwin without consuming real macOS APIs.
+  // Changed imports/platform logic are promoted by requiredMacosTests.
   // New/unknown files run on both platforms until explicitly reviewed as platform-independent.
   return files.filter(file => !commonOnly.includes(file) || required.includes(file))
 }

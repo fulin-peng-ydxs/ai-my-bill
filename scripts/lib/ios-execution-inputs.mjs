@@ -220,6 +220,16 @@ function filesInput(root, inputs, omit = () => false, interaction = false, capac
         ? boot && !legacyView ? Buffer.from(bootCiProducerInput(bytes(file).toString('utf8'))) : ciProducerBytes(root)
         : relative === verificationPath ? Buffer.from(verificationProducerInput(fs.readFileSync(file, 'utf8'))) : fs.readFileSync(file)
       let scoped = trusted ? scopedSource(relative, raw, interaction) : raw
+      // Creating/closing a simulator does not consume the App's display version.
+      // Bind every other manifest/lock field, including dependencies and scripts.
+      if (boot && !legacyView && ['app/package.json', 'app/package-lock.json'].includes(relative)) {
+        try {
+          const value = JSON.parse(scoped)
+          delete value.version
+          if (relative.endsWith('package-lock.json') && value.packages?.['']) delete value.packages[''].version
+          scoped = Buffer.from(JSON.stringify(value))
+        } catch { /* Malformed inputs retain their exact bytes. */ }
+      }
       if (!legacyView && !capacity && relative === 'app/native-tests/iosReviewProbe.ts')
         scoped = nonCapacityProbeInput(root, scoped)
       if (scope && relative === 'scripts/lib/ios-ui-dependencies.mjs')

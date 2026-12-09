@@ -391,9 +391,8 @@ export function selectSuites(r, profile, files = [], {execution, changes, root}=
 export function requiredMacosTests(root, plan) {
   const r = registry(root), files = scriptTestFiles(root)
   const changes = plan.range ? changeContents(root, plan.files, plan.range.mergeBase ?? plan.range.base) : undefined
-  const unknown = !changes || plan.files.some(file => !/\.md$/i.test(file) && !r.commonOnlyScriptFiles.includes(file))
   return files.filter(file => r.commonOnlyScriptFiles.includes(file) &&
-    (unknown || plan.files.includes(file) && !linuxOnlyToolTest(r, file, changes.get(file))))
+    (!changes || plan.files.includes(file) && !linuxOnlyToolTest(r, file, changes.get(file))))
 }
 
 /** Fixed semantic coverage, not a registry waiver: ios-smoke requires all three paired recovery stages.

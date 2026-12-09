@@ -14,7 +14,7 @@ import { equivalentCaseInputs, equivalentSuiteInputs } from './ios-equivalent-ev
 import { verifyManualAcceptance, manualRequirement, readManualAcceptance } from './ios-manual-acceptance.mjs'
 import { errorMessage } from './ios-errors.mjs'
 import { leaseArtifact, finishArtifact, registerResultBundles } from './ios-artifacts.mjs'
-import { formalAttempts, recoveryFailureBarrier } from './ios-formal-failures.mjs'
+import { formalAttempts, formalFailureBarriers, recoveryFailureBarrier } from './ios-formal-failures.mjs'
 
 export const notesRef = 'refs/notes/ios-local-evidence'
 const read = file => {
@@ -103,21 +103,32 @@ function diagnosticLease(root, directory) {
   return leaseArtifact(root, path.relative(root, directory))
 }
 
-/** Record every finished attempt, including failures. Never replace the latest failure with an older success. */
-export function rememberLocalResult(root, directory) {
-  const plan = read(path.join(directory, 'ci-plan.json'))
-  if (plan.execution !== 'local') return
+/** Build a registration from its original plan and actual group terminal. */
+function localResultEntries(root, directory, {
+  runner, running = false, failed = false, notBefore = 0, plan
+} = {}) {
+  plan ??= read(path.join(directory, 'ci-plan.json'))
+  if (plan.execution !== 'local') return []
   const entries = []
-  for (const suite of plan.suites.filter(s => !remoteSuite(s))) {
+  for (const suite of plan.suites.filter(s => !remoteSuite(s) && (!runner || s.runner === runner))) {
     const receiptFile = path.join(directory, suite.name, 'receipt.json')
     const groupFile = path.join(directory, `group-${suite.runner}.json`)
     const group = fs.existsSync(groupFile) ? read(groupFile) : { status: 'failed', startedAt: Date.now() }
     const receipt = fs.existsSync(receiptFile) ? read(receiptFile) : undefined
+    const passed = !failed && receipt?.status === 'passed' && group.status === 'passed'
+    const completedAt = running || failed ? Date.now() : passed ? receipt.completedAt
+      : Math.max(receipt?.completedAt ?? 0, group.completedAt ?? 0) || Date.now()
     entries.push({ suite: suite.name, input: plan.measurementInput, scopeInput: plan.measurementScopes?.[suite.name], directory: path.relative(root, directory),
-      startedAt: receipt?.startedAt ?? group.startedAt ?? Date.now(), completedAt: receipt?.completedAt ?? Date.now(),
+      startedAt: Math.max(notBefore, receipt?.startedAt ?? group.startedAt ?? Date.now()),
+      completedAt,
       order: process.hrtime.bigint().toString(),
-      status: receipt?.status === 'passed' && group.status === 'passed' ? 'passed' : 'failed' })
+      status: running ? 'running' : passed ? 'passed' : 'failed' })
   }
+  return entries
+}
+
+export function rememberLocalResult(root, directory) {
+  const entries = localResultEntries(root, directory)
   if (!entries.length) return
   const directoryPath = catalogDirectory(root)
   try { resultsDirectory(root, directoryPath, !fs.existsSync(directoryPath)) }
@@ -129,19 +140,44 @@ export function rememberLocalResult(root, directory) {
 /** Publish an unfinished attempt before launch, preserve both execution and bookkeeping failures on exit. */
 export async function executeLocalGroup(root, directory, group, options) {
   const artifact = diagnosticLease(root, directory)
-  let primary
+  let primary, registration, plan
+  const notBefore = Date.now()
   try {
-    rememberLocalResult(root, directory)
+    const directoryPath = catalogDirectory(root)
+    try { resultsDirectory(root, directoryPath, !fs.existsSync(directoryPath)) }
+    catch (error) { if (error.code !== 'EEXIST') throw error; resultsDirectory(root, directoryPath) }
+    plan = read(path.join(directory, 'ci-plan.json'))
+    const entries = localResultEntries(root, directory, { runner: group, running: true, notBefore, plan })
+    if (entries.length) {
+      registration = path.join(directoryPath, 'attempt-' + randomUUID() + '.json')
+      writeJson(registration, { schema: 1, entries })
+    }
     await executeGroup(root, directory, group, options)
   } catch (error) { primary = error }
   finally {
-    try { rememberLocalResult(root, directory) }
-    catch (error) { primary = primary ? new AggregateError([primary, error], '执行失败且本地证据登记失败') : error }
     if (artifact) {
       try { registerResultBundles(root, path.relative(root, directory), Boolean(primary)) }
       catch (error) { primary = primary ? new AggregateError([primary, error], '执行失败且附件登记失败') : error }
       try { finishArtifact(root, artifact, { failed: Boolean(primary) }) }
       catch (error) { primary = primary ? new AggregateError([primary, error], '执行失败且产物收尾失败') : error }
+    }
+    // Atomically finish this execution's own registration. A crash keeps running
+    // blocking; a later attempt can never overwrite this attempt's failed terminal.
+    if (registration) {
+      try {
+        if (digest(read(path.join(directory, 'ci-plan.json'))) !== digest(plan))
+          throw new Error('专项执行期间计划改变，保留原未完成登记。')
+        writeJson(registration, { schema: 1, entries: localResultEntries(root, directory, {
+          runner: group, failed: Boolean(primary), notBefore, plan
+        }) })
+      }
+      catch (error) {
+        primary = primary ? new AggregateError([primary, error], '执行失败且本地证据登记失败') : error
+        if (artifact) {
+          try { finishArtifact(root, artifact, { failed: true }) }
+          catch (failure) { primary = new AggregateError([primary, failure], '证据登记失败且产物失败状态保存失败') }
+        }
+      }
     }
   }
   if (primary) throw primary
@@ -159,14 +195,15 @@ export function automaticLocalGate(root, base, options = {}) {
       selection(s.case ? '--case' : '--scenario', s.case ?? s.scenario, []).cases))]
     if (requestedCases.length) equivalentCaseInputs(root, requestedCases)
     const rows = plan.localRequired.length ? catalogEntries(root) : []
-    const directories = new Set(), missing = [], barriers = {}
+    const directories = new Set(), missing = [], barriers = formalFailureBarriers(root, plan.localRequired, rows)
     for (const suite of plan.localRequired) {
       const accepted = equivalentSuiteInputs(root,suite)
       const entries = rows.filter(r => r.suite === suite.name &&
-        (r.status !== 'passed' || (r.scopeInput ? accepted.includes(r.scopeInput) : r.input === plan.measurementInput)))
+        (r.status !== 'passed' && (suite.kind !== 'environment' || !r.scopeInput || accepted.includes(r.scopeInput)) ||
+          r.status === 'passed' && (r.scopeInput ? accepted.includes(r.scopeInput) : r.input === plan.measurementInput)))
         .sort((a, b) => b.startedAt - a.startedAt || b.completedAt - a.completedAt || (BigInt(b.order) > BigInt(a.order) ? 1 : -1))
       if (entries[0]?.status !== 'passed') {
-        if (entries.length) barriers[suite.name] = entries[0].completedAt ?? entries[0].startedAt
+        if (entries.length) barriers[suite.name] = Math.max(barriers[suite.name] ?? 0, entries[0].completedAt ?? entries[0].startedAt)
       }
       else directories.add(entries[0].directory)
       // Recovery remains mandatory inside ios-smoke. Its formal failure ledger cannot disappear

@@ -989,13 +989,10 @@
     "install-gate"
   ],
   "macosScriptFiles": [
-    "scripts/tests/ios-ci.test.mjs",
-    "scripts/tests/ios-manual-acceptance.test.mjs",
-    "scripts/tests/ios-measurement.test.mjs",
-    "scripts/tests/ios-release.test.mjs",
-    "scripts/tests/ios-signing.test.mjs",
-    "scripts/tests/ios-verification-policy.test.mjs",
-    "scripts/tests/ios-verification.test.mjs"
+    "scripts/tests/ios-ci-processes.test.mjs",
+    "scripts/tests/ios-release-platform.test.mjs",
+    "scripts/tests/ios-verification-platform.test.mjs",
+    "scripts/tests/ios-verification-policy-platform.test.mjs"
   ],
   "commonOnlyScriptFiles": [
     "scripts/tests/ios-artifact-initialization.test.mjs",
@@ -1003,21 +1000,28 @@
     "scripts/tests/ios-cache.test.mjs",
     "scripts/tests/ios-capacitor-template.test.mjs",
     "scripts/tests/ios-capacity.test.mjs",
+    "scripts/tests/ios-ci.test.mjs",
     "scripts/tests/ios-debug.test.mjs",
     "scripts/tests/ios-delivery.test.mjs",
     "scripts/tests/ios-execution-policy.test.mjs",
     "scripts/tests/ios-full-simctl.test.mjs",
+    "scripts/tests/ios-manual-acceptance.test.mjs",
+    "scripts/tests/ios-measurement.test.mjs",
+    "scripts/tests/ios-release.test.mjs",
     "scripts/tests/ios-resources.test.mjs",
     "scripts/tests/ios-retired-styles.test.mjs",
     "scripts/tests/ios-retirement.test.mjs",
     "scripts/tests/ios-scope.test.mjs",
     "scripts/tests/ios-security.test.mjs",
+    "scripts/tests/ios-signing.test.mjs",
     "scripts/tests/ios-simulator-performance.test.mjs",
     "scripts/tests/ios-swift-evidence.test.mjs",
     "scripts/tests/ios-swift-selection.test.mjs",
     "scripts/tests/ios-touch-checkpoints.test.mjs",
     "scripts/tests/ios-touch-inputs.test.mjs",
-    "scripts/tests/ios-trusted-selection.test.mjs"
+    "scripts/tests/ios-trusted-selection.test.mjs",
+    "scripts/tests/ios-verification-policy.test.mjs",
+    "scripts/tests/ios-verification.test.mjs"
   ],
   "toolModules": {
     "app-boundaries": {
@@ -1083,7 +1087,8 @@
       "tests": [
         "scripts/tests/ios-measurement.test.mjs",
         "scripts/tests/ios-verification-policy.test.mjs",
-        "scripts/tests/ios-execution-policy.test.mjs"
+        "scripts/tests/ios-execution-policy.test.mjs",
+        "scripts/tests/ios-verification-policy-platform.test.mjs"
       ],
       "consumers": [
         "app/src/**",
@@ -1110,7 +1115,9 @@
       "tests": [
         "scripts/tests/ios-debug.test.mjs",
         "scripts/tests/ios-verification.test.mjs",
-        "scripts/tests/ios-full-simctl.test.mjs"
+        "scripts/tests/ios-full-simctl.test.mjs",
+        "scripts/tests/ios-ci-processes.test.mjs",
+        "scripts/tests/ios-verification-platform.test.mjs"
       ],
       "consumers": [
         "app/src/data/migrations/**",
@@ -1155,7 +1162,8 @@
         "scripts/tests/ios-release.test.mjs",
         "scripts/tests/ios-signing.test.mjs",
         "scripts/tests/ios-manual-acceptance.test.mjs",
-        "scripts/tests/ios-delivery.test.mjs"
+        "scripts/tests/ios-delivery.test.mjs",
+        "scripts/tests/ios-release-platform.test.mjs"
       ],
       "consumers": [
         "config/ios-release*.json",

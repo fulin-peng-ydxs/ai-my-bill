@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { resultsDirectory, reconcile, validateSuiteEvidence } from './ios-ci-run.mjs'
-import { assertPlan, assertMeasuredPlan, digest, registry } from './ios-ci-plan.mjs'
+import { digest, registry } from './ios-ci-plan.mjs'
 import { productionIdentity } from './ios-manual-acceptance.mjs'
 import { nativeEnvironment, measurementHost } from './ios-evidence-inputs.mjs'
 import { partialRuns, partialFailureStatus } from './ios-local-partials.mjs'
@@ -9,7 +9,7 @@ import { readState, inputHash, requireEvidence } from './ios-verification.mjs'
 import { assertCapacityMeasurement } from './ios-capacity-registration.mjs'
 import { validateCapacityPartial } from './ios-capacity-evidence.mjs'
 import { assertEvidenceTerminal } from './ios-evidence-terminal.mjs'
-import { formalAttempts, assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
+import { formalAttempts, formalFailureBarriers, assertRecoveryFailureBarrier } from './ios-formal-failures.mjs'
 import { assertCommonFailureBarrier, assertEngineeringFailureBarrier, commonFailureRequirements, readCommonChecks } from './ios-common-checks.mjs'
 import { selectedCheckRecords } from './ios-selected-checks.mjs'
 import { verifiedCompilerProofs, compilerStageRepairs, withCompilerFailures, compilerFailures } from './ios-compiler-proofs.mjs'
@@ -149,9 +149,9 @@ export function verifyFinalCandidate(root, input, production, {
     original.execution !== 'local' || digest(original.source) !== digest(plan.source) ||
     productionIdentity(root, plan.source.commit).input !== production.input)
     throw new Error('最终验收未通过、范围不足或不属于当前候选。')
-  assertMeasuredPlan(root, plan)
   const checked = recheck(root, directory, undefined, undefined, { reuse: true })
-  if (checked.status !== 'passed' || checked.completeCandidate !== true ||
+  if (checked.status !== 'passed' || checked.completeCandidate !== true || checked.plan !== plan.id ||
+      digest(checked.source) !== digest(plan.source) ||
     JSON.stringify(original.suites) !== JSON.stringify(checked.suites)) throw new Error('最终验收原件复核失败。')
   const actualEnvironment = environment(), partials = snapshot(root), sources = new Map()
   const commonRepairs = []
@@ -257,40 +257,48 @@ export function verifyFinalCandidate(root, input, production, {
   }
 }
 
+/** The release summary and archive use the same read-only eligibility check.
+ * Each selected local suite is deeply validated once by localGate; remote checks
+ * remain the reconciler's responsibility. No verdict survives a later invocation.
+ */
+export function maintenanceReadiness(root, directory, plan, {
+  environment = nativeEnvironment, gate = localGate, attempts = formalAttempts,
+  common = maintenanceCommonRepairs
+} = {}) {
+  const commonRepairs = common(root)
+  const barriers = formalFailureBarriers(root, plan.suites, attempts(root))
+  const readiness = gate(root, directory, [path.relative(root, directory)], {
+    reuse: true, readEnvironment: environment, barriers, writeReports: false
+  })
+  if (readiness.status !== 'passed')
+    throw new Error('维护发布存在未完成专项或较新失败：' + (readiness.error ?? '未知'))
+  for (const [name, barrier] of Object.entries(barriers)) {
+    const receipt = read(path.join(directory, name, 'receipt.json'))
+    if (!(receipt.startedAt > barrier)) throw new Error('维护发布存在较新登记失败：' + name)
+  }
+  return { readiness, commonRepairs }
+}
+
 /** Maintenance archives consume a change-selected release result. Full milestone
  * acceptance remains explicit; a PR summary cannot substitute for either scope.
  */
 export function verifyMaintenanceCandidate(root, directory, plan, original, production, {
-  recheck = reconcile, environment = nativeEnvironment, gate = localGate, attempts = formalAttempts,
-  validatePlan = assertPlan, identity = productionIdentity
+  recheck = reconcile, environment = nativeEnvironment,
+  identity = productionIdentity
 } = {}) {
-  validatePlan(root, plan)
   if (plan.profile !== 'release' || plan.execution !== 'local' || plan.commonViaPr !== true || original.status !== 'passed' ||
       original.releaseReady !== true || original.plan !== plan.id || original.profile !== 'release' ||
       original.execution !== 'local' || digest(original.source) !== digest(plan.source) ||
       identity(root, plan.source.commit).input !== production.input)
     throw new Error('维护发布结果未通过或不属于当前候选。')
-  const checked = recheck(root, directory, undefined, undefined, { reuse: true })
-  if (checked.status !== 'passed' || checked.releaseReady !== true ||
+  const checked = recheck(root, directory, undefined, undefined, { reuse: true, readEnvironment: environment })
+  if (checked.status !== 'passed' || checked.releaseReady !== true || checked.plan !== plan.id ||
+      digest(checked.source) !== digest(plan.source) ||
       JSON.stringify(original.suites) !== JSON.stringify(checked.suites))
     throw new Error('维护发布原件复核失败。')
-  const commonRepairs = maintenanceCommonRepairs(root)
-  const names = new Set(plan.suites.map(suite => suite.name)), barriers = {}
-  for (const row of attempts(root)) {
-    if (!names.has(row.suite) || row.status === 'passed') continue
-    const time = row.completedAt ?? row.startedAt
-    if (!Number.isSafeInteger(time) || time <= 0 || time > Date.now()) throw new Error('专项失败登记时间无效。')
-    barriers[row.suite] = Math.max(barriers[row.suite] ?? 0, time)
-  }
-  const readiness = gate(root, directory, [path.relative(root, directory)], {
-    reuse: true, readEnvironment: environment, barriers, writeReports: false
-  })
-  if (readiness.status !== 'passed') throw new Error('维护发布存在未完成专项或较新失败：' + (readiness.error ?? '未知'))
-  for (const row of checked.suites) {
-    const receipt = read(path.join(directory, row.suite, 'receipt.json'))
-    if (barriers[row.suite] && !(receipt.startedAt > barriers[row.suite]))
-      throw new Error('维护发布存在较新登记失败：' + row.suite)
-  }
+  // reconcile already checks current common failures, formal barriers, partials,
+  // environment and originals. Do not perform the same deep validation twice.
+  const commonRepairs = checked.commonRepairs ?? []
   return { directory: path.relative(root, directory), plan: plan.id, resultHash: digest(original),
     source: plan.source, productionInput: production.input, scope: 'maintenance-release',
     baseline: plan.deliveryBaseline, suites: plan.suites.map(suite => suite.name),

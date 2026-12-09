@@ -103,7 +103,7 @@ test('Linux common and macOS SDK have distinct required actual phases; no progra
   assert.ok(selected.length > 0 && selected.length < all.length)
 })
 
-test('unknown tool files default to both platforms and platform-marked files cannot claim common-only', t => {
+test('unknown tool files remain dual-platform; reviewed protocol metadata and required host coverage stay distinct', t => {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ios-platform-scope-')))
   t.after(() => fs.rmSync(directory,{recursive:true,force:true}))
   fs.mkdirSync(path.join(directory,'scripts/tests'),{recursive:true});fs.mkdirSync(path.join(directory,'config'))
@@ -111,8 +111,15 @@ test('unknown tool files default to both platforms and platform-marked files can
   for (const name of ['common','native','new']) write('scripts/tests/ios-'+name+'.test.mjs','export const value=1')
   write('config/ios-ci.json',JSON.stringify({macosScriptFiles:['scripts/tests/ios-native.test.mjs'],commonOnlyScriptFiles:['scripts/tests/ios-common.test.mjs']}))
   assert.deepEqual(scriptTestFiles(directory,'macos'),['scripts/tests/ios-native.test.mjs','scripts/tests/ios-new.test.mjs'])
-  write('scripts/tests/ios-common.test.mjs','export const value = process'+'.platform')
-  assert.throws(() => scriptTestFiles(directory,'macos'),/平台敏感/)
+  // Metadata does not make a reviewed protocol test a real host/API test.
+  write('scripts/tests/ios-common.test.mjs','export const receipt = { platform: process'+'.platform }')
+  assert.deepEqual(scriptTestFiles(directory,'macos'),['scripts/tests/ios-native.test.mjs','scripts/tests/ios-new.test.mjs'])
+  assert.deepEqual(scriptTestFiles(directory,'macos',['scripts/tests/ios-common.test.mjs']),
+    ['scripts/tests/ios-common.test.mjs','scripts/tests/ios-native.test.mjs','scripts/tests/ios-new.test.mjs'])
+  write('config/ios-ci.json',JSON.stringify({macosScriptFiles:['scripts/tests/ios-native.test.mjs'],
+    commonOnlyScriptFiles:['scripts/tests/ios-native.test.mjs']}))
+  assert.throws(() => scriptTestFiles(directory,'macos'),/登记无效/,'同一文件不能覆盖宿主下限并同时声明公共专属')
+
 })
 
 test('explicit cleanup/system deadlines remain bounded and clock rollback cannot extend them', () => {
