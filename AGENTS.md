@@ -40,7 +40,7 @@
 
 ## 开发与验证
 
-运行、工具链及签名安装命令见 [README](README.md)。改动按[开发验证规范](agent-works/testing/guide.md)选择检查；任务时限、耗时告警和失败处置按其中的[分类判据](agent-works/testing/guide.md#原生局部调试与完整验收)执行。
+运行、工具链及签名安装命令见 [README](README.md)。改动按[开发验证规范](agent-works/testing/guide.md)选择检查；任务时限与耗时告警按[任务时限与耗时分类](agent-works/testing/guide.md#任务时限与耗时分类)执行，失败处置与复验按[失败处理](agent-works/testing/guide.md#失败处理与复验资格)执行。
 
 验证同时按改动风险与当前动作选择：开发先局部，PR 消费必需专项，维护发布使用 `release`，首次交付或明确的集中复核才用 `final`。归档只消费已合并 PR 的真实双门禁，不隐式构建、安装或重跑验收；本地相关新失败仍须以真实修复结果解除。结果复用与失败隔离按[统一验证入口](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)执行。历史兼容、专项新增和范围调整统一遵守[验证机制维护约束](agent-works/testing/guide.md#验证机制维护约束)，机制变更须审查必要性及执行成本，不以测试绿灯替代判断。
 

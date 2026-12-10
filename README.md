@@ -8,6 +8,16 @@
 
 付费签名仍未验证，模拟器结果不代表真机量化或严格 device 汇总通过。范围见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)。
 
+## 按任务查阅
+
+| 当前任务 | 入口 |
+| --- | --- |
+| 开发与调试 | [开发入口](#离线-ios-app-开发入口)、[验证选择](agent-works/testing/guide.md#验证选择与完成条件)、[任务时限与耗时分类](agent-works/testing/guide.md#任务时限与耗时分类) |
+| 安装与使用 | [签名安装与首次使用](#签名安装与首次使用)、[导出与备份](#本机导出与备份) |
+| 发布与续签 | [版本与候选出包](#版本与候选出包)、[续签收尾](#续签收尾输入与操作) |
+| 定位代码与文档 | [代码入口与文档导航](#代码入口与文档导航) |
+| 追溯业务依据 | [业务依据与历史追溯](#业务依据与历史追溯) |
+
 ## 离线 iOS App 开发入口
 
 在仓库根目录使用 [.nvmrc](.nvmrc) 和 [package.json](package.json) 锁定的 Node 24 / npm；本地夹具与安全检查使用 Python 3 标准库；原生检查需要完整 Xcode 27、iOS 27 SDK 及 iOS 27.0 simulator runtime。无需启动旧 Web、Spring Boot 或 PostgreSQL。
@@ -98,7 +108,7 @@ npm run release:ios -- promote "$REVIEW_DIRECTORY" "$RELEASE_PR" --final "$FINAL
 npm run release:ios -- verify "$RELEASE_DIRECTORY"
 ```
 
-`candidate` 在干净提交上核验版本、资源和真实签名，输出独立候选目录，不等待 PR、不自动安装或启动模拟器；失败保留 pending 诊断。`personal` 保存签名 App/xcarchive，付费路径须由 Xcode 实际导出并核验 IPA。目录及装配机制见[签名候选](agent-works/architecture/release-architecture.md#机制随包构建与签名候选)，时限与告警见[验证规范](agent-works/testing/guide.md#原生局部调试与完整验收)。
+`candidate` 在干净提交上核验版本、资源和真实签名，输出独立候选目录，不等待 PR、不自动安装或启动模拟器；失败保留 pending 诊断。`personal` 保存签名 App/xcarchive，付费路径须由 Xcode 实际导出并核验 IPA。目录及装配机制见[签名候选](agent-works/architecture/release-architecture.md#机制随包构建与签名候选)，时限与告警见[任务时限与耗时分类](agent-works/testing/guide.md#任务时限与耗时分类)。
 
 `install` 只向签名覆盖的目标设备覆盖安装并启动，不卸载 App；输出本轮签名 `installation.json` 路径。AI 确认可以打开后，先完成[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)，再交由用户业务验收。收到用户实际反馈后写入本轮私有 JSON：`result` 为 `passed|failed|pending|cancelled`，`opened` 为实际确认布尔值，`statement` 为用户反馈原文，`scope` 为本次验收业务范围字符串数组，`model`/`os` 为实际机型和系统。`accept` 验证安装记录和候选后登记该结果；没有反馈不得代填通过。反馈原文不上传 Git。
 

@@ -18,13 +18,11 @@
 
 ### 机制：版本准备与占号
 
-[版本配置](../../config/ios-release.json)分别维护 App version/build、schemaVersion 和 backupFormatVersion；App 发布准备不自动改变数据库或备份格式。发布者按交付变化显式选择 patch/minor，不从提交标题猜测；跨到稳定版 1.0.0 的主版本决定另行明确。操作入口见 [README](../../README.md#版本与候选出包)，实现为 [ios-release.mjs](../../scripts/lib/ios-release.mjs)。
+[版本配置](../../config/ios-release.json)分别维护 App version/build、schemaVersion 和 backupFormatVersion，三者独立演进；App 发布准备不自动改变数据库或备份格式；新迁移、备份格式兼容及旧定义冻结见[原生数据连接与迁移](architecture-decisions.md#机制原生数据连接与迁移)。发布者按交付变化显式选择 patch/minor，不从提交标题猜测；跨到稳定版 1.0.0 的主版本决定另行明确。操作入口见 [README](../../README.md#版本与候选出包)，实现为 [ios-release.mjs](../../scripts/lib/ios-release.mjs)。
 
 版本计算以配置中的已分配版本为基准：patch 递增末位，minor 递增中间位并将末位归零，build 同时加一。`preparation` 保存本轮类型及原基准，同轮同参数重试复用号码；开启下一轮须用 `--from` 显式匹配当前已分配版本。切换本轮类型、过时基准、非法值或溢出拒绝。无参数 prepare 只同步已配置版本；check 只读；普通测试、重复 candidate、重签和 promote 均不分配号码。
 
 准备与出包共用占号校验，在写入版本文件前核对本机 `.local/ios/candidates/` 和 `.local/ios/releases/`，pending/失败目录也占号。新分配不能接管已有号码；带 preparation 的合法同轮重试仅复用相同版本/build 与当前源码。没有 preparation 的旧配置允许同源同步，不分配新号码。任一目录中的不同源码、同源码不同版本或更高 build 冲突均拒绝，合法目录不能遮蔽其他冲突；合法较低 build 历史不阻断新一轮。
-
-App version/build、schemaVersion 和 backupFormatVersion 分开演进；新迁移、备份格式兼容及旧定义冻结见[原生数据连接与迁移](architecture-decisions.md#机制原生数据连接与迁移)。
 
 App package/lock 与 Xcode 消费配置先完整预检，再逐文件原子替换，权威配置最后提交；命令锁和版本锁拒绝并发写入。占号或预检失败时不写配置；同步中断由 check 拒绝漂移，确认旧进程已退出后重试同一准备命令，按原权威版本收敛、不跳号。冲突不通过自动跳号、删除旧制品或手改准备记录处理。
 
@@ -42,7 +40,7 @@ App package/lock 与 Xcode 消费配置先完整预检，再逐文件原子替�
 
 签名身份来自本机 Xcode 与钥匙串；描述文件是 Apple 对 App、Team、设备及有效期的授权，不因重复构建保证延期。到期重新有效签名并覆盖安装；身份变化先通过完整外部备份迁移。参数和目录见[发布入口](../../README.md#版本与候选出包)。
 
-构建耗时、Agent 任务时限及系统期限按[分类判据](../testing/guide.md#原生局部调试与完整验收)处理，取消沿用[进程清理](ci-verification.md#机制进程与设备生命周期)；失败保留 pending 诊断，旧候选/正式制品不覆盖。生产包不含探针、测试写入口或真机验收自动通过逻辑。
+构建耗时、Agent 任务时限及系统期限按[分类判据](../testing/guide.md#任务时限与耗时分类)处理，取消沿用[进程清理](ci-verification.md#机制进程与设备生命周期)；失败保留 pending 诊断，旧候选/正式制品不覆盖。生产包不含探针、测试写入口或真机验收自动通过逻辑。
 
 AI 核对签名、安装和打开就绪；真机操作结束须关闭本轮 Device Hub 预览，用户独立做业务验收。权限、系统信任和凭据只在 Apple/Xcode 系统界面操作。
 
@@ -52,7 +50,15 @@ AI 核对签名、安装和打开就绪；真机操作结束须关闭本轮 Devi
 
 安装包和必要原件进入独立、不可覆盖的 `signature-maintenance` 制品，维护索引位于 `.local/ios/maintenance/signature-renewals.json`。发布意图先落盘，归档核验完成后才解除源目录的显式保护并移除临时重复包；失败保留源包，重试承接同一归档。首次启动失败及后续就绪原件分别保留，不用后者覆盖前者。
 
-[续签回收器](../../scripts/lib/ios-renewal-cleanup.mjs)只消费已登记的 `signature-maintenance` 归档；原正式交付包不进入该回收路径。普通安装与续签收尾共享设备/App 安装登记（`.local/ios/maintenance/installed-apps.json`），并以封存安装原件复核，按真实安装时序而非归档顺序识别替代。登记反映项目流程最近确认的操作，不持续读取手机状态；外部安装后的核对与继续维护条件见[安装登记与设备核对](../testing/guide.md#安装登记与设备核对)。历史无该登记时由已归档安装原件回推，材料缺失或时序歧义时保留。共享规划与执行入口强制提供权威引用读取器；回收前重读引用与包身份，先保存回收意图，再隔离并删除旧 App；原始清单及签名/安装材料保持不变，索引另记替代关系、可复核的安装原件关联、回收状态和有序时间，并由当前状态、重试及发布查询共用校验。中断续作核对剩余字节归属；已回收材料只作关联记录，完整包核验继续拒绝，版本占号不释放。续签操作见 [README](../../README.md#续签收尾输入与操作)，保留与回收条件见[测试规范](../testing/guide.md#本地产物保留与自动清理)。
+[续签回收器](../../scripts/lib/ios-renewal-cleanup.mjs)只消费已登记的 `signature-maintenance` 归档；原正式交付包不进入该回收路径。
+
+普通安装与续签收尾共享设备/App 安装登记（`.local/ios/maintenance/installed-apps.json`），并以封存安装原件复核，按真实安装时序而非归档顺序识别替代。登记反映项目流程最近确认的操作，不持续读取手机状态；外部安装后的核对与继续维护条件见[安装登记与设备核对](../testing/guide.md#安装登记与设备核对)。历史无该登记时由已归档安装原件回推，材料缺失或时序歧义时保留。
+
+共享规划与执行入口强制提供权威引用读取器；回收前重读引用与包身份，先保存回收意图，再隔离并删除旧 App；原始清单及签名/安装材料保持不变，索引另记替代关系、可复核的安装原件关联、回收状态和有序时间，并由当前状态、重试及发布查询共用校验。
+
+中断续作核对剩余字节归属；已回收材料只作关联记录，完整包核验继续拒绝，版本占号不释放。
+
+续签操作见 [README](../../README.md#续签收尾输入与操作)，保留与回收条件见[测试规范](../testing/guide.md#本地产物保留与自动清理)。
 
 #### 续签材料契约
 

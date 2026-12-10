@@ -44,17 +44,35 @@ app/ 是 Vue 3 + Capacitor 工程；App scheme 仅声明 iPhone，关闭 Mac Cat
 
 Vite 资源随包进入 WKWebView，从 capacitor://localhost 加载；不配置远程 server.url，CSP 限制资源连接为自身。bootstrap 打开真实 LedgerDatabase，加载和失败时不挂载业务页面，成功后以 datasetId 隔离 KeepAlive。
 
-App 的页面与本地服务共用本地 LedgerContracts 类型维持业务字段兼容；字典 API 与支出商品候选调用本地 DictionaryService/ProductService；收支 API 调用 EntryService，均不经过 HTTP。八类字典的新增、改名、停用/恢复、分页搜索、同级排序、引用保护及商品合并已经接通。全部生产 API 由本地应用服务承接，不保留 HTTP 兼容入口。localOperation 将未知存储错误包装为安全提示，保留内部原因；字典变更通知仅在事务提交后发布。运行期 Pinia 偏好和 useLedgerDraft 通过下述个人状态服务消费原生 SQLite，维持页面缓存与持久化状态；不使用浏览器持久化。账号、管理员和 PWA 入口不进入 App 路由。原 UI 的 PageWorkspace、AppDrawer/AppDialog、CachedPageView、键盘可见视口及未保存作用域继续复用，样式与模板基线由设计契约保护。图表与报表页面按需分包。 候选定位把可见视口偏移与文档滚动换算到同一 DOMRect 坐标，不重复叠加键盘平移；短屏编辑差异受 DESIGN 的可逆基线限制。
-
-[LedgerContracts](../../app/src/domain/ledgerContracts.d.ts) 维护当前页面和应用服务实际使用的数据结构；金额、数量及时间继续遵守本地领域校验，不以 TypeScript 声明代替 SQLite 约束。原 OpenAPI 的 HTTP 路径、身份/管理员 DTO 和生成工具已移除。本地契约保留已有业务字段及精确字符串类型，类型调整须同步真实服务与消费方。
-
-[本地调用边界](../../app/src/api) 只调用本机服务；[错误归一化](../../app/src/api/errors.ts)消费 LocalError、取消及运行失败，页面保留字段反馈、原因链与明确重试资格，不发身份或网络请求。原页面模板和样式仍由 DESIGN 及基线摘要保护。
-
-[LedgerAppearance](../../app/ios/App/App/LedgerAppearancePlugin.swift) 独立承接系统文字大小通知、状态栏文字和原生背景；背景由前端当前 `--color-background` token 传入，同步窗口、WebView、滚动容器及页面下层，避免手选主题与系统画布分离。前端共享入口先订阅再读取初态，拒绝迟到初态覆盖新通知，卸载释放监听。主题仍以原生 SQLite 偏好为源，不改写 UIKit 系统主题，桥失败不阻断账本。LedgerFiles 继续只负责原文件与生命周期职责，外观不复用草稿后台窗口。
+账号、管理员和 PWA 入口不进入 App 路由。图表与报表页面按需分包。
 
 构建与插件装配由[发布专题](release-architecture.md#机制随包构建与签名候选)维护；不在页面内加载网络配置或浏览器替代存储。
 
-启动失败保留账本，可重试错误才开放重试；不可用主库的恢复由下述数据管理入口承接。主题或外观桥失败不阻断账本，不以卸载或重建数据库恢复启动。
+启动失败保留账本，可重试错误才开放重试；不可用主库的恢复由下述数据管理入口承接。
+
+本地服务的调用与错误处理见[调用边界](#机制本地调用与错误边界)，页面复用、键盘适配与外观桥见[页面适配与原生外观](#机制页面适配与原生外观)。
+
+### 机制：本地调用与错误边界
+
+App 的页面与本地服务共用本地 LedgerContracts 类型维持业务字段兼容；字典 API 与支出商品候选调用本地 DictionaryService/ProductService；收支 API 调用 EntryService，均不经过 HTTP。全部生产 API 由本地应用服务承接，不保留 HTTP 兼容入口。
+
+[LedgerContracts](../../app/src/domain/ledgerContracts.d.ts) 维护当前页面和应用服务实际使用的数据结构；金额、数量及时间继续遵守本地领域校验，不以 TypeScript 声明代替 SQLite 约束。原 OpenAPI 的 HTTP 路径、身份/管理员 DTO 和生成工具已移除。本地契约保留已有业务字段及精确字符串类型，类型调整须同步真实服务与消费方。
+
+localOperation 将未知存储错误包装为安全提示，保留内部原因。
+
+[本地调用边界](../../app/src/api) 只调用本机服务；[错误归一化](../../app/src/api/errors.ts)消费 LocalError、取消及运行失败，页面保留字段反馈、原因链与明确重试资格，不发身份或网络请求。
+
+### 机制：页面适配与原生外观
+
+原 UI 的 PageWorkspace、AppDrawer/AppDialog、CachedPageView、键盘可见视口及未保存作用域继续复用，样式与模板基线由设计契约保护。
+
+原页面模板和样式仍由 [DESIGN](../../DESIGN.md) 及基线摘要保护。
+
+候选定位把可见视口偏移与文档滚动换算到同一 DOMRect 坐标，不重复叠加键盘平移；短屏编辑差异受 DESIGN 的可逆基线限制。
+
+[LedgerAppearance](../../app/ios/App/App/LedgerAppearancePlugin.swift) 独立承接系统文字大小通知、状态栏文字和原生背景；背景由前端当前 `--color-background` token 传入，同步窗口、WebView、滚动容器及页面下层，避免手选主题与系统画布分离。前端共享入口先订阅再读取初态，拒绝迟到初态覆盖新通知，卸载释放监听。主题仍以原生 SQLite 偏好为源，不改写 UIKit 系统主题，桥失败不阻断账本。LedgerFiles 继续只负责原文件与生命周期职责，外观不复用草稿后台窗口。
+
+主题或外观桥失败不阻断账本，不以卸载或重建数据库恢复启动。
 
 ### 机制：原生数据连接与迁移
 
@@ -76,6 +94,8 @@ App 的页面与本地服务共用本地 LedgerContracts 类型维持业务字�
 
 #### 字典治理与商品合并
 
+八类字典的新增、改名、停用/恢复、分页搜索、同级排序、引用保护及商品合并已经接通。字典变更通知仅在事务提交后发布。
+
 [编号迁移 0002](../../app/src/data/migrations/0002_dictionary_governance.sql) 在 v1 上追加 product_details、daily_entry_template、product_merge_event、账目字典引用/名称快照和引用索引；不改写 v1。触发器约束字典种类、两级分类、停用/恢复顺序及引用类型，外键保护已引用项；商品改名只联动当前模板，不覆盖账目历史快照。管理页包含停用项，新录入候选仅含启用项，每次打开重新读取有界候选，历史停用值经 ID 回显，不混入新候选。名称显示值与 NFKC 唯一键共用原有文本规范化规则。排序在单一事务内由 SQLite 重排同级序列，不把整库拉入 JS。
 
 商品合并先读取预览，确认后将账目引用、模板冲突收敛、合并去向、事件及幂等回执在同一事务提交；账目金额/名称快照保持，行版本递增。模板冲突保留目标 ID，按最近使用时间、更新时间和 ID 选取内容；时间相同时，ID 沿用旧 Java UUID.compareTo 的两个有符号 64 位整数顺序；保留目标已有默认/最近值。源商品停用并标记去向，不再进入管理列表/候选，但保留名称唯一键和历史事件。链式合并更新当前去向，原事件不重写。同一对商品重试返回原回执；故障整体回滚。管理页刷新若发现当前页超出最后一页，在同一次可取消请求内最多补读一次有效末页，仅接纳当前代次结果，保持搜索与状态筛选。模板创建/选择/移除经 TemplateService 接通，和上述合并协调共用同一张表和队列；未根据旧版缺失字段猜测历史商品归属。
@@ -85,6 +105,8 @@ App 的页面与本地服务共用本地 LedgerContracts 类型维持业务字�
 [编号迁移 0003](../../app/src/data/migrations/0003_ledger_writes.sql) 追加收支量价、计算金额、收入名称、备注、更新时间和 payer_details；不修改 v1/v2 或重跑 seed，存量缺失字段保持 NULL。EntryService 统一校验精度/上限、Unicode 长度、上海业务日期及设备时间未来 5 分钟、启用字典与分类层级。金额/单价/数量以定点 INTEGER 存储并以字符串跨桥；量价计算与可手改实付独立保存。账目、商品/付款方最近值及规范化输入的幂等回执同事务提交，未知存储失败由 localOperation 安全封装，提交后才广播 ledger-changed。设备时钟的未来 5 分钟校验仅作用于首次执行，已提交回执不因时钟回拨被拒绝。首次执行和回放都在同一事务内检查结果是否仍有效：编辑回执对应的记录若已推进版本则返回 LEDGER_VERSION_CONFLICT，原回执保持不变；创建回执若已撤销则拒绝回放。编辑按 ID+预期版本条件写入；原表单继续提供保留输入重新确认/加载最新内容，操作 ID 同时绑定编辑版本。撤销需原创建回执、未编辑的有效记录、无模板引用且在 24 小时内；同一撤销可重试，创建回执保留，撤销后旧创建重试明确拒绝，不复活账目。撤销或编辑更换商品/付款方后回算原对象的最近值。撤销保护涵盖所有调整关联，实付编辑同时校验有效调整最低额。
 
 #### 草稿、偏好与模板
+
+运行期 Pinia 偏好和 useLedgerDraft 通过个人状态服务消费原生 SQLite，维持页面缓存与持久化状态；不使用浏览器持久化。
 
 [编号迁移 0005](../../app/src/data/migrations/0005_personal_state.sql) 追加按 datasetId/类型唯一的 ledger_draft，以及收入模板独立名称字段；只为真正缺失的偏好补默认，不重跑 seed。旧模板收入名称由已保存的展示名补齐，不依赖仍存在的来源。DDL、数据与迁移履历仍在原生命周期事务内提交或回滚；v1—v4 及其摘要不改写。
 

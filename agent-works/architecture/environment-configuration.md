@@ -15,7 +15,7 @@ App 配置位于 app/capacitor.config.ts，资源来自本包 dist，不配置�
 | [.nvmrc](../../.nvmrc)、[package.json](../../package.json) | Node/npm 精确版本与范围由配置锁定；命令解析已安装版本，不自动下载 |
 | `DEVELOPER_DIR` | 本次 Xcode 选择；本地允许明确安装路径，远端固定 Xcode 27.0 并核验 SDK，不改全局选择 |
 | `IOS_NATIVE_EVIDENCE`、`IOS_TOUCH_EVIDENCE` | 对应局部运行产生的 EVIDENCE 路径；完整验收仍核对来源、范围、时序及失败锁，不能以环境变量代替授权或成功证据 |
-| `config/ios-release.json` | 当前 App version/build、schema/备份格式配置；提交前 prepare，准备与同步见[版本机制](release-architecture.md#机制版本准备与占号)，已交付定义见[兼容基线](architecture-decisions.md#机制原生数据连接与迁移) |
+| `config/ios-release.json` | 当前 App version/build、schema/备份格式配置；仅在发布版本准备或版本配置同步时执行 prepare，普通提交不要求；操作见[版本机制](release-architecture.md#机制版本准备与占号)，已交付定义见[兼容基线](architecture-decisions.md#机制原生数据连接与迁移) |
 | `config/ios-simulator-performance.json` | 模拟器性能参考环境、分规模基线及回归上界；判据与失效规则见[容量复核](../testing/guide.md#ios-交互与容量复核) |
 | `config/ios-artifacts.json` | 本地缓存、会话、日志、候选及归档的保留参数；只管理已登记归属，操作与保护规则见[本地产物保留](../testing/guide.md#本地产物保留与自动清理) |
 | `.local/ios/` | App 缓存、合成测试数据与证据；不与旧 Web 私密资料共用 |
@@ -45,7 +45,7 @@ CI 规划消费 GITHUB_EVENT_PATH、GITHUB_EVENT_NAME、GITHUB_RUN_ID、GITHUB_R
 | `MYBILL_APP_ID` / `MYBILL_APP_NAME` | Xcode App 构建设置，默认 `com.mybill.offline` / `我的账单`；Capacity 构建显式传入独立 Bundle / 名称 | Capacity 两个测试 target 的构建前置和运行守卫只接受 `com.mybill.offline.capacity`，不放宽 NativeTests/DictionaryUITests 的模拟器守卫；显示名称用于区分验收 App |
 | `MYBILL_CAPACITY_CONTEXT` | 每次容量运行生成 JSON，经临时 xctestrun 传入：runId、mode、deviceId、count、sourceHash、artifactHash，页面/冷启动另绑定 datasetId | 最大 4096 字节，规模仅 10000/100000；测试核对 Bundle、环境和模拟器 UDID。device 模式仅供连接目标手机的可信 Mac；报告继续核对 Release、签名及完整采样，不接受模拟器代跑 |
 
-测试上下文配置不进入 Run/Archive 环境或正式 App 资源；App 身份/显示名构建设置除外，也不读取 `.local/web`。运行操作、耗时分类、系统期限及会话清理见[局部调试规范](../testing/guide.md#原生局部调试与完整验收)；分层缓存、安装和沙盒迁移机制见[安装归属与分层缓存](ci-verification.md#机制测试隔离与分层准备)，证据消费及失败约束见[结果封存与失败屏障](ci-verification.md#机制结果登记封存与失败屏障)；清单缺失负例及实际数据未写入判据见[工程检查](../testing/guide.md#工程检查)。
+测试上下文配置不进入 Run/Archive 环境或正式 App 资源；App 身份/显示名构建设置除外，也不读取 `.local/web`。运行操作及会话清理见[局部调试规范](../testing/guide.md#原生局部调试与完整验收)，耗时分类与系统期限见[任务时限与耗时分类](../testing/guide.md#任务时限与耗时分类)；分层缓存、安装和沙盒迁移机制见[安装归属与分层缓存](ci-verification.md#机制测试隔离与分层准备)，证据消费及失败约束见[结果封存与失败屏障](ci-verification.md#机制结果登记封存与失败屏障)；清单缺失负例及实际数据未写入判据见[工程检查](../testing/guide.md#工程检查)。
 
 本地维护登记在 `.local/ios/maintenance/`（`artifacts.json` 管理开发产物，`signature-renewals.json` 保存续签及回收关联，`installed-apps.json` 保存设备/App 最近经项目流程确认的成功安装绑定），人工反馈及签名安装记录在 `.local/ios/acceptance/`，验收候选在 `.local/ios/candidates/`，正式交付关联在 `.local/ios/deliveries/`；均不入 Git 或 App。远端 `Local evidence result` 消费经签名的最小验收元数据，不上传反馈原文、设备 UDID 或安装包。
 
