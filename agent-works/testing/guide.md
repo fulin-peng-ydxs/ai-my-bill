@@ -2,7 +2,7 @@
 
 本指南维护 App、原生专项、本地推送门禁和发布消费的检查入口及完成判据；CI 入口提供隔离执行与原件对账。
 
-参考：[项目与工具链入口](../../README.md#离线-ios-app-开发入口) · [CI 与验证工具机制](../architecture/ci-verification.md) · [环境及私密配置](../architecture/environment-configuration.md) · [系统与数据契约](../architecture/architecture-decisions.md) · [发布机制](../architecture/release-architecture.md)。页面改动同时读取 [DESIGN 响应式契约](../../DESIGN.md#8-responsive-behavior)。命令默认在仓库根目录执行。
+参考：[项目与工具链入口](../../README.md#离线-ios-app-开发入口) · [CI 与验证工具机制](../architecture/ci-verification.md) · [环境及私密配置](../architecture/environment-configuration.md) · [系统与数据契约](../architecture/architecture-decisions.md) · [发布机制](../architecture/release-architecture.md)。页面改动同时读取 [DESIGN 响应式契约](../../DESIGN.md#8-响应式行为)。命令默认在仓库根目录执行。
 
 ## 验证选择与完成条件
 

@@ -12,7 +12,7 @@ sources:
   tokens: app/src/styles/tokens.css
 ---
 
-# 我的账单 Design System
+# 我的账单设计系统
 
 > 本文是“我的账单”前端视觉、交互、响应式、组件复用和页面设计约束的长期事实源。实际代码和自动化测试是机器事实源，并与本文同步维护。
 
@@ -24,25 +24,25 @@ sources:
 
 界面沿用 [uiBaseline](app/src/app/uiBaseline.json) 的原模板与全局样式。已确认的 Unicode/输入法绑定及 iPhone 键盘适配采用可逆摘要检查，不豁免其他结构、样式或行为变化。业务和持久化机制见总体架构；本文登记当前页面的呈现与交互契约。前端使用 ECharts 与 Lucide Vue Next，不以通用 UI 框架覆盖这些契约。
 
-## 1. Visual Theme & Atmosphere
+## 1. 视觉主题与氛围
 
 “我的账单”是随手使用的个人收支工具，不是专业会计系统、营销页或数据炫技型仪表盘。视觉目标是让用户愿意每天打开、快速填完、放心核对，并能从报表自然追溯到原始账目和调整。
 
 界面采用轻盈的系统级工具界面语言：白天以近白画布、纯白工具卡、近黑文字和极细分隔线承载内容；夜晚参照微信的中性炭灰层次，以深灰画布和颜色相近的工具卡、控件承接相同结构，避免纯黑画布与卡片形成明显反差。Action Blue 是唯一操作强调色，只用于主按钮、当前导航、链接、焦点和选中态。收入固定使用红色体系、支出固定使用绿色体系；图表填充的业务强调色跨主题不变，文字前景色按主题保证可读性。
 
-Key Characteristics：
+主要特征：
 
 - 手机优先、单手可用，主要动作位于拇指易触区域。
 - 首屏直接承载业务任务，不做营销 hero，不用装饰性大标题抢占空间。
 - 金额、数量和单位形成稳定的视觉对齐关系，便于快速核对。
 - 信息密度适中；记账页克制，报表页逐层展开。
 - 白天与夜晚模式共享结构、间距和组件；夜晚模式使用深灰画布、柔和炭灰工具卡和亮蓝链接，不对业务色做主题映射。
-- 表面层级按 [§6](#6-depth--elevation)，焦点与选中反馈按 [§4.3.1](#431-焦点展开与选中)；不使用渐变 KPI 卡片、玻璃拟态堆叠或无意义大图标。
+- 表面层级按 [§6](#6-视觉层级)，焦点与选中反馈按 [§4.3.1](#431-焦点展开与选中)；不使用渐变 KPI 卡片、玻璃拟态堆叠或无意义大图标。
 - 动效服务操作反馈、层级进出、导航切换及局部内容变化；统一使用 [§4.7](#47-统一动效) 的机制，尊重 `prefers-reduced-motion`，不延迟业务操作。
 - 首屏不依赖联网字体、远程装饰图片或 CDN，保证离线随包可用；不把原型批注作为业务组件。
 - 个人页面先在 `360px` 和 `390px` 手机视口完成结构与交互验收；宽视口布局不得反向决定 iPhone 的信息顺序、操作入口或组件形态。
 
-## 2. Color Palette & Roles
+## 2. 色彩体系与角色
 
 ### 2.1 主题模式
 
@@ -109,7 +109,7 @@ Key Characteristics：
 
 同一维度在同一会话内保持颜色身份稳定；同一图中不超过六个直接色类，更多类别合并为“其他”或改用排行列表。
 
-## 3. Typography Rules
+## 3. 排版规则
 
 ### 3.1 字体事实
 
@@ -155,7 +155,7 @@ iOS 安装版通过共享 LedgerAppearance 桥实时接收系统 Dynamic Type；
 - 手机端商品名、收入名称及下钻上下文等主要业务内容必须自然换行，不得用省略号隐藏关键信息；已应用筛选条件按 AppliedFilterBar 契约单行省略并由对应字段编辑承接完整值。宽视口高密表格可单行省略并由详情承接完整内容。账单备注最多两行截断。
 - 状态、单位和时间与主字段形成清晰的主次关系，不靠低对比度隐藏。
 
-### 3.3 Spacing & Rhythm
+### 3.3 间距与节奏
 
 固定间距刻度使用 [tokens.css](app/src/styles/tokens.css) 的 `--space-xs`、`--space-sm`、`--space-md`、`--space-lg`、`--space-xl`、`--space-xxl`，数值只在该文件维护。控件内部图文间距仍允许既有 `6px` 局部例外，除此之外不得新增游离节奏作为通用值。
 
@@ -173,7 +173,7 @@ iOS 安装版通过共享 LedgerAppearance 桥实时接收系统 Dynamic Type；
 | 底部安全区 | 固定导航、保存栏和抽屉分别消费 `env(safe-area-inset-bottom)` |
 | 横屏左右安全区 | 页面边距分别取 `max(基础边距, env(safe-area-inset-left/right))` |
 
-## 4. Component Stylings
+## 4. 组件样式
 
 以下清单定位当前复用组件的职责与接入规则，较长契约在对应主题中维护。八类本地字典维护共享 `DictionaryToolbar`、`DictionaryItemList` 和 `DictionaryListFooter`，字典列表和历史筛选候选共享 `AppPagination`；请求代次与状态处理共享 `useLatestRequest`。个人字典成功变更通过统一字典事件通知候选组件刷新，取消不发出事件。共享入口及事实源见 [§4.1](#41-组件复用与事实源)。
 
@@ -183,7 +183,7 @@ iOS 安装版通过共享 LedgerAppearance 桥实时接收系统 Dynamic Type；
 
 - 主题、草稿、筛选和未保存内容的共享入口分别见[主题模式](#21-主题模式)、[页面缓存与恢复](#53-页面缓存与恢复)、[搜索与高级筛选](#434-搜索与高级筛选)及[四态反馈](#44-四态反馈)。
 - 搜索防抖复用 [useDebouncedQuery](app/src/composables/useDebouncedQuery.ts)，请求取消、代次和四态复用 [useLatestRequest](app/src/composables/useLatestRequest.ts)；明细分页与报表快照分别由 [useIncrementalLedgerQuery](app/src/composables/useIncrementalLedgerQuery.ts) 和 [useReportData](app/src/composables/useReportData.ts) 承接。未保存内容统一通过 [unsavedChanges](app/src/composables/unsavedChanges.ts) 登记和确认，关闭子表单只处理当前作用域，可能丢失内容的离开检查全部草稿；页面不另建同类交互底座。
-- 样式与主题由 [tokens.css](app/src/styles/tokens.css) 及共享样式维护；组件职责登记在下表，页面索引见[页面登记](#9-page-registry-index)，具体 props 与实现由代码及测试维护。
+- 样式与主题由 [tokens.css](app/src/styles/tokens.css) 及共享样式维护；组件职责登记在下表，页面索引见[页面登记](#9-页面登记索引)，具体 props 与实现由代码及测试维护。
 - 金额、日期、商品规范化和报表口径的领域入口见[系统架构](agent-works/architecture/architecture-decisions.md#机制业务写入与个人状态)及[报表机制](agent-works/architecture/architecture-decisions.md#机制报表查询与聚合)。
 - 数据合法值、字段白名单及算法由[本地契约](app/src/domain/ledgerContracts.d.ts)与[总体架构](agent-works/architecture/architecture-decisions.md)维护。
 
@@ -268,7 +268,7 @@ App 的 [designContract.spec.ts](app/src/app/designContract.spec.ts) 检查核�
 
 ### 4.3 按钮与输入
 
-常用组件的样式登记如下；颜色、字号、圆角和间距分别引用 [§2](#2-color-palette--roles)、[§3](#3-typography-rules)、[§6](#6-depth--elevation)，不省略组件消费关系。
+常用组件的样式登记如下；颜色、字号、圆角和间距分别引用 [§2](#2-色彩体系与角色)、[§3](#3-排版规则)、[§6](#6-视觉层级)，不省略组件消费关系。
 
 | 样式角色 | 共享入口 | 表面与形态 |
 | --- | --- | --- |
@@ -276,7 +276,7 @@ App 的 [designContract.spec.ts](app/src/app/designContract.spec.ts) 检查核�
 | 编辑输入 | `FormField` / `.select-control` | 通用表单使用内容表面、边框与控件圆角；票据内部使用连续表面的轻量控件，焦点边界仍可见；≤735px 为 44px、>735px 为 48px；报表分析工具使用 CompactSelect 的独立紧凑契约 |
 | 内容工具卡 | `.chart-panel` | 内容表面与边框 token；面板圆角；不使用装饰阴影 |
 | 金额摘要 | `MoneySummary` | 单一面板表面；两列摘要无竖向格线，奇数末项通栏并以名称/金额同行核对；字号见 [§3.2](#32-文字层级) |
-| 固定导航 | `BottomNavigation` | 磨砂固定层见 [§6](#6-depth--elevation)；高度与底部安全区共用 [§5.4](#54-滚动与安全区) 的计算 |
+| 固定导航 | `BottomNavigation` | 磨砂固定层见 [§6](#6-视觉层级)；高度与底部安全区共用 [§5.4](#54-滚动与安全区) 的计算 |
 
 - 按钮和链接统一使用 `touch-action: manipulation`，避免快速连续点按触发页面双击放大，保留捏合缩放。
 - 正式交互图标使用 Lucide，不用 emoji 或 Unicode 字符替代。
@@ -334,7 +334,7 @@ App 焦点视觉统一由 `app/src/styles/focus.css` 承接，尺寸和颜色消
 
 **`DictionaryFilterPicker`**：复用 ComboboxField 的候选浏览、主动搜索、收起与焦点交接；本地索引分页与层级过滤，允许停用项；搜索时只列匹配候选，清空关键词后恢复“不限”选项；已选 ID 独立回显，默认仅显示当前值，不常驻重复搜索框与说明，禁止首批候选冒充完整选项。
 
-**`AppliedFilterBar`**：报表和明细共享；范围/生命周期 tab 与筛选工具共用工具行，搜索独占其上方一行，条件摘要位于工具行下方，手机省去重复的可见“筛选条件”标题但保留可访问语义；条件在可用宽度内换行；字级见 [§3.2](#32-文字层级)，底板 32px，命中区遵循 [§8](#8-responsive-behavior)；长值单行省略并保留完整可访问名称，点击查看与修改；报表类型仅由 tab 表达，常驻搜索不在摘要重复；取消抽屉不得污染已应用条件或常驻搜索。
+**`AppliedFilterBar`**：报表和明细共享；范围/生命周期 tab 与筛选工具共用工具行，搜索独占其上方一行，条件摘要位于工具行下方，手机省去重复的可见“筛选条件”标题但保留可访问语义；条件在可用宽度内换行；字级见 [§3.2](#32-文字层级)，底板 32px，命中区遵循 [§8](#8-响应式行为)；长值单行省略并保留完整可访问名称，点击查看与修改；报表类型仅由 tab 表达，常驻搜索不在摘要重复；取消抽屉不得污染已应用条件或常驻搜索。
 
 ### 4.4 四态反馈
 
@@ -420,7 +420,7 @@ App 动效数值的唯一事实源为 `app/src/styles/tokens.css` 的 `--motion-
 - 系统减少动态效果偏好必须实时生效，CSS、脚本和图表共同取消位移、缩放、插值及大面积淡入，只保留必要状态变化，仍完成关闭及焦点收尾。数据集切换、页面失活和销毁不得为了退场保留旧数据集内容。
 - 动效变化按[焦点与动效验证](agent-works/testing/guide.md#焦点与动效)复测。
 
-## 5. Layout Principles
+## 5. 布局原则
 
 ### 5.1 页面原型
 
@@ -464,7 +464,7 @@ App 动效数值的唯一事实源为 `app/src/styles/tokens.css` 的 `--motion-
 
 **`PageHeading`**：按 [§3.2](#32-文字层级) 使用单一页面标题；“记一笔”页头先放日常支出/收入模板文字入口，再放选项管理图标按钮，共用 compact-action 的字级与命中区；其他页面可用图标承载导出，不叠加品牌栏、眉题和实现说明。
 
-**`PageWorkspace`**：标题、返回与筛选放入 header，弹层放入 overlays，不进入滚动正文；固定区与键盘布局见[手机结构](#52-手机结构)，flow/fill 与成长范围见[响应式规则](#8-responsive-behavior)。
+**`PageWorkspace`**：标题、返回与筛选放入 header，弹层放入 overlays，不进入滚动正文；固定区与键盘布局见[手机结构](#52-手机结构)，flow/fill 与成长范围见[响应式规则](#8-响应式行为)。
 
 **`AppDrawer`**：<1024px 从底部出现，≥1024px 从右侧出现；正文 flex 收缩并内部滚动，头尾不参与滚动；fill 与 PageWorkspace 共用正文成长契约，收支编辑由此接入共享票据适配，键盘期间回到 flow；账目编辑、调整表单及异步调整详情通过 fullHeight 从打开起保留完整可用高度，加载结果不改变滑入距离；短抽屉展开候选时为搜索和列表增高，并保留到抽屉关闭，避免收起候选时关闭按钮移位；不能裁成一条；高度与底部偏移消费共享可见视口，避让键盘及输入工具栏。
 
@@ -478,7 +478,7 @@ CachedPageView 的缓存以数据集隔离并有上限，各页面拥有独立�
 ### 5.4 滚动与安全区
 
 - 每个页面最多一个主滚动容器；图表横向滑动、选择器菜单和抽屉正文属于明确局部例外。
-- PageWorkspace 的活动正文提供可访问名称与键盘滚动入口；滚动后代按 [§8](#8-responsive-behavior) 的 fill 契约消费 workspace-body-fill / workspace-grow。
+- PageWorkspace 的活动正文提供可访问名称与键盘滚动入口；滚动后代按 [§8](#8-响应式行为) 的 fill 契约消费 workspace-body-fill / workspace-grow。
 - PageWorkspace 正文到 ScrollRegion 的 flex/grid 滚动链保留 `min-height: 0`；ScrollRegion 的 frame/body、page-scroll-region 及 workspace-grow 保留 `min-width: 0`，避免固有尺寸撑开正文或挤出固定导航与动作区。抽屉和弹窗正文复用同一 ScrollRegion 尺寸边界。
 - 根页面关闭纵向边界弹性拖动与双击误放大；正常正文滚动、原生输入及主动捏合缩放保留，编辑字号至少 16px，不通过禁止全部缩放掩盖聚焦问题。
 - 正文、抽屉和弹窗统一保留系统惯性与局部边界缓冲，使用共享 ScrollRegion 的 `overscroll-behavior-y: contain` 阻止滚动传递。根页面仍为 `none`，应用外壳限定视口并裁切溢出；到顶/到底时只允许正文内部缓冲，筛选栏、底部导航和操作栏不得随之移动。不用 JavaScript 模拟惯性或拦截触摸滚动。
@@ -486,7 +486,7 @@ CachedPageView 的缓存以数据集隔离并有上限，各页面拥有独立�
 - iOS 顶部、底部、左侧和右侧安全区必须进入页面外壳、底部导航、固定操作栏和全屏抽屉计算；横屏时不得只处理底部安全区。
 - 安装版 App 在应用根部保留跟随主题的顶部固定背景，供 iOS 状态栏采样，避免系统模糊覆盖页头；该背景仅覆盖顶部安全区（最小为小间距），不参与布局、不接收触摸，且不随路由或弹层开关卸载。
 
-## 6. Depth & Elevation
+## 6. 视觉层级
 
 层级以表面、边框、留白和磨砂固定层表达：
 
@@ -509,13 +509,13 @@ CachedPageView 的缓存以数据集隔离并有上限，各页面拥有独立�
 
 ## 7. 页面合规判定
 
-本项目页面使用 [§5.1](#51-页面原型) 的原型和[页面登记](#9-page-registry-index)，明暗主题共用布局与业务结构。以下边界适用于票据、筛选及弹层：
+本项目页面使用 [§5.1](#51-页面原型) 的原型和[页面登记](#9-页面登记索引)，明暗主题共用布局与业务结构。以下边界适用于票据、筛选及弹层：
 
-- EntryReceipt 的新增、编辑抽屉及 CachedPageView 隐藏后返回的使用点，共用 [§3](#3-typography-rules) 的角色字号与对齐。
+- EntryReceipt 的新增、编辑抽屉及 CachedPageView 隐藏后返回的使用点，共用 [§3](#3-排版规则) 的角色字号与对齐。
 - 票据的关联短字段、长名称与展开补充项保持所属任务层级；AppliedFilterBar 的多项条件不得被工具入口挤成窄列；短抽屉和低可见高度下，候选搜索、完整候选行及动作保持可达；卡片底边不得包裹固定操作或在按钮与导航之间制造窄框。
 票据、候选、筛选及固定动作区的复测入口见[页面复测](agent-works/testing/guide.md#页面复测方式与选择)。
 
-## 8. Responsive Behavior
+## 8. 响应式行为
 
 App 仅支持 iPhone。以下保留原样式的宽度断点，用于 iPhone 横竖屏与布局初筛；宽视口规则继续保护原布局，不构成 iPad、Mac 或桌面产品的支持及验收声明。设备矩阵按[设备选择](agent-works/testing/guide.md#离线-app-设备选择)执行：
 
@@ -555,7 +555,7 @@ App 仅支持 iPhone。以下保留原样式的宽度断点，用于 iPhone 横�
 - 横竖屏切换、浏览器工具栏收缩和虚拟键盘弹出不得丢失草稿或遮挡保存入口。
 - 减少动态效果统一按 [§4.7](#47-统一动效)处理。
 
-## 9. Page Registry Index
+## 9. 页面登记索引
 
 该表是当前六个个人页面的轻量索引；业务机制见[总体架构](agent-works/architecture/architecture-decisions.md)。[页面注册表](app/src/app/pageRegistry.ts)维护 `pageKey`、路径、导航归属、页面原型和必备状态，本表须与注册表及路由保持一致。路由与页面可达性由代码维护；新增或删除页面必须同步本表，不将登记发展为运行时可配置布局平台。
 
@@ -576,7 +576,7 @@ App 仅支持 iPhone。以下保留原样式的宽度断点，用于 iPhone 横�
 
 ### 稳定实现与交互边界
 
-页面入口由[页面登记](#9-page-registry-index)定位，组件职责以[组件清单](#42-核心目标组件清单)为准，布局按[手机结构](#52-手机结构)执行。字典合并的目标搜索、影响预览及危险确认沿用原管理弹层；回收站仅提供恢复和永久清理，不混入普通编辑动作。
+页面入口由[页面登记](#9-页面登记索引)定位，组件职责以[组件清单](#42-核心目标组件清单)为准，布局按[手机结构](#52-手机结构)执行。字典合并的目标搜索、影响预览及危险确认沿用原管理弹层；回收站仅提供恢复和永久清理，不混入普通编辑动作。
 
 ### iPhone 安装与页面状态
 
