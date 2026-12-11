@@ -170,7 +170,7 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 
 ## 业务依据与历史追溯
 
-判断业务要求时先追溯已确认依据，再核对后续变更；不能以当前实现缺失取消有效要求。
+当前业务范围由初始基线、离线决定及后续用户确认共同确定。
 
 - [初始需求](agent-works/initial-development/requirement.md)及[需求闭环](agent-works/initial-development/requirement-closure.md)保留原业务范围、编号和确认依据，属于已归档基线。
 - [离线改造计划](agent-works/offline-ios-app/plan.md)记录仅 iPhone、无账号和服务端、不迁移旧数据等范围变更及 D01—D07 决定；[前置技术指引](agent-works/offline-ios-app/pre-development-technical-guide.md)保留原文，须结合已确认路线及后续变更使用。

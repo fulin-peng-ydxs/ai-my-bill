@@ -14,7 +14,7 @@ App 配置位于 app/capacitor.config.ts，资源来自本包 dist，不配置�
 | --- | --- |
 | [.nvmrc](../../.nvmrc)、[package.json](../../package.json) | Node/npm 精确版本与范围由配置锁定；命令解析已安装版本，不自动下载 |
 | `DEVELOPER_DIR` | 本次 Xcode 选择；本地允许明确安装路径，远端固定 Xcode 27.0 并核验 SDK，不改全局选择 |
-| `IOS_NATIVE_EVIDENCE`、`IOS_TOUCH_EVIDENCE` | 对应局部运行产生的 EVIDENCE 路径；完整验收仍核对来源、范围、时序及失败锁，不能以环境变量代替授权或成功证据 |
+| `IOS_NATIVE_EVIDENCE`、`IOS_TOUCH_EVIDENCE` | 对应局部运行产生的 EVIDENCE 路径；完整验收核对该路径原件的来源、范围、时序及失败锁 |
 | `config/ios-release.json` | 当前 App version/build、schema/备份格式配置；仅在发布版本准备或版本配置同步时执行 prepare，普通提交不要求；操作见[版本机制](release-architecture.md#机制版本准备与占号)，已交付定义见[兼容基线](architecture-decisions.md#机制原生数据连接与迁移) |
 | `config/ios-simulator-performance.json` | 模拟器性能参考环境、分规模基线及回归上界；判据与失效规则见[容量复核](../testing/guide.md#ios-交互与容量复核) |
 | `config/ios-artifacts.json` | 本地缓存、会话、日志、候选及归档的保留参数；只管理已登记归属，操作与保护规则见[本地产物保留](../testing/guide.md#本地产物保留与自动清理) |

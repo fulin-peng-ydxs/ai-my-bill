@@ -4,7 +4,7 @@
 
 本文件约束整个仓库；子目录如新增 AGENTS.md，按就近且更具体规则执行。
 
-- 业务以已确认需求及用户后续变更为准，不以当前实现缺失取消有效需求；依据及归档使用边界见[业务追溯入口](README.md#业务依据与历史追溯)。
+- 业务基线、离线范围变更及归档使用边界见[业务追溯入口](README.md#业务依据与历史追溯)。
 - UI 任务读取 [DESIGN.md](DESIGN.md) 的相关契约。本地数据契约由 [ledgerContracts.d.ts](app/src/domain/ledgerContracts.d.ts) 与真实服务共同维护。
 - 当前实现机制见[文档导航](README.md#代码入口与文档导航)，变量与加载规则见[环境架构](agent-works/architecture/environment-configuration.md)。
 - [README](README.md)维护使用入口与文档职责；CLAUDE 只链接本文件，不重复规则。
@@ -31,18 +31,18 @@
 
 - Node.js 24 LTS、Vue 3、Vite、TypeScript、Pinia、Vue Router；Capacitor、原生 SQLite 与 Xcode。具体版本以仓库配置为准。
 - App 使用 Capacitor 与原生 SQLite，仅声明 iPhone、最低 iOS 27.0；随包运行，不配置远程入口，不用 Web/WASM/IndexedDB 替代原生账本。迁移保持原有页面布局、导航、组件与交互，围绕同一界面做必要 iPhone 适配。
-- 一期不引入 Redis、消息队列、微服务、地图服务、账户余额或转账能力。新增技术方案或未明确的业务规则先形成可评估选项。
+- 一期不引入 Redis、消息队列、微服务、地图服务、账户余额或转账能力。
 - 金额/数量用十进制精确类型，禁止二进制浮点处理业务金额；业务时间统一 Asia/Shanghai。
-- 本地错误包含 code、message、字段错误、traceId 与 retryable；页面不得展示 SQL、堆栈或凭据。数据/错误契约变更同步真实服务、类型及调用者。
-- App 后台任务必须幂等并明确作用域。
+- 本地错误由 [LocalError](app/src/domain/localError.ts) 定义，包含 code、message、字段错误、traceId 与 retryable；页面通过[错误归一化](app/src/api/errors.ts)消费。
+- 前后台任务的时钟保护、数据集及 generation 隔离见[生命周期机制](agent-works/architecture/architecture-decisions.md#机制调整回收站与前后台)。
 - 页面变更按 DESIGN 维护页面、组件登记及响应式契约；导出、恢复与清空按[数据管理机制](agent-works/architecture/architecture-decisions.md#机制备份快照与数据集切换)保持文件补偿及数据集隔离。
-- secret、签名私钥、备份密码和真实数据不进入 Git、安装包或日志；生产包不得包含探针或测试写入口。
+- 生产包不得包含探针或测试写入口；本机签名与私密材料的位置见[环境配置](agent-works/architecture/environment-configuration.md)。
 
 ## 开发与验证
 
 运行、工具链及签名安装命令见 [README](README.md)。改动按[开发验证规范](agent-works/testing/guide.md)选择检查；任务时限与耗时告警按[任务时限与耗时分类](agent-works/testing/guide.md#任务时限与耗时分类)执行，失败处置与复验按[失败处理](agent-works/testing/guide.md#失败处理与复验资格)执行。
 
-验证同时按改动风险与当前动作选择：开发先局部，PR 消费必需专项，维护发布使用 `release`，首次交付或明确的集中复核才用 `final`。归档只消费已合并 PR 的真实双门禁，不隐式构建、安装或重跑验收；本地相关新失败仍须以真实修复结果解除。结果复用与失败隔离按[统一验证入口](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)执行。历史兼容、专项新增和范围调整统一遵守[验证机制维护约束](agent-works/testing/guide.md#验证机制维护约束)，机制变更须审查必要性及执行成本，不以测试绿灯替代判断。
+开发先局部，PR 消费必需专项，维护发布使用 `release`，首次交付或明确的集中复核才用 `final`。归档只消费已合并 PR 的真实双门禁，不隐式构建、安装或重跑验收；本地相关新失败仍须以真实修复结果解除。结果复用与失败隔离按[统一验证入口](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)执行。历史兼容、专项新增和范围调整统一遵守[验证机制维护约束](agent-works/testing/guide.md#验证机制维护约束)。
 
 日常优先使用独立 iPhone 模拟器。生产改动推送前须取得对应候选的人工真机验收通过，由远端可信工作流核验；触发、豁免及结论复用统一按[设备选择](agent-works/testing/guide.md#离线-app-设备选择)执行。
 
