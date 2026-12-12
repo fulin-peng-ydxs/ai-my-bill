@@ -11,15 +11,10 @@
 
 ## 代码与文档定位
 
-| 位置 | 职责/修改边界 |
-|---|---|
-| app/src、app/ios | 离线 iPhone 页面、本地业务/数据管理、原生 SQLite 与 Xcode 工程；当前机制见总体架构 |
-| app/native-tests、app/test-support、app/ios/App/NativeTests、app/ios/App/UITests | Node SQLite 辅助、共享数据场景、hosted XCTest 探针及外部 XCUITest；测试资源不进入生产 App |
-| scripts、config/ios-ci.json、.github/workflows | 本地工具、套件登记、常规检查与可信回执 |
-| agent-works | architecture 放当前技术事实，testing 放验证规范 |
-| .local、node_modules、app/dist、app/.native-test、app/ios/App/CapApp-SPM | 本机私密数据、依赖和生成产物，不提交；SPM 生成适配通过脚本维护，Package.resolved 提交锁定 |
+目录职责见 [README 导航](README.md#代码入口与文档导航)。修改时遵守以下边界。
 
-文档职责见 [README 导航](README.md#代码入口与文档导航)。
+- `app/native-tests`、`app/test-support`、原生 NativeTests 和 UITests 的测试资源不进入生产 App。
+- `.local`、`node_modules`、`app/dist`、`app/.native-test`、`app/ios/App/CapApp-SPM` 下的私密资料、依赖及生成物不提交。SPM 生成适配通过脚本维护，提交 Package.resolved 锁定依赖。
 
 未获用户明确要求，不新建或追加需求、计划、验收、自审或过程文档；这不影响 README、架构、DESIGN 和本地契约的事实维护。
 
@@ -43,7 +38,7 @@
 
 运行、工具链及签名安装命令见 [README](README.md)。改动按[开发验证规范](agent-works/testing/guide.md)选择检查；任务时限与耗时告警按[任务时限与耗时分类](agent-works/testing/guide.md#任务时限与耗时分类)执行，失败处置与复验按[失败处理](agent-works/testing/guide.md#失败处理与复验资格)执行。
 
-开发先局部，PR 消费必需专项，维护发布使用 `release`，首次交付或明确的集中复核才用 `final`。归档只消费已合并 PR 的真实双门禁，不隐式构建、安装或重跑验收；本地相关新失败仍须以真实修复结果解除。结果复用与失败隔离按[统一验证入口](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)执行。历史兼容、专项新增和范围调整统一遵守[验证机制维护约束](agent-works/testing/guide.md#验证机制维护约束)。
+开发先局部，PR 消费必需专项。维护发布默认用 `release`，`final` 的适用条件见[发布范围选择](agent-works/testing/guide.md#发布范围选择)。归档须核验已合并 PR 的真实双门禁，不隐式构建、安装或重跑验收。按[补验材料](agent-works/testing/guide.md#结果复用与补验材料)和[发布消费](agent-works/testing/guide.md#结果汇总与发布消费)处理结果复用及相关新失败。历史兼容、专项新增和范围调整遵守[验证机制维护约束](agent-works/testing/guide.md#验证机制维护约束)。
 
 日常优先使用独立 iPhone 模拟器。生产改动推送前须取得对应候选的人工真机验收通过，由远端可信工作流核验；触发、豁免及结论复用统一按[设备选择](agent-works/testing/guide.md#离线-app-设备选择)执行。
 

@@ -36,11 +36,11 @@ sources:
 - 首屏直接承载业务任务，不做营销 hero，不用装饰性大标题抢占空间。
 - 金额、数量和单位形成稳定的视觉对齐关系，便于快速核对。
 - 信息密度适中；记账页克制，报表页逐层展开。
-- 白天与夜晚模式共享结构、间距和组件；夜晚模式使用深灰画布、柔和炭灰工具卡和亮蓝链接，不对业务色做主题映射。
+- 白天与夜晚模式共享结构、间距和组件；夜晚模式使用深灰画布、柔和炭灰工具卡和亮蓝链接，收支强调色固定，文字前景随主题调整，见[语义色表](#22-语义色表)。
 - 表面层级按 [§6](#6-视觉层级)，焦点与选中反馈按 [§4.3.1](#431-焦点展开与选中)；不使用渐变 KPI 卡片、玻璃拟态堆叠或无意义大图标。
 - 动效服务操作反馈、层级进出、导航切换及局部内容变化；统一使用 [§4.7](#47-统一动效) 的机制，尊重 `prefers-reduced-motion`，不延迟业务操作。
 - 首屏不依赖联网字体、远程装饰图片或 CDN，保证离线随包可用；不把原型批注作为业务组件。
-- 个人页面先在 `360px` 和 `390px` 手机视口完成结构与交互验收；宽视口布局不得反向决定 iPhone 的信息顺序、操作入口或组件形态。
+- 个人页面优先保证 [360px 和 390px 手机布局](#8-响应式行为)的结构与交互，宽视口布局不得反向决定 iPhone 的信息顺序、操作入口或组件形态。
 
 ## 2. 色彩体系与角色
 
@@ -51,7 +51,7 @@ sources:
 - 默认 `system`，跟随操作系统。
 - 用户可在“我的”中明确选择跟随系统、白天或夜晚。
 - App 的主题由同一运行期 theme store 管理：先按系统主题初始化，首个 Vue 帧前等待原生 SQLite 偏好恢复，再应用用户选择；不建立第二套主题持久化。读取失败沿用系统主题并保留原重试入口，禁止业务首屏先闪现错误模式再切换。
-- 原生状态栏、表单控件、图表 Canvas 和弹层遮罩必须同步主题。
+- 原生状态栏、表单控件、[报表图表](#46-报表与图表) 和弹层遮罩必须同步主题。
 - 手选明暗同时更新原生状态栏文字及顶部安全区背景；原生画布与滚动容器读取同一背景 token。系统模式读取真实系统主题，不能反向覆盖系统外观。
 
 ### 2.2 语义色表
@@ -252,20 +252,20 @@ iOS 安装版通过共享 LedgerAppearance 桥实时接收系统 Dynamic Type；
 | `AppDialog` | 确认、短说明和短表单 | 确认仅在弹窗打开、条件满足且空闲时触发。删除、停用、少字段编辑及范围对比说明；不可承载复杂长流程；高度与上下偏移消费共享可见视口，弹窗在键盘上方居中、正文内部滚动；禁止继承原生百分比高度造成内容塌缩 |
 | `AppDrawer` | 管理导航、筛选、字典编辑、账单详情 | 管理、筛选与详情的空间及高度规则见[弹层组件](#521-外壳与弹层组件)。 |
 | `AppTransition` / `AppOverlayContent` | 普通显隐预设与弹层退场内容保留 | 使用 [§4.7](#47-统一动效) 的统一效果；不复制 DOM、不持久化快照、不接管业务状态 |
-| `AppToast` | 短暂动作反馈和撤销 | 顶层反馈、自动结束与暂停条件见[动作反馈](#441-动作与降级反馈)。 |
+| `AppToast` | 短暂动作反馈和撤销 | 顶层反馈、自动关闭与离页清理见[动作反馈](#441-动作与降级反馈)。 |
 <!-- component-registry:end -->
 
 App 的 [designContract.spec.ts](app/src/app/designContract.spec.ts) 检查核心组件真实导入/渲染与本表登记、全部 App SFC 的私有色声明、页面与路由登记，并保护 [uiBaseline](app/src/app/uiBaseline.json) 中的原模板和全局样式。具体检查集合由测试维护；新增或退役时同步登记及检查，呈现仍须实测。
 
-以下按当前页面整理共享组件的消费入口；组件完整契约见[组件清单](#42-核心目标组件清单)，跨页状态和布局不在索引重复定义。
+页面与主要组件的对应关系见[页面登记](#9-页面登记索引)。以下仅说明各页面组合使用组件时的差异。
 
-| 页面 | 共享消费与场景差异 |
+| 页面 | 组合与交互差异 |
 |---|---|
-| 记一笔 | 收支共用 EntryReceipt、AmountField、FormField、FormSection、FormDisclosure、FundingChannelPicker、EntrySaveBar、SavedEntrySummary 与 AppToast；支出另用商品/地点组件，收入使用最近名称、付款方快捷新增和收入专属连续录入。日常模板通过 DailyEntryPicker 组合 AppDrawer、EntryTypeSwitch、AppStateBlock，两类表单共用 DailyTemplateFallbackNotice；草稿、偏好和模板的数据规则见[个人状态机制](agent-works/architecture/architecture-decisions.md#草稿偏好与模板) |
-| 报表 | ChartPanel、TimeTrendPanel、ReportDimensionPanel 共用 useReportChart 的 ECharts SVG；图表生命周期、主题与动效按[报表与图表](#46-报表与图表)；九类支出、五类收入共享排行/空态/截断及键盘与触摸下钻 |
-| 明细 | GlobalLedgerSearch、AppliedFilterBar、FilterSheet、SegmentedControl、LedgerContextActions、LedgerListItem、IncrementalLedgerList、AppDrawer、AppStateBlock 与 AppToast；支出编辑显示累计调整下限及 paidAmount 原位错误。页头 DataExportAction 与“我的”数据设置共用任务/取消/保存反馈和原生“文件”，图标交互见[按钮与输入](#43-按钮与输入)。回收站行显示剩余天数和关联清理影响，删除 toast 提供即时恢复，永久清理经 AppDialog 二次确认 |
-| 我的 | PageWorkspace、ScrollRegion、SettingsGroup、SettingsDisclosureList、AppDrawer；DataExportAction 在设置使用整行披露。DataManagementActions 与全局 LedgerRecoveryDialog 共用恢复底座，正常设置与启动错误使用同一面板；快照列表消费 settings-disclosure-list，组合 AppDialog、FormField 及错误/状态提示，交互见[iPhone 安装与页面状态](#iphone-安装与页面状态) |
-| 个人字典索引与详情 | PageWorkspace、ScrollRegion、DictionaryIndexPanel；八类维护共用 DictionaryToolbar、DictionaryItemList、DictionaryListFooter、四态及候选浮层。初始化与用户修改保护见[默认清单机制](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移) |
+| 记一笔 | 支出使用商品和地点组件，收入支持最近名称、付款方快捷新增和连续录入。DailyEntryPicker 在 AppDrawer 中组合 EntryTypeSwitch 和 AppStateBlock，两类表单共用 DailyTemplateFallbackNotice。数据规则见[个人状态机制](agent-works/architecture/architecture-decisions.md#草稿偏好与模板) |
+| 报表 | 九类支出、五类收入共享排行、空态、截断及键盘与触摸下钻。渲染规则见[报表与图表](#46-报表与图表) |
+| 明细 | 支出编辑显示累计调整下限及 paidAmount 原位错误。页头导出与“我的”共用任务、取消、保存反馈和原生“文件”，图标交互见[按钮与输入](#43-按钮与输入)。回收站行显示剩余天数和关联清理影响，删除提示提供即时恢复，永久清理经 AppDialog 二次确认 |
+| 我的 | 导出使用整行披露。正常设置与启动错误共用恢复面板，快照列表消费 settings-disclosure-list，组合 AppDialog、FormField 和状态提示，见[iPhone 安装与页面状态](#iphone-安装与页面状态) |
+| 个人字典 | 索引与详情共享页面外壳，八类维护共用列表、工具栏、页尾、四态及候选浮层。初始化与用户修改保护见[默认清单机制](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移) |
 
 ### 4.3 按钮与输入
 
@@ -353,7 +353,7 @@ App 焦点视觉统一由 `app/src/styles/focus.css` 承接，尺寸和颜色消
 - [表单与操作状态](app/src/composables/useFormState.ts)区分整体有效性（valid）和各字段的完成编辑状态（touched）。完整校验实时决定能否保存。初始空表、未操作的必填项、输入中的小数和刚选择的自定义日期范围保持安静。禁止以第一个缺失字段作为全表提示。
 - 输入框失焦、选择完成或明确清除选项后，仅提示该字段的问题。继续输入时撤下该字段的旧错误。数值明确超过上限、合法量价的乘积超限、起止日期齐全且倒序时立即提示。量价不完整或无效时计算额显示占位，暂停差额比较。错误文字、展开区域与无障碍无效标记保持一致。超过数值上限时提示具体上限，即使小数位数也超限仍优先提示上限。
 - 只有操作实际开始才记录已提交（submitted），执行中（submitting）拦截重复触发。失败保留输入及本次返回的字段错误，允许修正或重试。冲突后保留输入时按最新约束立即展示当前错误。字典名称和父分类各自显示字段错误，操作失败在编辑弹窗中独立提示。切换记录、套用模板、恢复草稿、清理和保存成功后重置旧交互状态。保存并继续只保留业务规定的字段。
-- [页面通知](app/src/composables/useFeedback.ts)由 AppToast 统一计时。同文案再次触发也重新计满 2 秒。字段错误随对应字段更改、重试或重置清除，区域阻断错误保留处理入口，危险确认等待明确选择。
+- [页面通知](app/src/composables/useFeedback.ts)由 AppToast 统一计时，见[动作反馈](#441-动作与降级反馈)。字段错误随对应字段更改、重试或重置清除，区域阻断错误保留处理入口，危险确认等待明确选择。
 
 ### 4.4 四态反馈
 
@@ -384,7 +384,7 @@ App 焦点视觉统一由 `app/src/styles/focus.css` 承接，尺寸和颜色消
 
 **`DraftBackupNotice`**：在页面标题旁显示橙色的紧凑“草稿未备份”入口，窄屏保留警告图标及完整可访问名称，停用的缓存表单不占用标题行；点击通过 AppDialog 说明刷新/关闭后可能无法恢复，允许恢复的失败提供重试备份，不自动提交账目，不展示实现术语。
 
-**`AppToast`**：在顶部安全区内居中显示，有原生弹层时进入当前顶层且不抢焦点，父子层切换时反馈仍可见；成功和错误提示均在 2 秒后自动关闭，可提前手动关闭。后续通知重新计时，离页清理旧提示。影响区域可用性的失败保留页内错误态，保存摘要的撤销操作独立于提示。
+**`AppToast`**：在顶部安全区内居中显示，有原生弹层时进入当前顶层且不抢焦点，父子层切换时反馈仍可见；成功和错误提示均在 2 秒后自动关闭，可提前手动关闭。后续通知即使同文案也重新计满 2 秒，离页清理旧提示。影响区域可用性的失败保留页内错误态，保存摘要的撤销操作独立于提示。
 
 ### 4.5 列表与宽度适配
 
@@ -408,7 +408,7 @@ App 焦点视觉统一由 `app/src/styles/focus.css` 承接，尺寸和颜色消
 - 紧凑视口的指标下钻采用连续信息行，左侧名称、右侧金额与条数/明细入口，右侧上下对齐，不嵌套指标卡；排行保留名称左侧、金额右侧，辅助行不扩大主字号，触摸高度至少 44px。
 - 报表卡片、排行与趋势固定读数的金额复用 `money-income` / `money-expense` 文字色；退款/报销冲减沿用收入色，结余、条数与百分比保持中性。操作控件和名称仍使用操作色或正文色，概览卡片同时展示收支名称与正负号。
 - `useReportChart` 在容器具有非零宽高后创建图表，并承接尺寸变化与隐藏后返回的 resize。
-- `ChartPanel`、`TimeTrendPanel` 与 `ReportDimensionPanel` 必须复用 `useReportChart`，渲染时读取语义 token，并在主题版本变化后更新图表，不维护独立明暗 fallback 色板。尺寸监听将连续缩放合并到下一帧，停用、宿主替换或卸载时取消待执行更新，避免观察器通知阶段写回 SVG 引发同帧循环。报表 Grid 子项和图表宿主必须允许 `min-width: 0` 收缩，ECharts 的既有宽度不得把窄屏页面撑出横向滚动。
+- `ChartPanel`、`TimeTrendPanel` 与 `ReportDimensionPanel` 必须复用 [useReportChart](app/src/composables/useReportChart.ts) 的 ECharts SVG 渲染，渲染时读取语义 token，并在主题版本变化后更新图表，不维护独立明暗 fallback 色板。尺寸监听将连续缩放合并到下一帧，停用、宿主替换或卸载时取消待执行更新，避免观察器通知阶段写回 SVG 引发同帧循环。报表 Grid 子项和图表宿主必须允许 `min-width: 0` 收缩，ECharts 的既有宽度不得把窄屏页面撑出横向滚动。
 - 图表动效消费 [§4.7](#47-统一动效) 的共享策略，首次有效展示与数据变化可短过渡；时间趋势两条线直接完整呈现，避免 SVG 入场裁剪在 WebKit 首次切换时只显示点；主题、尺寸和缓存返回不重复开场，减少动态模式关闭插值。
 
 #### 4.6.1 查看方式与时间趋势
@@ -430,7 +430,7 @@ App 动效数值的唯一事实源为 `app/src/styles/tokens.css` 的 `--motion-
 | 抽屉与确认 | AppDrawer 沿现有响应式方向进出，AppDialog 轻缩放和淡入；面板与遮罩共用 motion-enter/motion-exit 时长和对应缓动，避免不同弹层节奏分叉。关闭前先执行 busy/未保存保护，允许后保留正文至退场完成；期间不可重复操作或点击穿透，结束后恢复有效焦点 |
 | 候选 | AnchoredDropdown 轻移并淡入、短淡出；定位独立于动画，退场候选不可交互，不延迟选值与新字段焦点交接 |
 | 折叠与说明 | FormDisclosure、AppStatusNotice 保留原生 details/summary 语义；小范围高度过渡与箭头旋转，长内容、校验错误或键盘活跃时即时处理 |
-| 状态与反馈 | AppStateBlock 的非加载、非权限状态轻淡入，AppToast 顶部轻移淡入；阅读、暂停、撤销及错误保留策略不由动画时长决定 |
+| 状态与反馈 | AppStateBlock 的非加载、非权限状态轻淡入，AppToast 顶部轻移淡入；提示计时、离页清理、撤销及错误保留策略不由动画时长决定 |
 | 列表与图表 | 小列表单条增删与短列表重排可过渡；批量替换、增量加载和长列表不逐行播放。图表策略在 useReportChart 集中处理，不在三个图表中复制系统偏好与时长 |
 
 - 大面积效果只动画化 opacity/transform；高度插值仅限局部短折叠，不动画化外壳可见高度、安全区、软键盘偏移、模糊或阴影。拖动位移与重排过渡不得同时控制同一元素。
@@ -552,7 +552,7 @@ App 仅支持 iPhone。以下保留原样式的宽度断点，用于 iPhone 横�
 
 关键验证视口：
 
-以下视口用于布局初筛，按改动选择相关视口；断点变化检查边界两侧，不要求每次执行全部视口或真实平板/桌面验收。复测方式、设备选择与证据边界见[开发验证规范](agent-works/testing/guide.md#页面复测方式与选择)。
+个人页面建立结构与交互基线时先检查 360px 和 390px。日常按改动选取下列初筛视口，断点变化检查边界两侧。实际页面观察和完整设备矩阵的触发条件见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。
 
 | 视口 | 核心规则 |
 | --- | --- |
@@ -588,7 +588,7 @@ App 仅支持 iPhone。以下保留原样式的宽度断点，用于 iPhone 横�
 | `ledger-entry` | 记一笔 | `quick-entry` | 选择日常模板或手动填报收支，页头可清理当前表单 | `EntryReceipt` / `AmountField` / `EntryTypeSwitch` / `DailyEntryPicker` / `ProductCombobox` / `NameSuggestionCombobox` / `DictionaryCombobox` / `FundingChannelPicker` / `FormSection` / `FormDisclosure` / `SavedEntrySummary` / `EntrySaveBar` / `AppToast` |
 | `reports` | 收支报表 | `dashboard` | 分析收支、调整、时间趋势、收支多维与质量线索并下钻 | `GlobalLedgerSearch` / `MoneySummary` / `ChartPanel` / `TimeTrendPanel` / `ReportDimensionPanel` / `DictionaryFilterPicker` / `FilterSheet` |
 | `bill-details` | 收支明细 | `list` | 查询和纠正支出、收入及调整 | `GlobalLedgerSearch` / `LedgerListItem` / `LedgerContextActions` / `IncrementalLedgerList` / `DictionaryFilterPicker` / `FilterSheet` / `AppDrawer` |
-| `profile-settings` | 我的 | `settings` | 从单一“管理个人字典”入口进入八类维护，管理偏好和个人数据；App 增加完整备份、恢复和清空 | `PageWorkspace` / `PageHeading` / `SettingsGroup` / `SettingsDisclosureList` / `ThemeModeControl` / `DataExportAction` / `DataManagementActions` / `LedgerRecoveryDialog` / `AppDrawer` / `AppDialog` |
+| `profile-settings` | 我的 | `settings` | 从“数据与安全 → 选项管理”入口进入八类维护，管理偏好和个人数据；App 增加完整备份、恢复和清空 | `PageWorkspace` / `PageHeading` / `SettingsGroup` / `SettingsDisclosureList` / `ThemeModeControl` / `DataExportAction` / `DataManagementActions` / `LedgerRecoveryDialog` / `AppDrawer` / `AppDialog` |
 | `personal-dictionaries` | 个人字典 | `settings` | 查看八类真实启用数与总数并进入对应维护页 | `PageWorkspace` / `PageHeading` / `DictionaryIndexPanel` / `AppStateBlock` |
 | `personal-dictionary-detail` | 字典维护 | `settings` | 按类型新增、改名、排序、停用和恢复。仅停用且无引用项显示删除，危险弹窗确认后永久删除。分类最多两级 | `GlobalLedgerSearch` / `SegmentedControl` / `AppDrawer` / `AppDialog` / `AppToast` / `ReorderList` / `DictionaryItemList` / `DictionaryListFooter` |
 <!-- page-registry:end -->
@@ -604,6 +604,6 @@ App 仅支持 iPhone。以下保留原样式的宽度断点，用于 iPhone 横�
 - App 通过 Xcode 签名安装，不显示 PWA 安装、网站地址或登录/账号操作入口。数据库初始化 loading/error 沿用 AppStateBlock；失败不挂载业务页、不清空账本，可重试错误提供重试，不兼容版本保留升级提示；错误页提供“恢复账本”进入共享面板，既有重试保留。
 - 旧身份、管理员和网页安装专用样式不进入随包资源；清理共享规则时保留个人页面的声明、媒体条件、顺序及选择器优先级，不能借退役改变原布局或焦点反馈。
 - 主导航仍为“记一笔、报表、明细、我的”，保留原图标、顺序和入口；字典从原“选项管理”进入。页面状态按[页面缓存与恢复](#53-页面缓存与恢复)保持，子层放弃沿用[手机结构](#52-手机结构)的作用域边界。
-- App 的备份/恢复与清空沿用上表数据管理组件；恢复先展示对象范围再确认，清空说明内部快照及外部文件边界。取消原生文件面板只取消该次选择/保存；错误保留重试入口，密码不跨操作保留。
-- 小/默认/大 iPhone 及横屏沿用现有断点；安全区只分配一次，完整软键盘下输入、正文滚动与保存动作必须可达。实际操作使用独立模拟器；性能、真机安装与人工业务验收分工见[设备选择](agent-works/testing/guide.md#离线-app-设备选择)。
-- 检查入口及证明边界见[开发验证规范](agent-works/testing/guide.md#工程检查)。设计门禁由 check:app 执行，原生导航/缓存/焦点/嵌套关闭由 check:ios-app:simulator 执行；原生触摸、键盘及实际布局还须直接操作验证。
+- App 的备份/恢复与清空沿用上表数据管理组件；恢复先展示对象范围再确认，清空确认须明确全部内部快照和原始故障保全副本将删除，已保存到“文件”的外部备份保留。取消原生文件面板只取消该次选择/保存；错误保留重试入口，密码不跨操作保留。
+- 小/默认/大 iPhone 及横屏沿用现有断点，安全区只分配一次。完整软键盘下输入、正文滚动与保存动作必须可达。
+- 设计登记与原生外壳检查见[工程检查](agent-works/testing/guide.md#工程检查)。原生触摸、键盘及实际布局还须按[页面复测](agent-works/testing/guide.md#页面复测方式与选择)直接操作验证。
