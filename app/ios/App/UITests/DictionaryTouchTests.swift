@@ -891,7 +891,7 @@ final class DictionaryTouchTests: XCTestCase {
         replaceEntryField("income-amount", "收入金额", "1000.00")
         dismissEntryKeyboard()
         tap("保存并继续")
-        // 成功提示仅停留五秒，XCTest 的点按后空闲等待可能晚于提示关闭。
+        // 成功提示仅停留两秒，XCTest 的点按后空闲等待可能晚于提示关闭。
         // 触摸验收核对同一保存的持久摘要与撤销入口；提示及自动关闭由组件回归验证。
         expectSavedSummary("测试工资 · +¥1,000", "合成公司 · 工资 · 测试现金")
         let amount = entryField("income-amount", "收入金额")

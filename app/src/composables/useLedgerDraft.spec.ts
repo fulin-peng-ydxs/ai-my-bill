@@ -184,6 +184,18 @@ describe('SQLite 草稿调度', () => {
     expect(api.save).toHaveBeenCalledTimes(2)
     expect(draft.storageError.value).toBeUndefined()
   })
+  it('清理失败后可再次删除，后台落盘不复活旧草稿', async () => {
+    api.read.mockResolvedValueOnce({ note: '旧草稿' })
+    const draft = await mounted()
+    await settle()
+    api.save.mockRejectedValueOnce(new Error('controlled-clear-failure'))
+    await draft.clear()
+    expect(draft.canRetry.value).toBe(true)
+    expect(draft.storageError.value).toBeTruthy()
+    await flushDrafts(true)
+    expect(api.save.mock.calls.map(call => call[2])).toEqual([{}, {}])
+    expect(draft.storageError.value).toBeUndefined()
+  })
   it('清除排在已有写入之后，取消防抖；不复活已消费草稿', async () => {
     const draft = await mounted()
     await settle()

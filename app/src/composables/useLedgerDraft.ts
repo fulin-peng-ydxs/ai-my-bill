@@ -17,6 +17,7 @@ export function useLedgerDraft(type: Ref<EntryType>, enabled?: Ref<boolean>) {
   const data = ref<Record<string, string>>({})
   const restored = ref(false)
   const storageError = ref<string>()
+  const canRetry = ref(false)
   const editRevision = ref(0)
   const active = computed(() => (enabled?.value ?? true) && bootstrap.datasetId === dataset)
   const dirty = computed(() => active.value && Object.keys(data.value).length > 0)
@@ -36,6 +37,7 @@ export function useLedgerDraft(type: Ref<EntryType>, enabled?: Ref<boolean>) {
   }
   function failure(error: unknown, request: number) {
     if (!disposed && revision === request && active.value) {
+      canRetry.value = error instanceof LocalError && error.retryable
       storageError.value = error instanceof Error ? error.message : '草稿未保存，请保留输入后重试。'
     }
   }
@@ -143,6 +145,8 @@ export function useLedgerDraft(type: Ref<EntryType>, enabled?: Ref<boolean>) {
           storageError.value = undefined
         }
       } catch (error) {
+        // 主动清理同样需要落盘。失败后保留空快照，下一次后台落盘或手动重试继续删除。
+        if (request === revision && active.value) pending = true
         failure(error, request)
       }
     })
@@ -178,7 +182,7 @@ export function useLedgerDraft(type: Ref<EntryType>, enabled?: Ref<boolean>) {
     stopDataset()
   })
   void restore()
-  return { data, dirty, restored, storageError, editRevision, restore, replace, clear,
+  return { data, dirty, restored, storageError, canRetry, editRevision, restore, replace, clear,
     // 提交前排空已有写入并冻结后台 flush，防止提交清草稿后旧防抖又把它写回来。
     beginSubmit: async () => {
       submitting = true

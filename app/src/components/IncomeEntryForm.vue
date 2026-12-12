@@ -133,7 +133,7 @@ const unregisterEditGuard = registerUnsavedChanges(editDirty, () => {
 }, inject(unsavedChangeScope, undefined))
 onScopeDispose(unregisterEditGuard)
 
-function persist(): void { void draft.replace(Object.fromEntries(Object.entries(form).filter(([, value]) => value))) }
+function persist(): void { void draft.replace({ ...form }) }
 function clear(field: IncomeField): void { delete errors[field]; persist() }
 function ensureItem(target: typeof payers, itemType: DictionaryItem['type'], id?: string | null, name?: string | null): void {
   if (!id || !name || target.value.some((item) => item.id === id)) return
@@ -191,6 +191,28 @@ function validate(): boolean {
   return Object.keys(errors).length === 0
 }
 
+// 保存后和主动清理使用相同的初始值，只有“保存并继续”保留连续填报字段。
+function resetFields(continueEntry: boolean): void {
+  const retained = continueEntry ? { occurredAt: form.occurredAt, incomeCategoryId: form.incomeCategoryId,
+    fundingChannelId: form.fundingChannelId } : {}
+  Object.assign(form, empty(), retained)
+  attempt.reset()
+  templateUnavailableFields.value = []
+  emit('templateConsumed')
+  Object.keys(errors).forEach(key => delete errors[key as IncomeField])
+}
+
+const canReset = computed(() => !editMode.value && draft.restored.value && !submitting.value && !undoing.value)
+const resetVersion = ref(0)
+function resetEntry(): void {
+  if (!canReset.value) return
+  resetFields(false)
+  resetVersion.value++
+  toastOpen.value = false
+  void draft.clear()
+}
+defineExpose({ canReset, resetEntry })
+
 async function submit(continueEntry: boolean): Promise<void> {
   if (submitting.value || !validate()) {
     return
@@ -211,13 +233,8 @@ async function submit(continueEntry: boolean): Promise<void> {
     toastKind.value = 'success'
     toastMessage.value = '收入已保存，可撤销本次保存。'
     toastOpen.value = true
-    const retained = continueEntry ? { occurredAt: form.occurredAt, incomeCategoryId: form.incomeCategoryId,
-      fundingChannelId: form.fundingChannelId } : {}
+    resetFields(continueEntry)
     await draft.clear()
-    Object.assign(form, empty(), retained)
-    attempt.reset()
-    templateUnavailableFields.value = []
-    emit('templateConsumed')
     if (!recentNames.value.includes(saved.value.incomeName)) {
       recentNames.value.unshift(saved.value.incomeName)
     }
@@ -308,6 +325,7 @@ useRefreshOnReturn(() => loadOptions())
     <DraftBackupNotice
       v-if="!editMode"
       :message="draft.storageError.value"
+      :can-retry="draft.canRetry.value"
       :retry="draft.retryBackup"
     />
     <DailyTemplateFallbackNotice
@@ -341,6 +359,7 @@ useRefreshOnReturn(() => loadOptions())
       </div>
     </section>
     <form
+      :key="resetVersion"
       :id="formId"
       class="entry-form task-entry-form workspace-grow"
       @submit.prevent="submit(false)"

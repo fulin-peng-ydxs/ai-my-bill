@@ -191,3 +191,25 @@ it('已初始化足迹的空主库拒绝补种；未知新装仍由正常事务�
   await expect(manager().open()).rejects.toMatchObject({code:'DATABASE_INCOMPATIBLE'})
   expect(bridge.execute.mock.calls.some(([options])=>String(options.statements).includes('CREATE TABLE'))).toBe(false)
 })
+
+it('页面重载时先释放遗留的原生账本连接，拒绝抢占当前页面已有的所有者', async () => {
+  nativeConnections.add('ledger')
+  const database = manager('ledger')
+  await database.open()
+  expect(bridge.closeConnection).toHaveBeenCalledBefore(bridge.createConnection)
+  await expect(manager('ledger').open()).rejects.toMatchObject({ code: 'DATABASE_BUSY' })
+  expect(nativeConnections.has('ledger')).toBe(true)
+})
+
+it('遗留连接释放失败时禁止文件替换，后续重试可重新打开', async () => {
+  nativeConnections.add('ledger')
+  const database = manager('ledger')
+  const replace = vi.fn()
+  bridge.closeConnection.mockRejectedValueOnce(new Error('close')).mockRejectedValueOnce(new Error('close'))
+  await expect(database.open()).rejects.toThrow('close')
+  await expect(database.withRecoveryClosed(replace)).rejects.toThrow('close')
+  expect(replace).not.toHaveBeenCalled()
+  expect(bridge.createConnection).not.toHaveBeenCalled()
+  await database.open()
+  expect(bridge.createConnection).toHaveBeenCalledOnce()
+})

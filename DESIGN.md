@@ -326,7 +326,7 @@ App 焦点视觉统一由 `app/src/styles/focus.css` 承接，尺寸和颜色消
 
 **`DateTimeControl`**：默认 datetime-local，筛选使用 date；外层尺寸和焦点见 [§4.3](#43-按钮与输入)，原生输入不加 padding，避免 iOS 溢出；票据装饰日历不改变命中区域；未编辑时以 YYYY/MM/DD HH:mm（日期筛选不含时间）展示，原生输入覆盖完整命中区并保留标签、校验与系统选择器；支持悬停的输入环境中，聚焦编辑时显示原生字段。
 
-**`ProductCombobox`**：商品名规范化与本地数据集内唯一规则统一消费领域 helper；搜索和取消不改已选商品。新增与编辑共用领域关联规则，清除撤回未手动修改的自动值并恢复选择前值，分类成对处理；同商品重选不覆盖、无默认值的新商品不清已有字段；手动实付保留，自动实付按剩余量价重算，模板及草稿恢复保留来源边界。
+**`ProductCombobox`**：商品名规范化与本地数据集内唯一规则统一消费领域 helper；搜索和取消不改已选商品。新增与编辑清除商品只移除商品标识及名称，保留其他字段。同商品重选不覆盖、无默认值的新商品不清已有字段；手动实付保留，自动实付按剩余量价重算，模板及草稿恢复保留来源边界。
 
 #### 4.3.4 搜索与高级筛选
 
@@ -365,7 +365,7 @@ App 焦点视觉统一由 `app/src/styles/focus.css` 承接，尺寸和颜色消
 
 **`DraftBackupNotice`**：在页面标题旁显示橙色的紧凑“草稿未备份”入口，窄屏保留警告图标及完整可访问名称，停用的缓存表单不占用标题行；点击通过 AppDialog 说明刷新/关闭后可能无法恢复，允许恢复的失败提供重试备份，不自动提交账目，不展示实现术语。
 
-**`AppToast`**：在顶部安全区内居中显示，有原生弹层时进入当前顶层且不抢焦点，父子层切换时反馈仍可见；成功提示约 5 秒后自动关闭；鼠标悬停、操作聚焦及撤销进行中暂停，后续通知重新计时，离页清理旧提示；错误保留手动关闭，失败若影响区域可用性，还必须保留页内错误态。
+**`AppToast`**：在顶部安全区内居中显示，有原生弹层时进入当前顶层且不抢焦点，父子层切换时反馈仍可见；成功和错误提示均在 2 秒后自动关闭，可提前手动关闭。后续通知重新计时，离页清理旧提示。影响区域可用性的失败保留页内错误态，保存摘要的撤销操作独立于提示。
 
 ### 4.5 列表与宽度适配
 
@@ -438,6 +438,8 @@ App 动效数值的唯一事实源为 `app/src/styles/tokens.css` 的 `--motion-
 **`EntryReceipt`**：顺序为记录内容 → 主金额与量价 → 渠道与时间 → 补充信息；单一连续表面，抽屉首区复用正文顶部留白，不重复内边距。新增与编辑共用 [useReceiptSpacing](app/src/composables/useReceiptSpacing.ts)，按正文可用空间和折叠摘要分配前三组留白，只随正文尺寸和键盘状态重新计算；展开补充信息不重新分配上方留白；基线高度与每侧额外留白消费 [tokens.css](app/src/styles/tokens.css) 的 `--entry-receipt-max-height`、`--entry-receipt-space-limit`。票据按内容自然增高，展开、错误和备注不受高度上限裁切；名称和主金额突出，分类摘要不得把首批候选缺失误判为未选择，金额与量价间使用细分隔线。
 
 #### 5.1.2 日常模板
+
+**记一笔清理**　页头“清理”只重置当前收支表单、校验和草稿，使用当前上海时间、默认资金渠道及支出数量 1，保留另一类型和已保存摘要。单字段清除不联动清空其他值，清空单价或数量保留实付。一级分类变更时移除不再匹配的二级分类。草稿恢复中、提交或撤销期间禁用清理。
 
 **`DailyEntryPicker`**：从有效明细“保存为日常支出/保存为日常收入”沉淀；选择只回填字段白名单、更新业务时间并清空备注，保存前继续复用普通填报校验，不自动入账；过时请求或投递不改当前表单；长列表保持内容高度由抽屉正文滚动，本批数量与移除说明共用居中末尾提示。
 
@@ -564,12 +566,12 @@ App 仅支持 iPhone。以下保留原样式的宽度断点，用于 iPhone 横�
 <!-- page-registry:start -->
 | pageKey | 页面 | 原型 | 主任务 | 主要组件 |
 | --- | --- | --- | --- | --- |
-| `ledger-entry` | 记一笔 | `quick-entry` | 选择日常模板或手动快速保存商品支出、金额收入 | `EntryReceipt` / `AmountField` / `EntryTypeSwitch` / `DailyEntryPicker` / `ProductCombobox` / `NameSuggestionCombobox` / `DictionaryCombobox` / `FundingChannelPicker` / `FormSection` / `FormDisclosure` / `SavedEntrySummary` / `EntrySaveBar` / `AppToast` |
+| `ledger-entry` | 记一笔 | `quick-entry` | 选择日常模板或手动填报收支，页头可清理当前表单 | `EntryReceipt` / `AmountField` / `EntryTypeSwitch` / `DailyEntryPicker` / `ProductCombobox` / `NameSuggestionCombobox` / `DictionaryCombobox` / `FundingChannelPicker` / `FormSection` / `FormDisclosure` / `SavedEntrySummary` / `EntrySaveBar` / `AppToast` |
 | `reports` | 收支报表 | `dashboard` | 分析收支、调整、时间趋势、收支多维与质量线索并下钻 | `GlobalLedgerSearch` / `MoneySummary` / `ChartPanel` / `TimeTrendPanel` / `ReportDimensionPanel` / `DictionaryFilterPicker` / `FilterSheet` |
 | `bill-details` | 收支明细 | `list` | 查询和纠正支出、收入及调整 | `GlobalLedgerSearch` / `LedgerListItem` / `LedgerContextActions` / `IncrementalLedgerList` / `DictionaryFilterPicker` / `FilterSheet` / `AppDrawer` |
 | `profile-settings` | 我的 | `settings` | 从单一“管理个人字典”入口进入八类维护，管理偏好和个人数据；App 增加完整备份、恢复和清空 | `PageWorkspace` / `PageHeading` / `SettingsGroup` / `SettingsDisclosureList` / `ThemeModeControl` / `DataExportAction` / `DataManagementActions` / `LedgerRecoveryDialog` / `AppDrawer` / `AppDialog` |
 | `personal-dictionaries` | 个人字典 | `settings` | 查看八类真实启用数与总数并进入对应维护页 | `PageWorkspace` / `PageHeading` / `DictionaryIndexPanel` / `AppStateBlock` |
-| `personal-dictionary-detail` | 字典维护 | `settings` | 按类型新增、改名、排序、停用和恢复；分类最多两级 | `GlobalLedgerSearch` / `SegmentedControl` / `AppDrawer` / `AppDialog` / `AppToast` / `ReorderList` / `DictionaryItemList` / `DictionaryListFooter` |
+| `personal-dictionary-detail` | 字典维护 | `settings` | 按类型新增、改名、排序、停用和恢复。仅停用且无引用项显示删除，危险弹窗确认后永久删除。分类最多两级 | `GlobalLedgerSearch` / `SegmentedControl` / `AppDrawer` / `AppDialog` / `AppToast` / `ReorderList` / `DictionaryItemList` / `DictionaryListFooter` |
 <!-- page-registry:end -->
 
 ## 10. 页面与安装边界

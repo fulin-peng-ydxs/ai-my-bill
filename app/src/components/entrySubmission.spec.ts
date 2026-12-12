@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ExpenseEntryForm from './ExpenseEntryForm.vue'
 import IncomeEntryForm from './IncomeEntryForm.vue'
 import { LocalError } from '../domain/localError'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import LedgerEntryPreferenceView from '../views/LedgerEntryPreferenceView.vue'
+import { usePreferencesStore } from '../stores/preferences'
+import { createExpenseProductSelection } from '../domain/expenseProductSelection'
+import { emptyExpenseForm } from '../domain/ledgerEntryForm'
+import { sanitizeDraft } from '../domain/ledgerDraft'
 import { createPinia } from 'pinia'
 import type { ExpenseResponse } from '../api/expenses'
 import type { IncomeResponse } from '../api/incomes'
@@ -64,7 +70,66 @@ async function mount(kind: 'expense' | 'income') {
 }
 
 describe('原收支表单消费本地错误与版本', () => {
-  it('收入保存并继续显示准确成功提示；五秒关闭提示后仍保留保存摘要与撤销入口', async () => {
+  it('清理只重置当前类型，保留另一类草稿和初始数量', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: LedgerEntryPreferenceView }] })
+    await router.push('/')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const pinia = createPinia()
+    const preferences = usePreferencesStore(pinia)
+    const app = createApp(LedgerEntryPreferenceView).use(pinia).use(router)
+    dispose = () => { app.unmount(); host.remove() }
+    app.mount(host)
+    await settle()
+    const input = (id: string) => host.querySelector<HTMLInputElement>('#' + id)!
+    const fill = (id: string, value: string) => {
+      input(id).value = value
+      input(id).dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const clear = () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '清理')!.click()
+    fill('expense-unit-price', '12')
+    fill('expense-quantity', '3')
+    await settle()
+    fill('expense-unit-price', '')
+    await settle()
+    expect(input('expense-paid-amount').value).toBe('36')
+    preferences.values.recentEntryType = 'INCOME'
+    await settle()
+    fill('income-amount', '18')
+    await settle()
+    clear()
+    await settle()
+    expect(input('income-amount').value).toBe('')
+    preferences.values.recentEntryType = 'EXPENSE'
+    await settle()
+    expect(input('expense-paid-amount').value).toBe('36')
+    clear()
+    await settle()
+    expect(input('expense-paid-amount').value).toBe('')
+    expect(input('expense-quantity').value).toBe('1')
+  })
+  it('清商品保留其他值，草稿显式清空不重新套用默认值', () => {
+    const form = emptyExpenseForm('cash')
+    const selection = createExpenseProductSelection(form)
+    selection.select({ id: 'apple', name: '苹果', lastUnitPrice: '3', unitId: 'kg', primaryCategoryId: 'fruit' })
+    const before = { ...form }
+    selection.clear()
+    expect(form).toEqual({ ...before, productId: '', productName: '' })
+    expect(sanitizeDraft('EXPENSE', { quantity: '', fundingChannelId: '' })).toEqual({ quantity: '', fundingChannelId: '' })
+  })
+  it('错误悬浮提示两秒自动关闭，字段错误仍保留', async () => {
+    vi.useFakeTimers()
+    api.income.mockRejectedValueOnce(new LocalError('VALIDATION_FAILED', '字典已停用',
+      { fieldErrors: [{ field: 'fundingChannelId', message: '请选择启用的方式' }] }))
+    const { host, submit } = await mount('income')
+    await submit()
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(document.querySelector('.app-toast[role="alert"]')?.textContent).toContain('字典已停用')
+    await vi.advanceTimersByTimeAsync(51)
+    expect(document.querySelector('.app-toast')).toBeNull()
+    expect(host.textContent).toContain('请选择启用的方式')
+  })
+  it('收入保存并继续显示准确成功提示；两秒关闭提示后仍保留保存摘要与撤销入口', async () => {
     vi.useFakeTimers()
     vi.mocked(createIncome).mockResolvedValue(income)
     const host = document.createElement('div')
@@ -87,11 +152,11 @@ describe('原收支表单消费本地错误与版本', () => {
     expect(createIncome).toHaveBeenCalledTimes(1)
     expect(createIncome).toHaveBeenCalledWith(expect.objectContaining({ incomeName: '工资', amount: '1000' }), expect.any(String))
     expect(document.querySelector('.app-toast[role="status"]')?.textContent).toContain('收入已保存，可撤销本次保存。')
-    await vi.advanceTimersByTimeAsync(4999)
+    await vi.advanceTimersByTimeAsync(1999)
     expect(document.querySelector('.app-toast')).not.toBeNull()
     await vi.advanceTimersByTimeAsync(1)
     expect(document.querySelector('.app-toast')?.hasAttribute('inert')).toBe(true)
-    // Vue 的退场节点在两帧后移除；五秒边界先核对不可交互，再核对 DOM 回收。
+    // Vue 的退场节点在两帧后移除；两秒边界先核对不可交互，再核对 DOM 回收。
     await vi.advanceTimersByTimeAsync(50)
     expect(document.querySelector('.app-toast')).toBeNull()
     const summary = host.querySelector('.saved-entry-summary')!

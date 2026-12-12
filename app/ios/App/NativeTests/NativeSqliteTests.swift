@@ -102,6 +102,30 @@ final class NativeSqliteTests: XCTestCase {
         XCTAssertEqual(evidence["focusRestored"] as? Bool, true)
         XCTAssertEqual(evidence["nestedDiscard"] as? Bool, true)
         XCTAssertEqual(evidence["remoteResources"] as? Int, 0)
+        // 保留宿主和 SQLite 插件，只重载页面。旧文档即使仍可见也不能作为恢复成功的证据。
+        _ = try await webView.evaluateJavaScript("window.__oldShell = true")
+        _ = try XCTUnwrap(webView.reload())
+        var restored = false
+        for _ in 0..<200 {
+            try await Task.sleep(for: .milliseconds(100))
+            let ready = try await webView.evaluateJavaScript("""
+                !window.__oldShell && document.querySelector('#expense-unit-price')?.value === '12.3456'
+                  && document.querySelector('#expense-quantity')?.value === '1.250'
+                """)
+            if ready as? Bool == true { restored = true; break }
+        }
+        XCTAssertTrue(restored, "宿主未退出时重载页面未能打开原账本并恢复草稿")
+        let cleared = try await webView.callAsyncJavaScript("""
+            const button = [...document.querySelectorAll('.page-heading-actions button')]
+              .find(item => item.textContent.trim() === '清理')
+            if (!button || button.disabled) return false
+            button.click()
+            await Promise.resolve()
+            return document.querySelector('#expense-unit-price').value === ''
+              && document.querySelector('#expense-quantity').value === '1'
+              && document.querySelector('#expense-paid-amount').value === ''
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(cleared as? Bool, true, "清理没有恢复空白表单和默认数量")
         print("IPHONE_SHELL_EVIDENCE " + String(decoding: try JSONSerialization.data(withJSONObject: evidence, options: [.sortedKeys]), as: UTF8.self))
     }
 

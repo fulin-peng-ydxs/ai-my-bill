@@ -18,6 +18,7 @@ import { usePreferencesStore } from '../stores/preferences'
 
 const dictionariesOpen = useDictionaryPanel('entry')
 const preferences = usePreferencesStore()
+const activeForm = ref<{ canReset: boolean, resetEntry: () => void }>()
 const formPanel = ref<globalThis.HTMLElement>()
 const formMotion = useContentMotion()
 watch(() => preferences.values.recentEntryType, async () => {
@@ -57,6 +58,12 @@ function clearTemplate(type: EntryType): void {
   >
     <template #header>
       <PageHeading title="记一笔">
+        <button
+          type="button"
+          class="compact-action"
+          :disabled="!activeForm?.canReset"
+          @click="activeForm?.resetEntry()"
+        >清理</button>
         <DailyEntryPicker
           :entry-type="preferences.values.recentEntryType"
           @select="applyTemplate"
@@ -97,6 +104,7 @@ function clearTemplate(type: EntryType): void {
       />
       <KeepAlive :max="2">
         <ExpenseEntryForm
+          ref="activeForm"
           v-if="preferences.values.recentEntryType === 'EXPENSE'"
           :default-funding-channel-id="preferences.values.defaultFundingChannelId"
           :template-selection="templateStates.EXPENSE.selection"
@@ -104,6 +112,7 @@ function clearTemplate(type: EntryType): void {
           @template-consumed="clearTemplate('EXPENSE')"
         />
         <IncomeEntryForm
+          ref="activeForm"
           v-else
           :default-funding-channel-id="preferences.values.defaultFundingChannelId"
           :template-selection="templateStates.INCOME.selection"

@@ -206,7 +206,7 @@ const unregisterEditGuard = registerUnsavedChanges(editDirty, () => {
 onScopeDispose(unregisterEditGuard)
 
 function persist(): void {
-  void draft.replace({ ...Object.fromEntries(Object.entries(form).filter(([, value]) => value)),
+  void draft.replace({ ...form,
     productSelectionState: productSelection.serialize() })
 }
 
@@ -228,7 +228,8 @@ function amountChanged(field: 'unitPrice' | 'quantity'): void {
   clearError('unitPrice')
   clearError('quantity')
   clearError('calculatedAmount')
-  productSelection.recalculate()
+  // 清除量价中的一项不连带抹去实付；重新填齐后仍按原自动/手动模式计算。
+  if (form.unitPrice && form.quantity) productSelection.recalculate()
   persist()
 }
 
@@ -252,14 +253,15 @@ function selectProduct(product: ProductSuggestion): void {
 }
 
 function clearProduct(): void {
-  changeProduct(() => productSelection.clear())
+  productSelection.clear()
+  fieldChanged('productId')
 }
 
 function changeProduct(change: () => void): void {
   const before = { ...form }
   change()
   if (before.productId !== form.productId) {
-    // 商品已替换或撤回，原模板的商品字段失效提示不再属于这次选择。
+    // 商品已替换，原模板的商品字段失效提示不再属于这次选择。
     const productFields = ['productId', 'primaryCategoryId', 'secondaryCategoryId', 'unitId']
     templateUnavailableFields.value = templateUnavailableFields.value.filter(key => !productFields.includes(key))
   }
@@ -321,6 +323,30 @@ function validate(): boolean {
   return Object.keys(errors).length === 0
 }
 
+// 保存后和主动清理使用相同的初始值，只有“保存并继续”保留连续填报字段。
+function resetFields(continueEntry: boolean): void {
+  const retained = continueEntry ? expenseContinuationFields(form) : {}
+  Object.assign(form, emptyForm(), retained)
+  productCombobox.value?.reset()
+  if (continueEntry) form.quantity = ''
+  productSelection.reset(false)
+  templateUnavailableFields.value = []
+  emit('templateConsumed')
+  idempotencyAttempt.reset()
+  Object.keys(errors).forEach(key => delete errors[key as ExpenseField])
+}
+
+const canReset = computed(() => !editMode.value && draft.restored.value && !submitting.value && !undoing.value)
+const resetVersion = ref(0)
+function resetEntry(): void {
+  if (!canReset.value) return
+  resetFields(false)
+  resetVersion.value++
+  toastOpen.value = false
+  void draft.clear()
+}
+defineExpose({ canReset, resetEntry })
+
 async function submit(continueEntry: boolean): Promise<void> {
   if (submitting.value || !validate()) return
   submitting.value = true
@@ -340,15 +366,8 @@ async function submit(continueEntry: boolean): Promise<void> {
     toastKind.value = 'success'
     toastMessage.value = '支出已保存，可撤销本次保存。'
     toastOpen.value = true
+    resetFields(continueEntry)
     await draft.clear()
-    const retained = continueEntry ? expenseContinuationFields(form) : {}
-    Object.assign(form, emptyForm(), retained)
-    productCombobox.value?.reset()
-    if (continueEntry) form.quantity = ''
-    productSelection.reset(false)
-    templateUnavailableFields.value = []
-    emit('templateConsumed')
-    idempotencyAttempt.reset()
   } catch (error) {
     const failure = normalizeRequestError(error)
     Object.entries(failure.fieldErrors).forEach(([field, messages]) => {
@@ -431,6 +450,7 @@ useRefreshOnReturn(() => loadOptions())
     <DraftBackupNotice
       v-if="!editMode"
       :message="draft.storageError.value"
+      :can-retry="draft.canRetry.value"
       :retry="draft.retryBackup"
     />
     <DailyTemplateFallbackNotice
@@ -465,6 +485,7 @@ useRefreshOnReturn(() => loadOptions())
     </section>
 
     <form
+      :key="resetVersion"
       :id="formId"
       class="entry-form task-entry-form workspace-grow"
       @submit.prevent="submit(false)"

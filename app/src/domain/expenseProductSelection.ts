@@ -85,10 +85,10 @@ export function createExpenseProductSelection(form: ExpenseFormState) {
   }
 
   function clear(): void {
-    withdraw()
+    // 单独清除商品只解除关联，保留已填值，也不再让下一次选品撤回它们。
+    rollback = {}
     form.productId = ''
     form.productName = ''
-    recalculate()
   }
 
   /** 模板整体回填后的商品字段归模板所有，消费场景不随商品撤回。 */

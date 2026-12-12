@@ -13,6 +13,8 @@ vi.mock('@capacitor/core', async () => {
 })
 
 import { dictionaryUpgradeScenario } from '../../../test-support/dictionaryUpgradeScenario'
+import { DictionaryService } from './dictionaryService'
+import { DraftService } from '../personal/draftService'
 import { LedgerDatabase } from '../ledgerDatabase'
 import {
   dictionaryCrudScenario, dictionaryTypes, dictionaryValidationScenario,
@@ -31,8 +33,29 @@ afterEach(async () => {
 afterAll(() => state.fixture!.dispose())
 
 describe('T5 本地字典 SQLite 闭环', () => {
-  it.each(dictionaryTypes)('%s 新增/改名/停用/恢复及索引/候选一致', async type => {
+  it.each(dictionaryTypes)('%s 新增/改名/停用/恢复/删除及索引/候选一致', async type => {
     await dictionaryCrudScenario(database, type)
+  })
+  it('停用子分类、草稿仍保护引用，清理后可删除并重开', async () => {
+    const service = new DictionaryService(database)
+    const drafts = new DraftService(database)
+    const dataset = await database.read(async sql => String((await sql.query('SELECT dataset_id FROM ledger_meta'))[0].dataset_id))
+    const type = 'expense-category'
+    const root = await service.create(type, '待清理分类')
+    const child = await service.create(type, '待清理子类', root.id)
+    await service.changeStatus(type, child.id, 'INACTIVE')
+    await service.changeStatus(type, root.id, 'INACTIVE')
+    const remove = () => service.remove(dataset, type, root.id, root.name)
+    await expect(remove()).rejects.toMatchObject({ code: 'DICTIONARY_ITEM_REFERENCED' })
+    await service.remove(dataset, type, child.id, child.name)
+    await drafts.save(dataset, 'EXPENSE', { primaryCategoryId: root.id })
+    await expect(remove()).rejects.toMatchObject({ code: 'DICTIONARY_ITEM_REFERENCED' })
+    await drafts.save(dataset, 'EXPENSE', { note: root.id })
+    await remove()
+    await database.close()
+    await database.open()
+    expect(await drafts.read(dataset, 'EXPENSE')).toEqual({ note: root.id })
+    await expect(service.get(type, root.id)).rejects.toMatchObject({ code: 'DICTIONARY_ITEM_NOT_FOUND' })
   })
   it('名称、Unicode 长度、层级、分页和取消边界', async () => {
     await dictionaryValidationScenario(database)

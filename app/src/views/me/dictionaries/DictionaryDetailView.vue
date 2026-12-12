@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useBootstrapStore } from '../../../stores/bootstrap'
 import PageWorkspace from '../../../components/PageWorkspace.vue'
 import { scrollPageTo } from '../../../composables/pageScroll'
 import { useRefreshOnReturn } from '../../../composables/useRefreshOnReturn'
@@ -9,6 +10,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   changeDictionaryItemStatus,
   createDictionaryItem,
+  deleteDictionaryItem,
   listDictionaryItems,
   listDictionaryCandidates,
   mergeProduct,
@@ -39,6 +41,7 @@ import { DICTIONARY_PAGE_SIZE, dictionaryDefinition } from '../../../domain/dict
 
 type EditorMode = 'create' | 'rename'
 
+const datasetId = useBootstrapStore().datasetId
 const route = useRoute()
 const router = useRouter()
 const definition = computed(() => dictionaryDefinition(route.params.type))
@@ -49,6 +52,8 @@ const pageIndex = ref(0)
 const selected = ref<DictionaryItem>()
 const actionsOpen = ref(false)
 const statusConfirmOpen = ref(false)
+const deleteConfirmOpen = ref(false)
+const deleteError = ref('')
 const editorOpen = ref(false)
 const editorMode = ref<EditorMode>('create')
 const editorName = ref('')
@@ -74,6 +79,7 @@ const mergeConfirmOpen = ref(false)
 const { data, status, error, staleWarning, refreshing, execute, cancel } = useLatestRequest<Awaited<ReturnType<typeof listDictionaryItems>>>(() => {
   selected.value = undefined
   actionsOpen.value = false
+  deleteConfirmOpen.value = false
   statusConfirmOpen.value = false
   editorOpen.value = false
   mergeOpen.value = false
@@ -309,6 +315,23 @@ async function reorder(move: ReorderMove): Promise<void> {
   } finally { busy.value = false }
 }
 
+async function deleteSelected(): Promise<void> {
+  const item = selected.value
+  if (!deleteConfirmOpen.value || !item || item.status !== 'INACTIVE' || item.referenced || busy.value) return
+  busy.value = true
+  deleteError.value = ''
+  try {
+    await deleteDictionaryItem(datasetId, item)
+    deleteConfirmOpen.value = false
+    actionsOpen.value = false
+    selected.value = undefined
+    showToast('已删除')
+    await load('refresh')
+  } catch (cause) {
+    deleteError.value = normalizeRequestError(cause).message
+  } finally { busy.value = false }
+}
+
 function requestStatusChange(): void {
   if (!selected.value || busy.value) return
   if (selected.value.status === 'ACTIVE') {
@@ -453,7 +476,7 @@ useRefreshOnReturn(() => load('refresh'))
         v-model:open="actionsOpen"
         :busy="busy || mergeBusy"
         :title="selected?.name ?? `${definition.label}操作`"
-        :description="selected?.referenced ? '此项已被引用；改名或停用不会改写历史名称快照。' : '管理操作只影响本机账本。'"
+        :description="selected?.referenced ? '此项仍被引用，无法删除。改名或停用会保留历史名称。' : '管理操作只影响本机账本。'"
       >
         <div
           v-if="selected"
@@ -474,6 +497,15 @@ useRefreshOnReturn(() => load('refresh'))
             {{ selected.status === 'ACTIVE' ? '停用' : '恢复' }}
           </button>
           <button
+            v-if="selected.status === 'INACTIVE' && !selected.referenced"
+            type="button"
+            class="danger-text"
+            :disabled="busy"
+            @click="deleteError = ''; deleteConfirmOpen = true"
+          >
+            删除
+          </button>
+          <button
             v-if="definition.type === 'product'"
             type="button"
             class="danger-text"
@@ -484,6 +516,19 @@ useRefreshOnReturn(() => load('refresh'))
           </button>
         </div>
       </AppDrawer>
+
+      <AppDialog
+        id="dictionary-delete-confirm"
+        v-model:open="deleteConfirmOpen"
+        :title="`删除“${selected?.name ?? '此选项'}”？`"
+        description="删除后不会进入回收站，无法撤销。"
+        confirm-label="确认删除"
+        danger
+        :busy="busy"
+        @confirm="deleteSelected"
+      >
+        <p v-if="deleteError" class="field-error" role="alert">{{ deleteError }}</p>
+      </AppDialog>
 
       <AppDialog
         id="dictionary-status-confirm"

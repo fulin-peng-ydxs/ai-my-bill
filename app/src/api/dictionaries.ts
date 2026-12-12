@@ -1,3 +1,4 @@
+import { flushDrafts } from '../platform/draftLifecycle'
 import { appDatabase } from '../data/appDatabase'
 import { DictionaryService } from '../data/dictionaries/dictionaryService'
 import { ProductService } from '../data/dictionaries/productService'
@@ -59,6 +60,14 @@ export function renameDictionaryItem(type: DictionaryType, id: string, name: str
 
 export function changeDictionaryItemStatus(type: DictionaryType, id: string, status: DictionaryStatus) {
   return mutate(type, () => dictionaries.changeStatus(type, id, status))
+}
+
+export function deleteDictionaryItem(datasetId: string, item: DictionaryItem) {
+  return mutate(item.type, async () => {
+    // 等待缓存表单的最新输入落盘，避免删除防抖窗口内刚选中的项。
+    await flushDrafts(true)
+    return dictionaries.remove(datasetId, item.type, item.id, item.name)
+  })
 }
 
 export function moveDictionaryItem(type: DictionaryType, id: string, direction: 'UP' | 'DOWN', targetId?: string) {
