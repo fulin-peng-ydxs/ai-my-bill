@@ -2,7 +2,7 @@ import type { CreateExpenseRequest, ExpenseResponse } from '../api/expenses'
 import type { CreateIncomeRequest, IncomeResponse } from '../api/incomes'
 import { isShanghaiLocalDateTime, shanghaiLocalDateTimeToIso, toShanghaiLocalDateTime } from './businessTime'
 import {
-  calculateExpenseTotal, decimalToScaledInteger, formatCny, formatDecimalDisplay, isDecimalInRange, MONEY_MAX, QUANTITY_MAX, UNIT_PRICE_MAX,
+  calculateExpenseTotal, decimalFieldError, decimalToScaledInteger, formatCny, formatDecimalDisplay, isDecimalInRange, MONEY_MAX, QUANTITY_MAX, UNIT_PRICE_MAX,
 } from './money'
 import { unicodeCodePointLength } from './text'
 
@@ -70,9 +70,12 @@ export function validateExpenseForm(form: ExpenseFormState): Partial<Record<Expe
   if (!form.productId) errors.productId = '请选择或新增商品。'
   if (!form.primaryCategoryId) errors.primaryCategoryId = '请选择一级分类。'
   if (!form.unitId) errors.unitId = '请选择单位。'
-  if (!isDecimalInRange(form.unitPrice, 4, UNIT_PRICE_MAX)) errors.unitPrice = '单价为 0 至 99,999,999.9999，最多 4 位小数。'
-  if (!isDecimalInRange(form.quantity, 3, QUANTITY_MAX, true)) errors.quantity = '数量须大于 0，最多 3 位小数。'
-  if (!isDecimalInRange(form.paidAmount, 2, MONEY_MAX)) errors.paidAmount = '实付金额为 0 至 999,999,999.99，最多 2 位小数。'
+  const price = decimalFieldError('单价', form.unitPrice, 4, UNIT_PRICE_MAX)
+  const quantity = decimalFieldError('数量', form.quantity, 3, QUANTITY_MAX, true)
+  const paid = decimalFieldError('实付金额', form.paidAmount, 2, MONEY_MAX)
+  if (price) errors.unitPrice = price
+  if (quantity) errors.quantity = quantity
+  if (paid) errors.paidAmount = paid
   if (!form.fundingChannelId) errors.fundingChannelId = '请选择支付方式。'
   if (!isShanghaiLocalDateTime(form.occurredAt)) errors.occurredAt = '请选择有效消费时间。'
   if (unicodeCodePointLength(form.note.trim()) > 500) errors.note = '备注最多 500 个字符。'
@@ -121,7 +124,8 @@ export function validateIncomeForm(form: IncomeFormState): Partial<Record<Income
   else if (unicodeCodePointLength(form.incomeName.trim()) > 200) errors.incomeName = '收入名称最多 200 个字符。'
   if (!form.payerId) errors.payerId = '请选择或新增付款方。'
   if (!form.incomeCategoryId) errors.incomeCategoryId = '请选择收入分类。'
-  if (!isDecimalInRange(form.amount, 2, MONEY_MAX, true)) errors.amount = '收入金额须大于 0，最多 2 位小数。'
+  const amount = decimalFieldError('收入金额', form.amount, 2, MONEY_MAX, true)
+  if (amount) errors.amount = amount
   if (!form.fundingChannelId) errors.fundingChannelId = '请选择收款方式。'
   if (!isShanghaiLocalDateTime(form.occurredAt)) errors.occurredAt = '请选择有效收入时间。'
   if (unicodeCodePointLength(form.note.trim()) > 500) errors.note = '备注最多 500 个字符。'

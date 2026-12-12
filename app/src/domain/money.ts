@@ -58,6 +58,35 @@ export function isDecimalInRange(value: string, scale: number, maximum: string, 
   }
 }
 
+// 只比较十进制数字串，超出允许精度的尾数也参与上限判断，不舍入或截断。
+export function exceedsDecimalLimit(value: string, maximum: string): boolean {
+  const match = DECIMAL_PATTERN.exec(/^\d+\.$/.test(value) ? value.slice(0, -1) : value)
+  if (!match) return false
+  const [whole, fraction = ''] = maximum.split('.')
+  if (match[1].length !== whole.length) return match[1].length > whole.length
+  if (match[1] !== whole) return match[1] > whole
+  const digits = match[2] ?? ''
+  const width = Math.max(digits.length, fraction.length)
+  return digits.padEnd(width, '0') > fraction.padEnd(width, '0')
+}
+
+function groupThousands(integer: string): string {
+  return integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+export function decimalFieldError(label: string, value: string, scale: number, maximum: string, positive = false): string | undefined {
+  if (exceedsDecimalLimit(value, maximum)) {
+    const [integer, fraction] = maximum.split('.')
+    const limit = groupThousands(integer) + (fraction ? '.' + fraction : '')
+    return label + '不能超过 ' + limit + '。'
+  }
+  if (!value) return '请输入' + label + '。'
+  const match = DECIMAL_PATTERN.exec(value)
+  if (!match) return label + '格式不正确。'
+  if ((match[2]?.length ?? 0) > scale) return label + '最多 ' + scale + ' 位小数。'
+  if (positive && decimalToScaledInteger(value, scale) === 0n) return label + '须大于 0。'
+}
+
 /** 支出金额的共享领域口径；各写入边界均须调用并校验，不依赖表单计算结果。 */
 export function calculateExpenseTotal(unitPrice: string, quantity: string): string {
   if (!isDecimalInRange(unitPrice, 4, UNIT_PRICE_MAX)) throw new RangeError('单价超出允许范围。')
@@ -79,7 +108,7 @@ export function formatCny(value: string, scale = 2): string {
   // 金额沿用分精度；单价保留传入的小数位，避免展示额外补零。
   const decimal = formatDecimalDisplay(scale === 2 ? scaledIntegerToDecimal(scaled, scale) : unsigned)
   const [integer, fraction] = decimal.split('.')
-  return `${negative ? '-' : ''}¥${integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}${fraction ? `.${fraction}` : ''}`
+  return `${negative ? '-' : ''}¥${groupThousands(integer)}${fraction ? `.${fraction}` : ''}`
 }
 
 /** 金额差值保持分为单位精确计算；负值说明业务上限已被越过。 */

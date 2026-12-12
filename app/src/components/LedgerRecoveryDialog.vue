@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import AppDrawer from './AppDrawer.vue'
 import AppDialog from './AppDialog.vue'
-import { backupPasswordError } from '../domain/backupPassword'
+import { useBackupPassword } from '../composables/useBackupPassword'
 import FormField from './FormField.vue'
 import AppRequestError from './AppRequestError.vue'
 import { dataManagementState } from '../platform/dataManagementState'
@@ -21,8 +21,7 @@ const switching = ref(false)
 const confirm = ref(false)
 const confirmRescue = ref(false)
 const snapshotTime = ref('')
-const password = ref('')
-const passwordError = computed(() => backupPasswordError(password.value, false))
+const { password, passwordValid, fieldErrors, edit, touch, clearPassword } = useBackupPassword(false)
 const incoming = ref<string>()
 const prepared = ref<PreparedRestore>()
 const rows = ref<InternalSnapshot[]>([])
@@ -86,7 +85,7 @@ async function run(task: (signal: AbortSignal) => Promise<void>, record = true) 
       }
     }
     busy.value = false
-    password.value = ''
+    clearPassword()
     controller = undefined
   }
 }
@@ -100,7 +99,7 @@ function choose() {
   })
 }
 function verify() {
-  if (!recoveryState.open || !incoming.value || passwordError.value || prepared.value) return
+  if (!recoveryState.open || !incoming.value || !passwordValid.value || prepared.value) return
   void run(async signal => {
     prepared.value = await dataManagement.prepare(incoming.value!, password.value, signal)
   })
@@ -159,7 +158,7 @@ async function closed() {
   }
 }
 watch(() => recoveryState.open, open => {
-  password.value = ''
+  clearPassword()
   if (open) {
     notice.value = ''
     rows.value = []
@@ -172,7 +171,7 @@ watch(() => recoveryState.open, open => {
 })
 onBeforeUnmount(() => {
   alive = false
-  password.value = ''
+  clearPassword()
   if (!switching.value) {
     controller?.abort()
     if (!busy.value) void release().catch(cause => {
@@ -201,10 +200,11 @@ onBeforeUnmount(() => {
           <button type="button" class="secondary-button" :disabled="busy" @click="run(refresh,false)">刷新内部快照</button>
         </template>
         <button v-if="!prepared" type="button" class="secondary-button" :disabled="busy" @click="choose">{{ incoming ? '重新选择备份文件' : '选择备份文件' }}</button>
-        <FormField v-if="incoming && !prepared" field-id="recovery-password" label="备份密码" :error="password ? passwordError : undefined">
-          <input id="recovery-password" v-model="password" type="password" autocomplete="current-password" :disabled="busy" maxlength="1024">
+        <FormField v-if="incoming && !prepared" field-id="recovery-password" label="备份密码" :error="fieldErrors.password">
+          <input id="recovery-password" v-model="password" type="password" autocomplete="current-password" :disabled="busy" maxlength="1024"
+              :aria-invalid="Boolean(fieldErrors.password) || undefined" @input="edit('password')" @focusout="touch('password')">
         </FormField>
-        <button v-if="incoming && !prepared" type="button" class="primary-button" :disabled="busy || Boolean(passwordError)" @click="verify">{{ busy ? '正在校验备份' : '校验备份' }}</button>
+        <button v-if="incoming && !prepared" type="button" class="primary-button" :disabled="busy || !passwordValid" @click="verify">{{ busy ? '正在校验备份' : '校验备份' }}</button>
         <template v-if="prepared">
           <p>备份时间：{{ formatShanghaiDateTime(snapshotTime || prepared.manifest.createdAt) }}</p>
           <p>账目 {{ prepared.manifest.tables.ledger_entry ?? 0 }} 笔，调整 {{ prepared.manifest.tables.expense_adjustment ?? 0 }} 笔，草稿 {{ prepared.manifest.tables.ledger_draft ?? 0 }} 份。</p>

@@ -36,6 +36,7 @@
 - 本地错误由 [LocalError](app/src/domain/localError.ts) 定义，包含 code、message、字段错误、traceId 与 retryable；页面通过[错误归一化](app/src/api/errors.ts)消费。
 - 前后台任务的时钟保护、数据集及 generation 隔离见[生命周期机制](agent-works/architecture/architecture-decisions.md#机制调整回收站与前后台)。
 - 页面变更按 DESIGN 维护页面、组件登记及响应式契约；导出、恢复与清空按[数据管理机制](agent-works/architecture/architecture-decisions.md#机制备份快照与数据集切换)保持文件补偿及数据集隔离。
+- 表单、操作入口和反馈遵循[表单状态与校验时机](DESIGN.md#表单状态与校验时机)，按[交互状态验证矩阵](agent-works/testing/guide.md#交互状态验证矩阵)检查适用场景的可见结果、禁止出现的状态和写入副作用。
 - 生产包不得包含探针或测试写入口；本机签名与私密材料的位置见[环境配置](agent-works/architecture/environment-configuration.md)。
 
 ## 开发与验证

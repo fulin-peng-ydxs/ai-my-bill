@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { calculateExpenseTotal, decimalToScaledInteger, formatCny, formatDecimalDisplay, multiplyDecimalHalfUp, subtractMoney } from './money'
+import { calculateExpenseTotal, decimalFieldError, decimalToScaledInteger, exceedsDecimalLimit, formatCny, formatDecimalDisplay, multiplyDecimalHalfUp, subtractMoney } from './money'
 
 describe('exact decimal money helpers', () => {
   it('never accepts binary floating point or silently truncates decimals', () => {
@@ -8,6 +8,17 @@ describe('exact decimal money helpers', () => {
     expect(() => decimalToScaledInteger('1.001', 2)).toThrow('最多允许 2 位小数')
     expect(() => decimalToScaledInteger('-1', 2)).toThrow('非负十进制字符串')
     expect(() => decimalToScaledInteger(0.1 as unknown as string, 2)).toThrow('十进制字符串')
+  })
+
+  it('超限判断保留超出允许精度的尾数，半成品和等值多余零不误报', () => {
+    expect(exceedsDecimalLimit('1.', '8.00')).toBe(false)
+    expect(exceedsDecimalLimit('9.', '8.00')).toBe(true)
+    expect(exceedsDecimalLimit('8.00000000000000000001', '8.00')).toBe(true)
+    expect(exceedsDecimalLimit('8.000', '8.00')).toBe(false)
+    expect(exceedsDecimalLimit('7.999', '8.00')).toBe(false)
+    expect(decimalFieldError('单价', '99999999.99991', 4, '99999999.9999')).toBe('单价不能超过 99,999,999.9999。')
+    expect(decimalFieldError('数量', '1000000', 3, '999999.999', true)).toBe('数量不能超过 999,999.999。')
+    expect(decimalFieldError('实付金额', '0.00', 2, '999999999.99')).toBeUndefined()
   })
 
   it('multiplies price and quantity with ROUND_HALF_UP', () => {

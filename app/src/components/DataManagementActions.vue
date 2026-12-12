@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronRight } from 'lucide-vue-next'
 import AppDrawer from './AppDrawer.vue'
 import AppDialog from './AppDialog.vue'
-import { backupPasswordError } from '../domain/backupPassword'
+import { useBackupPassword } from '../composables/useBackupPassword'
 import FormField from './FormField.vue'
 import { openRecovery } from '../platform/recoveryState'
 import AppRequestError from './AppRequestError.vue'
@@ -21,8 +21,8 @@ import { formatShanghaiBusinessDate } from '../domain/businessTime'
 const bootstrap = useBootstrapStore()
 const mode = ref<'backup' | 'status'>('backup')
 const open = ref(false), confirmClear = ref(false), busy = ref(false)
-const password = ref(''), error = ref<RequestError>(), notice = ref('')
-const passwordError = computed(() => backupPasswordError(password.value, true))
+const error = ref<RequestError>(), notice = ref('')
+const { password, passwordValid, fieldErrors, edit, touch, clearPassword } = useBackupPassword(true)
 const exported = ref<string>()
 const snapshots = ref(0), lastResult = ref('暂无恢复或清空记录')
 let controller: AbortController | undefined
@@ -61,7 +61,7 @@ async function run(task: (signal: AbortSignal) => Promise<void>) {
     dataManagementState.operationError = error.value
     await ledgerTransfers.recordDataResult({ result: controller?.signal.aborted ? 'data-cancelled' : 'data-failed' }).catch(() => {})
   }
-  finally { busy.value = false; password.value = ''; controller = undefined; void refresh() }
+  finally { busy.value = false; clearPassword(); controller = undefined; void refresh() }
 }
 async function releaseFiles() {
   const id = exported.value
@@ -82,7 +82,7 @@ async function select(key: string) {
   if (key === 'status') await refresh()
 }
 function backup() {
-  if (!open.value || mode.value !== 'backup' || exported.value || passwordError.value) return
+  if (!open.value || mode.value !== 'backup' || exported.value || !passwordValid.value) return
   void run(async signal => {
     await flushDrafts(true)
     const result = await dataManagement.backup(password.value,signal)
@@ -117,7 +117,7 @@ async function drawerClosed() {
   }
 }
 // 密码立即清除；能力/预览等正文状态等原生 close 事件再释放，退场期间保持原内容。
-watch(open, value => { if (!value && !switching) password.value = '' })
+watch(open, value => { if (!value && !switching) clearPassword() })
 watch(() => dataManagementState.operationError, value => { error.value = value })
 onMounted(refresh)
 onBeforeUnmount(() => {
@@ -145,10 +145,11 @@ onBeforeUnmount(() => {
       <div class="drawer-setting-content">
         <template v-if="mode === 'backup'">
           <p class="field-help">包含账目、字典、模板、偏好、草稿和回收站。请保管密码，忘记后无法恢复该文件。</p>
-          <FormField v-if="!exported" field-id="backup-password" label="备份密码" :error="password ? passwordError : undefined" help="至少 8 个字符；密码仅用于备份文件。">
-            <input id="backup-password" v-model="password" type="password" autocomplete="new-password" :disabled="busy" maxlength="1024">
+          <FormField v-if="!exported" field-id="backup-password" label="备份密码" :error="fieldErrors.password" help="至少 8 个字符；密码仅用于备份文件。">
+            <input id="backup-password" v-model="password" type="password" autocomplete="new-password" :disabled="busy" maxlength="1024"
+              :aria-invalid="Boolean(fieldErrors.password) || undefined" @input="edit('password')" @focusout="touch('password')">
           </FormField>
-          <button v-if="!exported" type="button" class="primary-button" :disabled="busy || Boolean(passwordError)" @click="backup">{{ busy ? '正在创建备份' : '创建并保存备份' }}</button>
+          <button v-if="!exported" type="button" class="primary-button" :disabled="busy || !passwordValid" @click="backup">{{ busy ? '正在创建备份' : '创建并保存备份' }}</button>
           <button v-else type="button" class="primary-button" :disabled="busy" @click="saveAgain">重新保存备份</button>
         </template>
         <template v-else>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useFeedback } from '../composables/useFeedback'
+import { useFieldValidation } from '../composables/useFormState'
 import { Clock3, NotebookPen } from 'lucide-vue-next'
 import { useRefreshOnReturn } from '../composables/useRefreshOnReturn'
 import { useLatestRequest } from '../composables/useLatestRequest'
@@ -12,6 +14,7 @@ import {
 import { listDictionaryCandidates, type DictionaryPage } from '../api/dictionaries'
 import {
   calculateExpenseTotal, decimalToScaledInteger, formatCny, formatDecimalDisplay, scaledIntegerToDecimal, isDecimalInRange, MONEY_MAX,
+  exceedsDecimalLimit, UNIT_PRICE_MAX, QUANTITY_MAX,
 } from '../domain/money'
 import { expenseContinuationFields } from '../domain/expense'
 import { createExpenseProductSelection } from '../domain/expenseProductSelection'
@@ -78,7 +81,6 @@ const optionFailures = ref<{ label: string, error: RequestError }[]>([])
 const optionsRequest = useLatestRequest<PromiseSettledResult<DictionaryPage>[]>()
 const optionsLoading = computed(() => optionsRequest.status.value === 'loading' || optionsRequest.refreshing.value)
 const optionsInitialLoading = computed(() => optionsRequest.status.value === 'loading')
-const errors = reactive<Partial<Record<ExpenseField, string>>>({})
 const submitting = ref(false)
 watch(submitting, value => emit('busyChange', value), { flush: 'sync' })
 onScopeDispose(() => emit('busyChange', false))
@@ -86,9 +88,7 @@ const undoing = ref(false)
 const saved = ref<ExpenseResponse>()
 const savedIdempotencyKey = ref('')
 const detailOpen = ref(false)
-const toastOpen = ref(false)
-const toastMessage = ref('')
-const toastKind = ref<'success' | 'error'>('success')
+const { toastOpen, toastMessage, toastKind, notificationKey, notify } = useFeedback()
 const productCombobox = ref<{ reset: () => void }>()
 const idempotencyAttempt = createIdempotencyAttemptTracker()
 const appliedTemplateRevision = ref(props.templateRevision ?? 0)
@@ -106,7 +106,7 @@ const calculatedAmount = computed(() => {
   try {
     return calculateExpenseTotal(form.unitPrice, form.quantity)
   } catch {
-    return '0.00'
+    return undefined
   }
 })
 const effectiveAdjustmentMinimum = ref('0.00')
@@ -114,7 +114,7 @@ const differenceText = computed(() => {
   if (editMode.value && decimalToScaledInteger(effectiveAdjustmentMinimum.value, 2) > 0n) {
     return `已生效退款/报销合计 ${formatCny(effectiveAdjustmentMinimum.value)}，实付金额不得低于此金额`
   }
-  if (!isDecimalInRange(form.paidAmount, 2, MONEY_MAX)) return '填写后显示与计算金额的差额'
+  if (!calculatedAmount.value || !isDecimalInRange(form.paidAmount, 2, MONEY_MAX)) return '填写后显示与计算金额的差额'
   const paidCents = decimalToScaledInteger(form.paidAmount, 2)
   const calculatedCents = decimalToScaledInteger(calculatedAmount.value, 2)
   const difference = paidCents - calculatedCents
@@ -133,6 +133,30 @@ const categorySummary = computed(() => [
 ].filter(Boolean).join(' / ') || (form.primaryCategoryId ? '已选分类' : '请选择分类'))
 const editDirty = computed(() => editMode.value && editBaseline.value !== entryEditKey(form))
 
+const validation = computed(() => {
+  const issues = validateExpenseForm(form)
+  if (editMode.value && !issues.paidAmount) {
+    const minimum = validateExpensePaidMinimum(form.paidAmount, effectiveAdjustmentMinimum.value)
+    if (minimum) issues.paidAmount = minimum
+  }
+  return issues
+})
+const { valid, fieldErrors, errors, edit: clearError, touch, showCurrentIssues, resetValidation } = useFieldValidation<ExpenseField>(validation, field =>
+  field === 'calculatedAmount' ||
+  (field === 'unitPrice' && exceedsDecimalLimit(form.unitPrice, UNIT_PRICE_MAX)) ||
+  (field === 'quantity' && exceedsDecimalLimit(form.quantity, QUANTITY_MAX)) ||
+  (field === 'paidAmount' && exceedsDecimalLimit(form.paidAmount, MONEY_MAX)))
+const { busy, fieldsDisabled, canReset, canSave, beginSubmit, endSubmit, resetSubmission } = useEntryActions({
+  submitting, undoing, conflict: versionConflict, restored: draft.restored,
+  editing: editMode, edited: editDirty, changed, valid,
+})
+
+function resetInteraction() {
+  resetValidation()
+  resetSubmission()
+  toastOpen.value = false
+}
+
 function applyEditEntry(value: ExpenseResponse): void {
   Object.assign(form, expenseFormFromResponse(value))
   editVersion.value = value.version
@@ -141,7 +165,7 @@ function applyEditEntry(value: ExpenseResponse): void {
   versionConflict.value = false
   productSelection.reset(true)
   ensureEditOptions(value)
-  Object.keys(errors).forEach((key) => delete errors[key as ExpenseField])
+  resetInteraction()
   idempotencyAttempt.reset()
 }
 
@@ -158,6 +182,7 @@ watch(() => props.editEntry, (value) => { if (value) applyEditEntry(value) }, { 
 
 watch(() => draft.restored.value, (restored) => {
   if (!restored || editMode.value) return
+  resetInteraction()
   const { productSelectionState, ...stored } = draft.data.value
   Object.assign(form, resetDefaults(), stored, {
     unitPrice: formatDecimalDisplay(stored.unitPrice ?? ''),
@@ -190,7 +215,7 @@ watch([() => draft.restored.value, () => props.templateRevision], ([restored, re
     purchaseChannelId: selection.purchaseChannelId ?? '', locationLabelId: selection.locationLabelId ?? '',
     note: '',
   })
-  Object.keys(errors).forEach((key) => delete errors[key as ExpenseField])
+  resetInteraction()
   productSelection.template(emptyForm())
   saved.value = undefined
   templateUnavailableFields.value = selection.unavailableFields
@@ -212,26 +237,24 @@ function persist(): void {
   void draft.replace(changed.value ? { ...form, productSelectionState: productSelection.serialize() } : {})
 }
 
-function clearError(field: ExpenseField): void {
-  delete errors[field]
-}
-
 function fieldChanged(field: keyof ExpenseFormState): void {
   productSelection.touch(field)
   templateUnavailableFields.value = templateUnavailableFields.value.filter(key =>
     field === 'primaryCategoryId' || field === 'secondaryCategoryId'
       ? key !== 'primaryCategoryId' && key !== 'secondaryCategoryId' : key !== field)
   clearError(field)
+  if (field !== 'paidAmount') touch(field)
   persist()
 }
 
 function amountChanged(field: 'unitPrice' | 'quantity'): void {
   productSelection.touch(field)
-  clearError('unitPrice')
-  clearError('quantity')
+  clearError(field)
   clearError('calculatedAmount')
   // 清除量价中的一项不连带抹去实付；重新填齐后仍按原自动/手动模式计算。
+  const previousPaid = form.paidAmount
   if (form.unitPrice && form.quantity) productSelection.recalculate()
+  if (form.paidAmount !== previousPaid) clearError('paidAmount')
   persist()
 }
 
@@ -315,29 +338,6 @@ async function loadOptions(): Promise<void> {
   if (props.editEntry) ensureEditOptions(props.editEntry)
 }
 
-const validation = computed(() => {
-  const issues = validateExpenseForm(form)
-  if (editMode.value && !issues.paidAmount) {
-    const minimum = validateExpensePaidMinimum(form.paidAmount, effectiveAdjustmentMinimum.value)
-    if (minimum) issues.paidAmount = minimum
-  }
-  return issues
-})
-const { busy, canReset, canSave } = useEntryActions({
-  submitting, undoing, conflict: versionConflict, restored: draft.restored,
-  editing: editMode, edited: editDirty, changed, validation,
-})
-const fieldErrors = computed(() => {
-  const issues = { ...errors }
-  for (const [field, message] of Object.entries(validation.value)) {
-    if (editMode.value || !(field in form) || form[field as keyof typeof form] ||
-        (changed.value && field === Object.keys(validation.value)[0])) {
-      issues[field as ExpenseField] = message
-    }
-  }
-  return issues
-})
-
 // 保存后和主动清理使用相同的初始值，只有“保存并继续”保留连续填报字段。
 function resetFields(continueEntry: boolean): void {
   const retained = continueEntry ? expenseContinuationFields(form) : {}
@@ -348,7 +348,7 @@ function resetFields(continueEntry: boolean): void {
   templateUnavailableFields.value = []
   emit('templateConsumed')
   idempotencyAttempt.reset()
-  Object.keys(errors).forEach(key => delete errors[key as ExpenseField])
+  resetInteraction()
 }
 
 const resetVersion = ref(0)
@@ -356,15 +356,13 @@ function resetEntry(): void {
   if (!canReset.value) return
   resetFields(false)
   resetVersion.value++
-  toastOpen.value = false
   void draft.clear()
 }
 defineExpose({ canReset, resetEntry, busy })
 
 async function submit(continueEntry: boolean): Promise<void> {
-  if (!canSave.value) return
-  Object.keys(errors).forEach(key => delete errors[key as ExpenseField])
-  submitting.value = true
+  if (!beginSubmit()) return
+  resetValidation()
   try {
     await draft.beginSubmit()
     const body = expenseRequestFromForm(form)
@@ -378,10 +376,8 @@ async function submit(continueEntry: boolean): Promise<void> {
     saved.value = await createExpense(body, idempotencyKey)
     savedIdempotencyKey.value = idempotencyKey
     detailOpen.value = false
-    toastKind.value = 'success'
-    toastMessage.value = '支出已保存，可撤销本次保存。'
-    toastOpen.value = true
     resetFields(continueEntry)
+    notify('支出已保存，可撤销本次保存。')
     await draft.clear()
   } catch (error) {
     const failure = normalizeRequestError(error)
@@ -389,12 +385,10 @@ async function submit(continueEntry: boolean): Promise<void> {
       errors[field as ExpenseField] = messages[0]
     })
     versionConflict.value = error instanceof LocalError && error.code === 'LEDGER_VERSION_CONFLICT'
-    toastKind.value = 'error'
-    toastMessage.value = failure.message
-    toastOpen.value = true
+    notify(failure.message, 'error')
   } finally {
     draft.endSubmit()
-    submitting.value = false
+    endSubmit()
   }
 }
 
@@ -409,15 +403,13 @@ async function resolveConflict(overwrite: boolean): Promise<void> {
       effectiveAdjustmentMinimum.value = latest.effectiveAdjustmentAmount ?? '0.00'
       editBaseline.value = entryEditKey(expenseFormFromResponse(latest))
       versionConflict.value = false
+      resetInteraction()
+      showCurrentIssues()
       idempotencyAttempt.reset()
-      toastKind.value = 'success'
-      toastMessage.value = '已同步最新版本；你的输入仍保留，请确认后再次保存。'
-      toastOpen.value = true
+      notify('已同步最新版本；你的输入仍保留，请确认后再次保存。')
     }
   } catch (error) {
-    toastKind.value = 'error'
-    toastMessage.value = error instanceof Error ? error.message : '加载最新支出失败。'
-    toastOpen.value = true
+    notify(error instanceof Error ? error.message : '加载最新支出失败。', 'error')
   } finally { submitting.value = false }
 }
 
@@ -429,13 +421,9 @@ async function undo(): Promise<void> {
     saved.value = undefined
     savedIdempotencyKey.value = ''
     detailOpen.value = false
-    toastKind.value = 'success'
-    toastMessage.value = '本次保存已撤销。'
-    toastOpen.value = true
+    notify('本次保存已撤销。')
   } catch (error) {
-    toastKind.value = 'error'
-    toastMessage.value = error instanceof Error ? error.message : '撤销失败，请稍后重试。'
-    toastOpen.value = true
+    notify(error instanceof Error ? error.message : '撤销失败，请稍后重试。', 'error')
   } finally {
     undoing.value = false
   }
@@ -513,7 +501,7 @@ useRefreshOnReturn(() => loadOptions())
             ref="productCombobox"
             :model-value="form.productId"
             :model-name="form.productName"
-            :disabled="submitting"
+            :disabled="fieldsDisabled"
             :error="fieldErrors.productId"
             @select="selectProduct"
             @clear="clearProduct"
@@ -522,7 +510,7 @@ useRefreshOnReturn(() => loadOptions())
             class="entry-category-picker"
             title="分类"
             :summary="categorySummary"
-            :invalid="Boolean(errors.primaryCategoryId || errors.secondaryCategoryId)"
+            :invalid="Boolean(fieldErrors.primaryCategoryId || fieldErrors.secondaryCategoryId)"
             compact
           >
             <div class="form-grid-two entry-short-fields">
@@ -532,7 +520,7 @@ useRefreshOnReturn(() => loadOptions())
                 label="一级分类"
                 :items="rootCategories"
                 :model-value="form.primaryCategoryId"
-                :disabled="submitting || optionsInitialLoading"
+                :disabled="fieldsDisabled || optionsInitialLoading"
                 :error="fieldErrors.primaryCategoryId"
                 @select="selectCategory($event, 'primary')"
                 @resolved="ensureOption('categories', $event.id, $event.name, $event.parentId)"
@@ -546,7 +534,7 @@ useRefreshOnReturn(() => loadOptions())
                 :items="secondaryCategories"
                 :model-value="form.secondaryCategoryId"
                 :parent-id="form.primaryCategoryId"
-                :disabled="submitting || optionsInitialLoading || !form.primaryCategoryId"
+                :disabled="fieldsDisabled || optionsInitialLoading || !form.primaryCategoryId"
                 :error="fieldErrors.secondaryCategoryId"
                 @select="selectCategory($event, 'secondary')"
                 @resolved="ensureOption('categories', $event.id, $event.name, $event.parentId)"
@@ -566,10 +554,12 @@ useRefreshOnReturn(() => loadOptions())
                 <input
                   id="expense-unit-price"
                   v-model="form.unitPrice"
+                  :aria-invalid="Boolean(fieldErrors.unitPrice) || undefined"
+                  @focusout="touch('unitPrice')"
                   inputmode="decimal"
                   placeholder="0"
                   :aria-describedby="describedBy"
-                  :disabled="submitting"
+                  :disabled="fieldsDisabled"
                   @input="amountChanged('unitPrice')"
                 >
               </template>
@@ -583,9 +573,11 @@ useRefreshOnReturn(() => loadOptions())
                 <input
                   id="expense-quantity"
                   v-model="form.quantity"
+                  :aria-invalid="Boolean(fieldErrors.quantity) || undefined"
+                  @focusout="touch('quantity')"
                   inputmode="decimal"
                   :aria-describedby="describedBy"
-                  :disabled="submitting"
+                  :disabled="fieldsDisabled"
                   @input="amountChanged('quantity')"
                 >
               </template>
@@ -596,7 +588,7 @@ useRefreshOnReturn(() => loadOptions())
               label="单位"
               :items="optionItems.units"
               :model-value="form.unitId"
-              :disabled="submitting"
+              :disabled="fieldsDisabled"
               :error="fieldErrors.unitId"
               @select="ensureOption('units', $event.id, $event.name); form.unitId = $event.id; fieldChanged('unitId')"
               @clear="form.unitId = ''; fieldChanged('unitId')"
@@ -609,12 +601,13 @@ useRefreshOnReturn(() => loadOptions())
             field-id="expense-paid-amount"
             label="实付金额"
             tone="expense"
-            :disabled="submitting"
+            :disabled="fieldsDisabled"
             :error="fieldErrors.calculatedAmount || fieldErrors.paidAmount"
+            @focusout="touch('paidAmount')"
             @update:model-value="paidChanged"
           >
             <template #help>
-              <span>计算金额 {{ formatCny(calculatedAmount) }}</span>
+              <span>计算金额 {{ calculatedAmount ? formatCny(calculatedAmount) : '—' }}</span>
               <span class="field-help-detail">· {{ differenceText }}</span>
             </template>
           </AmountField>
@@ -625,7 +618,7 @@ useRefreshOnReturn(() => loadOptions())
             :items="optionItems.funding"
             :loading="optionsInitialLoading"
             :model-value="form.fundingChannelId"
-            :disabled="submitting"
+            :disabled="fieldsDisabled"
             :error="fieldErrors.fundingChannelId"
             @selected="ensureOption('funding', $event.id, $event.name)"
             @update:model-value="form.fundingChannelId = $event; fieldChanged('fundingChannelId')"
@@ -642,10 +635,11 @@ useRefreshOnReturn(() => loadOptions())
               <DateTimeControl
                 id="expense-occurred-at"
                 v-model="form.occurredAt"
+                :aria-invalid="Boolean(fieldErrors.occurredAt) || undefined"
                 indicator
                 :aria-describedby="describedBy"
-                :disabled="submitting"
-                @change="clearError('occurredAt'); persist()"
+                :disabled="fieldsDisabled"
+                @change="clearError('occurredAt'); touch('occurredAt'); persist()"
               />
             </template>
           </FormField>
@@ -656,7 +650,7 @@ useRefreshOnReturn(() => loadOptions())
           title="补充信息"
           :icon="NotebookPen"
           :summary="supplementSummary"
-          :invalid="Boolean(errors.purchaseChannelId || errors.locationLabelId || errors.note)"
+          :invalid="Boolean(fieldErrors.purchaseChannelId || fieldErrors.locationLabelId || fieldErrors.note)"
         >
           <DictionaryPicker
             type="purchase-channel"
@@ -665,7 +659,7 @@ useRefreshOnReturn(() => loadOptions())
             optional
             :items="optionItems.purchase"
             :model-value="form.purchaseChannelId"
-            :disabled="submitting"
+            :disabled="fieldsDisabled"
             :error="fieldErrors.purchaseChannelId"
             @selected="ensureOption('purchase', $event.id, $event.name)"
             @update:model-value="form.purchaseChannelId = $event; fieldChanged('purchaseChannelId')"
@@ -673,7 +667,7 @@ useRefreshOnReturn(() => loadOptions())
           <LocationLabelPicker
             :items="optionItems.locations"
             :model-value="form.locationLabelId"
-            :disabled="submitting"
+            :disabled="fieldsDisabled"
             :error="fieldErrors.locationLabelId"
             @selected="ensureOption('locations', $event.id, $event.name)"
             @update:model-value="form.locationLabelId = $event; clearError('locationLabelId'); persist()"
@@ -688,8 +682,10 @@ useRefreshOnReturn(() => loadOptions())
               <textarea
                 id="expense-note"
                 v-model="form.note"
+                :aria-invalid="Boolean(fieldErrors.note) || undefined"
+                @focusout="touch('note')"
                 :aria-describedby="describedBy"
-                :disabled="submitting"
+                :disabled="fieldsDisabled"
                 @input="clearError('note'); persist()"
               />
             </template>
@@ -704,7 +700,7 @@ useRefreshOnReturn(() => loadOptions())
         :description="`${saved.primaryCategoryName}${saved.secondaryCategoryName ? ` / ${saved.secondaryCategoryName}` : ''} · ${saved.fundingChannelName}`"
         tone="expense"
         :undoing="undoing"
-        :disabled="submitting"
+        :disabled="fieldsDisabled"
         @undo="undo"
       >
         <button
@@ -752,7 +748,7 @@ useRefreshOnReturn(() => loadOptions())
       v-model:open="toastOpen"
       :message="toastMessage"
       :kind="toastKind"
-      :notification-key="saved?.id"
+      :notification-key="notificationKey"
       :action-label="saved && !editMode && toastKind === 'success' ? '撤销' : undefined"
       :action-disabled="undoing || submitting"
       @action="undo"

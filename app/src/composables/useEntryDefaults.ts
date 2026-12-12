@@ -1,4 +1,5 @@
 import { computed, shallowRef, type Ref } from 'vue'
+import { useFormState } from './useFormState'
 import type { ExpenseFormState, IncomeFormState } from '../domain/ledgerEntryForm'
 
 /** 时间以本轮初始化的值为准，不能让时钟走动把空表变成有改动。 */
@@ -21,11 +22,15 @@ export function useEntryDefaults<T extends ExpenseFormState | IncomeFormState>(
 /** 新增、编辑共用操作条件；失败后保留输入和本地字段反馈，不锁死重试。 */
 export function useEntryActions(state: {
   submitting: Ref<boolean>, undoing: Ref<boolean>, conflict: Ref<boolean>, restored: Ref<boolean>,
-  editing: Ref<boolean>, edited: Ref<boolean>, changed: Ref<boolean>, validation: Ref<object>,
+  editing: Ref<boolean>, edited: Ref<boolean>, changed: Ref<boolean>, valid: Ref<boolean>,
 }) {
-  const busy = computed(() => state.submitting.value || state.undoing.value)
-  const canReset = computed(() => !busy.value && !state.editing.value && state.restored.value && state.changed.value)
-  const canSave = computed(() => !busy.value && !state.conflict.value &&
-    (state.editing.value ? state.edited.value : canReset.value) && !Object.keys(state.validation.value).length)
-  return { busy, canReset, canSave }
+  const restoring = computed(() => !state.editing.value && !state.restored.value)
+  const fieldsDisabled = computed(() => restoring.value || state.submitting.value)
+  const form = useFormState({
+    submitting: state.submitting, valid: state.valid,
+    dirty: computed(() => state.editing.value ? state.edited.value : state.changed.value),
+    restoring,
+    blocked: computed(() => state.undoing.value || state.conflict.value),
+  })
+  return { ...form, fieldsDisabled, canReset: computed(() => !state.editing.value && form.canReset.value) }
 }

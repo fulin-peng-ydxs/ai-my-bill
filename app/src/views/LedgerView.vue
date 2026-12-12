@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useFeedback } from '../composables/useFeedback'
 import AppLoadingHint from '../components/AppLoadingHint.vue'
 import { decimalToScaledInteger, formatCny } from '../domain/money'
 import { formatLedgerCounterparty } from '../domain/ledgerFormatting'
@@ -29,7 +30,7 @@ import AppAsyncRegion from '../components/AppAsyncRegion.vue'
 import AppToast from '../components/AppToast.vue'
 import DataExportAction from '../components/DataExportAction.vue'
 import FilterSheet from '../components/FilterSheet.vue'
-import DateTimeControl from '../components/DateTimeControl.vue'
+import FilterDateRange from '../components/FilterDateRange.vue'
 import ExpenseEntryForm from '../components/ExpenseEntryForm.vue'
 import ExpenseAdjustmentDetail from '../components/ExpenseAdjustmentDetail.vue'
 import ExpenseAdjustmentForm from '../components/ExpenseAdjustmentForm.vue'
@@ -66,14 +67,12 @@ const filters = ref<LedgerFilters>({ query: '', type: 'ALL', lifecycle: 'ACTIVE'
 const draft = ref<LedgerFilters>({ ...filters.value })
 const filterOpen = ref(false)
 const focusedFilter = ref<'range' | 'type' | 'fundingChannelId'>()
-const { canApply, rangeError } = useFilterActions(filterOpen, draft, filters)
+const { canApply, dateErrors, touchDate } = useFilterActions(filterOpen, draft, filters)
 const contextItem = ref<LedgerItem>()
 const contextOpen = ref(false)
 const contextBusy = ref(false)
 const contextRefreshing = ref(false)
-const toastOpen = ref(false)
-const toastMessage = ref('')
-const toastKind = ref<'success' | 'error'>('success')
+const { toastOpen, toastMessage, toastKind, notificationKey, notify } = useFeedback()
 const editOpen = ref(false)
 const editBusy = ref(false)
 const editTarget = ref<LedgerItem>()
@@ -120,9 +119,7 @@ const exportRequest = computed(() => ({ scope: 'CURRENT_FILTERS' as const, ...fi
 
 function showExportNotice(message: string, kind: 'success' | 'error'): void {
   pendingUndo.value = undefined
-  toastMessage.value = message
-  toastKind.value = kind
-  toastOpen.value = true
+  notify(message, kind)
 }
 
 watch([() => route.fullPath, () => preferences.status], async () => {
@@ -237,7 +234,7 @@ async function requestAdjustmentOpen(value: boolean): Promise<void> {
 async function adjustmentSaved(): Promise<void> {
   adjustmentOpen.value = false
   pendingUndo.value = undefined
-  toastKind.value = 'success'; toastMessage.value = '退款/报销调整已保存，原支出净额已更新。'; toastOpen.value = true
+  notify('退款/报销调整已保存，原支出净额已更新。')
   contextRefreshing.value = true
   try {
     await list.refresh()
@@ -254,11 +251,11 @@ async function confirmRevoke(): Promise<void> {
     adjustmentRequest.data.value = await revokeExpenseAdjustment(detail.id, detail.version, revokeAttempt.keyFor(request))
     revokeAttempt.reset(); revokeConfirmOpen.value = false
     pendingUndo.value = undefined
-    toastKind.value = 'success'; toastMessage.value = '调整已撤销，原支出净额已恢复。'; toastOpen.value = true
+    notify('调整已撤销，原支出净额已恢复。')
     await list.refresh()
     refreshOverlayItems()
   } catch (cause) {
-    toastKind.value = 'error'; toastMessage.value = cause instanceof Error ? cause.message : '撤销调整失败，请重试。'; toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '撤销调整失败，请重试。', 'error')
   } finally { revoking.value = false }
 }
 
@@ -277,9 +274,7 @@ function manageDetail(source: 'edit' | 'trash' | 'adjustment'): void {
 async function editSaved(value: ExpenseResponse | IncomeResponse): Promise<void> {
   editOpen.value = false
   pendingUndo.value = undefined
-  toastKind.value = 'success'
-  toastMessage.value = `${'productName' in value ? '支出' : '收入'}修改已保存。`
-  toastOpen.value = true
+  notify(`${'productName' in value ? '支出' : '收入'}修改已保存。`)
   await list.refresh()
 }
 
@@ -310,15 +305,11 @@ async function contextAction(key: string): Promise<void> {
   try {
     await upsertDailyTemplateFromLedger(item.id)
     pendingUndo.value = undefined
-    toastMessage.value = `“${item.title}”已保存为日常${item.entryType === 'EXPENSE' ? '支出' : '收入'}`
-    toastKind.value = 'success'
+    notify(`“${item.title}”已保存为日常${item.entryType === 'EXPENSE' ? '支出' : '收入'}`)
     if (contextItem.value?.id === item.id) contextOpen.value = false
-    toastOpen.value = true
   } catch (cause) {
     pendingUndo.value = undefined
-    toastMessage.value = cause instanceof Error ? cause.message : '保存为日常失败，请重试。'
-    toastKind.value = 'error'
-    toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '保存为日常失败，请重试。', 'error')
   } finally {
     contextBusy.value = false
   }
@@ -335,16 +326,14 @@ async function runLifecycle(item: Pick<LedgerItem, 'id' | 'entryType' | 'version
     closeRecordOverlays(item.id)
     if (action === 'trash' && result) {
       pendingUndo.value = result
-      toastMessage.value = '账目已移入回收站，相关统计已更新。'
+      notify('账目已移入回收站，相关统计已更新。')
     } else {
       pendingUndo.value = undefined
-      toastMessage.value = '账目已恢复，相关调整与统计已更新。'
+      notify('账目已恢复，相关调整与统计已更新。')
     }
-    toastKind.value = 'success'; toastOpen.value = true
     await list.refresh()
   } catch (cause) {
-    toastMessage.value = cause instanceof Error ? cause.message : '账目状态更新失败，请重试。'
-    toastKind.value = 'error'; toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '账目状态更新失败，请重试。', 'error')
   } finally { lifecycleBusyId.value = '' }
 }
 
@@ -364,10 +353,10 @@ async function confirmPurge(): Promise<void> {
     lifecycleAttempt.reset(); purgeConfirmOpen.value = false; purgeTarget.value = undefined
     closeRecordOverlays(item.id)
     pendingUndo.value = undefined
-    toastKind.value = 'success'; toastMessage.value = '账目已永久删除，无法恢复。'; toastOpen.value = true
+    notify('账目已永久删除，无法恢复。')
     await list.refresh()
   } catch (cause) {
-    toastKind.value = 'error'; toastMessage.value = cause instanceof Error ? cause.message : '永久删除失败，请重试。'; toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '永久删除失败，请重试。', 'error')
   } finally { lifecycleBusyId.value = '' }
 }
 
@@ -527,7 +516,6 @@ useRefreshOnReturn(() => list.refresh())
             v-if="showFilter('range')"
             field-id="ledger-range"
             label="日期范围"
-            :error="rangeError"
           >
             <select
               id="ledger-range"
@@ -562,35 +550,15 @@ useRefreshOnReturn(() => list.refresh())
             </select>
           </FormField>
         </div>
-        <div
+        <FilterDateRange
           v-if="showFilter('range') && draft.range === 'CUSTOM'"
+          v-model:start-date="draft.startDate"
+          v-model:end-date="draft.endDate"
+          prefix="ledger"
           class="custom-date-range"
-        >
-          <FormField
-            field-id="ledger-start-date"
-            label="开始日期"
-          >
-            <DateTimeControl
-              id="ledger-start-date"
-              v-model="draft.startDate"
-              :aria-describedby="rangeError ? 'ledger-range-error' : undefined"
-              :aria-invalid="Boolean(rangeError)"
-              type="date"
-            />
-          </FormField>
-          <FormField
-            field-id="ledger-end-date"
-            label="结束日期"
-          >
-            <DateTimeControl
-              id="ledger-end-date"
-              v-model="draft.endDate"
-              :aria-describedby="rangeError ? 'ledger-range-error' : undefined"
-              :aria-invalid="Boolean(rangeError)"
-              type="date"
-            />
-          </FormField>
-        </div>
+          :errors="dateErrors"
+          @touch="touchDate"
+        />
         <DictionaryFilterPicker
           v-if="showFilter('fundingChannelId')"
           id="ledger-funding"
@@ -774,6 +742,7 @@ useRefreshOnReturn(() => list.refresh())
         v-model:open="toastOpen"
         :message="toastMessage"
         :kind="toastKind"
+        :notification-key="notificationKey"
         :action-label="pendingUndo && toastKind === 'success' ? '撤销' : undefined"
         :action-disabled="Boolean(lifecycleBusyId)"
         @action="undoTrash"

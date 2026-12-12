@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useFeedback } from '../composables/useFeedback'
 import { computed, ref, watch } from 'vue'
 import AppDrawer from '../components/AppDrawer.vue'
 import AppDialog from '../components/AppDialog.vue'
@@ -32,9 +33,7 @@ const drawerOpen = ref(false)
 const activeSetting = ref('appearance')
 const resetOpen = ref(false)
 const resetError = ref<RequestError>()
-const toastOpen = ref(false)
-const toastMessage = ref('')
-const toastKind = ref<'success' | 'error'>('success')
+const { toastOpen, toastMessage, toastKind, notificationKey, notify } = useFeedback()
 const fullExportRequest = { scope: 'ALL_DATA' as const }
 const fundingRequest = useLatestRequest<Awaited<ReturnType<typeof listDictionaryCandidates>>>()
 const fundingOptions = computed(() => fundingRequest.data.value?.items ?? [])
@@ -101,17 +100,10 @@ async function confirmReset() {
   try {
     await preferencesStore.reset()
     resetOpen.value = false
-    toastKind.value = 'success'
-    toastMessage.value = '偏好已恢复默认。'
-    toastOpen.value = true
+    notify('偏好已恢复默认。')
   } catch (error) {
     resetError.value = normalizeRequestError(error)
   }
-}
-function showExportNotice(message: string, kind: 'success' | 'error') {
-  toastMessage.value = message
-  toastKind.value = kind
-  toastOpen.value = true
 }
 </script>
 
@@ -166,7 +158,7 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         <DataExportAction
           :request="fullExportRequest"
           presentation="setting"
-          @notify="showExportNotice"
+          @notify="notify"
         />
         <DataManagementActions />
       </SettingsDisclosureList>
@@ -317,6 +309,7 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         v-model:open="toastOpen"
         :message="toastMessage"
         :kind="toastKind"
+        :notification-key="notificationKey"
       />
     </template>
   </PageWorkspace>

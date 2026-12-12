@@ -20,7 +20,7 @@ import AppRequestError from '../components/AppRequestError.vue'
 import AppStateBlock from '../components/AppStateBlock.vue'
 import ChartPanel from '../components/ChartPanel.vue'
 import FilterSheet from '../components/FilterSheet.vue'
-import DateTimeControl from '../components/DateTimeControl.vue'
+import FilterDateRange from '../components/FilterDateRange.vue'
 import FormField from '../components/FormField.vue'
 import GlobalLedgerSearch from '../components/GlobalLedgerSearch.vue'
 import MoneySummary, { type MoneySummaryItem } from '../components/MoneySummary.vue'
@@ -63,7 +63,7 @@ function openComparison(value: NonNullable<typeof comparisonResult.value>): void
   comparisonOpen.value = true
 }
 const focusedFilter = ref<keyof ReportFilters>()
-const { canApply, rangeError } = useFilterActions(filterOpen, draft, filters)
+const { canApply, dateErrors, touchDate } = useFilterActions(filterOpen, draft, filters)
 const defaultRange = computed<LedgerDateRange>(() => preferences.values.reportDefaultRange)
 const hasFilters = computed(() => hasFilterChanges(filters.value, clearedReportFilters(defaultRange.value, filters.value.scope)))
 const parsed = computed(() => parseReportRoute(route.query, defaultRange.value))
@@ -470,7 +470,6 @@ useRefreshOnReturn(() => load())
           v-if="showFilter('range')"
           field-id="report-range"
           label="日期范围"
-          :error="rangeError"
         >
           <template #default="{ describedBy }">
             <select
@@ -489,35 +488,15 @@ useRefreshOnReturn(() => load())
             </select>
           </template>
         </FormField>
-        <div
+        <FilterDateRange
           v-if="showFilter('range') && draft.range === 'CUSTOM'"
+          v-model:start-date="draft.startDate"
+          v-model:end-date="draft.endDate"
+          prefix="report"
           class="form-grid-two"
-        >
-          <FormField
-            field-id="report-start-date"
-            label="开始日期"
-          >
-            <DateTimeControl
-              id="report-start-date"
-              v-model="draft.startDate"
-              :aria-describedby="rangeError ? 'report-range-error' : undefined"
-              :aria-invalid="Boolean(rangeError)"
-              type="date"
-            />
-          </FormField>
-          <FormField
-            field-id="report-end-date"
-            label="结束日期"
-          >
-            <DateTimeControl
-              id="report-end-date"
-              v-model="draft.endDate"
-              :aria-describedby="rangeError ? 'report-range-error' : undefined"
-              :aria-invalid="Boolean(rangeError)"
-              type="date"
-            />
-          </FormField>
-        </div>
+          :errors="dateErrors"
+          @touch="touchDate"
+        />
         <DictionaryFilterPicker
           v-if="showFilter('fundingChannelId')"
           id="report-funding"
