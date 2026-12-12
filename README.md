@@ -62,6 +62,21 @@ PR 自动执行固定基础及按变更命中的常规检查，以 `CI common re
 
 在 Mac 上安装匹配的 Xcode 和 iOS SDK 后，运行 `npm run ios:open`，也可直接打开 `app/ios/App/App.xcodeproj`。在 App → Signing & Capabilities 中选择自己的 Team，连接并解锁 iPhone、完成系统要求的信任与开发者模式，然后由 Xcode 构建安装。账号、密码和系统授权只在 Apple/Xcode 界面操作。本次交付采用免费签名，付费日常签名转后续事项；`build:ios-app` 生成未签名产物，不能直接安装。直接通过 Xcode、Device Hub 等安装不会自动更新项目安装登记；后续清理前按[安装登记与设备核对](agent-works/testing/guide.md#安装登记与设备核对)处理。
 
+### 日常真机安装
+
+仅要求“安装到手机”或体验当前修改时，默认使用开发安装。保留未提交的工作区内容，不自动提交、不递增版本、不占用发布编号。开发包与发布包共用 App 标识，会覆盖手机上的程序并使用原账本。涉及数据迁移时先导出完整备份。
+
+使用本机已配置的 Xcode 签名和项目回执密钥，参数取自 Xcode Team 与目标 iPhone。以下命令在仓库根目录执行，第一条只构建，第二条独立完成构建、覆盖安装和启动，无需依次执行。
+
+```bash
+npm run release:ios -- dev-build --team "$APPLE_TEAM" --device "$IPHONE_UDID" --signing personal
+npm run release:ios -- dev-install --team "$APPLE_TEAM" --device "$IPHONE_UDID" --signing personal
+```
+
+开发安装输出包目录和独立的安装回执路径，启动后核对页面并关闭预览。若只输出目录，检查命令错误和本机安装日志，不能据此判定手机已打开。开发包不参与人工发布验收或归档。明确要求发布验收时走[版本与候选出包](#版本与候选出包)。
+
+### 签名与制品保留
+
 待验候选位于 `.local/ios/candidates/`，已交付制品及校验清单位于 `.local/ios/releases/`，与 Git 源码和原始备份分开保存，不上传凭据或设备描述文件。开发签名包只适用于描述文件覆盖的设备及有效期；重新构建后核对 Bundle ID 与 Team，优先覆盖安装保留容器。到期无法打开时，在 Mac/Xcode 完成有效签名后覆盖安装，不通过卸载解决；签名身份改变时先使用外部完整备份走迁移恢复。免费账号的有效期以实际 profile 为准，不能假定每次构建都会自动延长。归档原包的有效期读取对应 `release.json` 的 `profileExpiresAt`；续签制品的位置及有效期读取本机 `.local/ios/maintenance/signature-renewals.json`，不以原包日期推断手机当前签名。
 
 从图标进入后先等待本地账本初始化，成功后显示“记一笔、报表、明细、我的”。新账本可从“选项管理”维护字典，再录入一笔收支并在明细中核对。打开失败保留原账本，沿页面提示重试；不删除数据库解决版本不兼容。

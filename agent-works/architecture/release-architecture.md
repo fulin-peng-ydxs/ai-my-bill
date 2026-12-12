@@ -22,7 +22,7 @@
 
 版本计算以配置中的已分配版本为基准：patch 递增末位，minor 递增中间位并将末位归零，build 同时加一。`preparation` 保存本轮类型及原基准，同轮同参数重试复用号码；开启下一轮须用 `--from` 显式匹配当前已分配版本。切换本轮类型、过时基准、非法值或溢出拒绝。无参数 prepare 只同步已配置版本；check 只读；普通测试、重复 candidate、重签和 promote 均不分配号码。
 
-准备与出包共用占号校验，在写入版本文件前核对本机 `.local/ios/candidates/` 和 `.local/ios/releases/`，pending/失败目录也占号。新分配不能接管已有号码；带 preparation 的合法同轮重试仅复用相同版本/build 与当前源码。没有 preparation 的旧配置允许同源同步，不分配新号码。任一目录中的不同源码、同源码不同版本或更高 build 冲突均拒绝，合法目录不能遮蔽其他冲突；合法较低 build 历史不阻断新一轮。
+发布准备与正式候选出包共用占号校验，在写入版本文件前核对本机 `.local/ios/candidates/` 和 `.local/ios/releases/`，pending/失败目录也占号。新分配不能接管已有号码；带 preparation 的合法同轮重试仅复用相同版本/build 与当前源码。没有 preparation 的旧配置允许同源同步，不分配新号码。任一目录中的不同源码、同源码不同版本或更高 build 冲突均拒绝，合法目录不能遮蔽其他冲突；合法较低 build 历史不阻断新一轮。
 
 App package/lock 与 Xcode 消费配置先完整预检，再逐文件原子替换，权威配置最后提交；命令锁和版本锁拒绝并发写入。占号或预检失败时不写配置；同步中断由 check 拒绝漂移，确认旧进程已退出后重试同一准备命令，按原权威版本收敛、不跳号。冲突不通过自动跳号、删除旧制品或手改准备记录处理。
 
@@ -32,7 +32,9 @@ App package/lock 与 Xcode 消费配置先完整预检，再逐文件原子替�
 
 构建由 [ios-app.sh](../../scripts/ios-app.sh) 调用 app 的 `native:sync`：Vite 将 Vue 编译至 app/dist，Capacitor 将资源复制到原生 App/public，并生成配置和 CapApp-SPM 清单。配置不接受环境变量覆盖远程地址，未配置 `server.url`；WKWebView 从 `capacitor://localhost` 随包入口加载，HTML 的 CSP 将资源连接限制为自身。SwiftPM 清单由 CLI 生成，不维护另一份手工副本。[生成适配](../../scripts/normalize-capacitor-spm.mjs) 的 `--prepare` 在 sync 前从锁定 CLI 自带模板补齐缺失的 CapApp-SPM 文件（包含 Swift target 源），使干净检出也选择 SPM；已有工程与生成物不被准备阶段覆盖。普通构建和局部分层构建共用该入口。CLI 8.6.2 在 tools 5.9 清单中生成 `.iOS(.v27)`，sync 后同一脚本将这一已知形态转换为等价的 `.iOS("27.0")`；形态变化时明确失败，升级 CLI 时需重新评估。npm 依赖由 app/package-lock.json 锁定，原生远程依赖由 [Package.resolved](../../app/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) 固定，禁止自动漂移。
 
-候选在干净提交上核验版本、生产资源和真实签名。Personal Team 保存签名 App/xcarchive；付费路径由 Xcode 实际导出 IPA 并单独核验 IPA 内签名、Bundle、Team 及设备授权，未实测不能记通过。
+[开发安装](../../README.md#日常真机安装)通过同一构建入口使用工作区源码，构建前后复核 HEAD 和文件摘要。开发包保存在候选根目录的 `worktree-` 分组，不参与发布占号。即使工作区干净，开发包也标为 `stage=worktree`，包信息与签名结果均标为 `workingTree=true`，不绑定生产输入。正式制品校验拒绝开发包，验收也拒绝开发安装回执。两种安装共用版本一致性检查、Release 资源校验、真实签名与设备授权校验。
+
+发布候选在干净提交上核验版本、生产资源和真实签名。Personal Team 保存签名 App/xcarchive；付费路径由 Xcode 实际导出 IPA 并单独核验 IPA 内签名、Bundle、Team 及设备授权，未实测不能记通过。
 
 出包的工具链预检、资源同步、归档、导出及签名核验共用同一份命令环境。优先使用显式 `DEVELOPER_DIR`；未指定且系统选择仅为 Command Line Tools 时，自动选择已存在的 `/Applications/Xcode.app`，其他安装位置须显式指定。选择只写入本轮环境，不改调用者环境或全局 `xcode-select`；工具链不满足要求时保留失败。
 

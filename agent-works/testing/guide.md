@@ -517,7 +517,9 @@ npm run artifacts:ios -- initialize "$INVENTORY_JSON"
 
 ### 安装登记与设备核对
 
-`installed-apps.json` 保存本机通过项目 `install` 成功安装并启动，或 `retain-renewal` 完成实际安装/就绪材料核验后确认的设备/App 绑定。它不持续读取手机，无法自动感知 Xcode、Device Hub 等外部安装或系统还原。没有外部变更迹象、受管操作连续时可复用有效记录，无需为日常检查反复连接手机。
+`installed-apps.json` 保存本机通过项目 `install` 或 `dev-install` 成功安装并启动，或 `retain-renewal` 完成实际安装/就绪材料核验后确认的设备/App 绑定。它不持续读取手机，无法自动感知 Xcode、Device Hub 等外部安装或系统还原。没有外部变更迹象、受管操作连续时可复用有效记录，无需为日常检查反复连接手机。
+
+开发安装的回执和未完成安装的保护记录保存在 `.local/ios/maintenance/`，不写入人工验收索引。当前开发包按安装登记保护。安装或启动中断时保留原登记与本次包，按下方步骤核对。构建、安装及隔离回归见 [ios-release-platform.test.mjs](../../scripts/tests/ios-release-platform.test.mjs)。
 
 保护要求仍是：原正式交付包、手机实际正在使用的包及有效引用均不得回收，当前包过期也不解除保护。发现未登记安装或有具体迹象表明登记与手机不一致时，清理前按以下顺序核对：
 
@@ -542,6 +544,7 @@ npm run artifacts:ios -- initialize "$INVENTORY_JSON"
 
 | 范围 | 选择及完成条件 |
 | --- | --- |
+| 日常真机体验 | 用户只要求安装当前改动时使用[开发安装](../../README.md#日常真机安装)，不自动提交或分配版本。推送前仍须单独完成正式候选验收 |
 | 日常业务、原生数据库、页面和容量 | 默认独立模拟器；业务用 XCUITest、数据库/桥接用 hosted XCTest，纯逻辑先 Node/Vitest |
 | App 生产源码/类型契约、原生工程、随包资源及运行依赖变化 | 适用自动检查完成后，构建/安装冻结 Release 候选；推送前必须取得该内容的人工真机业务通过，远端核验签名登记 |
 | 纯测试、说明文档、独立测试 scheme、开发工具及仅开发依赖 | 不触发手机业务验收；随包 Markdown/资源不按后缀或测试名字豁免，混改/改名/未知加载按真实输入判定 |

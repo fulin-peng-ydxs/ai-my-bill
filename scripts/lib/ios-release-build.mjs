@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { sourceIdentity } from './ios-ci-plan.mjs'
 import { hashPaths } from './ios-debug.mjs'
 import { runCommand } from './ios-processes.mjs'
-import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, archiveFiles, assertBuildNotReused } from './ios-release.mjs'
+import { synchronizeVersion, assertReleasePullRequest, verifyReleaseArchive, verifyDevelopmentBuild, archiveFiles, assertBuildNotReused } from './ios-release.mjs'
 import { productionIdentity, readManualAcceptance } from './ios-manual-acceptance.mjs'
 import { assertArtifactSpace, registerArtifact, moveArtifact, publishArtifact, finishArtifact } from './ios-artifacts.mjs'
 import { verifyFinalCandidate } from './ios-release-final.mjs'
@@ -25,17 +25,18 @@ export async function buildRelease(root, options, { command = runCommand, readCo
   const read = (program, args) => readCommand(program, args, deadline.env)
   const { team, device, signing } = options
   const stage = options.stage ?? 'candidate'
-  if (stage !== 'candidate' || process.platform !== 'darwin' || !/^[A-Z0-9]{10}$/.test(team ?? '') ||
+  const development = stage === 'worktree'
+  if ((!development && stage !== 'candidate') || process.platform !== 'darwin' || !/^[A-Z0-9]{10}$/.test(team ?? '') ||
     !/^[a-fA-F0-9-]{20,64}$/.test(device ?? '') || !['personal', 'development', 'ad-hoc'].includes(signing))
-    throw new Error('candidate 需要 Mac、Team、设备 UDID 和 personal|development|ad-hoc 签名类型；正式归档使用 promote。')
+    throw new Error('签名构建需要 Mac、Team、设备 UDID 和 personal|development|ad-hoc 签名类型；正式归档使用 promote。')
   const version = synchronizeVersion(root), source = sourceIdentity(root)
   assertArtifactSpace(root, { release: true, estimateBytes: 2 * 1024 ** 3 })
-  if (read('git', ['status', '--porcelain', '--untracked-files=normal'])) throw new Error('请先提交版本和源码，出包不接受未提交改动。')
-  // A signed review candidate must exist before pre-push human acceptance. It is never a gated release.
-  const productionInput = productionIdentity(root).input
-  assertBuildNotReused(root, version, source)
+  if (!development && read('git', ['status', '--porcelain', '--untracked-files=normal'])) throw new Error('请先提交版本和源码，出包不接受未提交改动。')
+  // 开发包按当前文件内容标识，不能借用 HEAD 的生产身份。目录前缀使其退出发布占号。
+  const productionInput = development ? undefined : productionIdentity(root).input
+  if (!development) assertBuildNotReused(root, version, source)
   assertSigningTeam(root, team)
-  const base = privateDirectory(root, ['.local', 'ios', 'candidates', source.commit, `${version.version}-${version.build}-${signing}`])
+  const base = privateDirectory(root, ['.local', 'ios', 'candidates', source.commit, `${development ? 'worktree-' : ''}${version.version}-${version.build}-${signing}`])
   const artifactId = new Date().toISOString().replaceAll(/[:.]/g, '-') + '-' + randomUUID()
   const pending = path.join(base, '.pending-' + artifactId), final = path.join(base, artifactId)
   fs.mkdirSync(pending, { mode: 0o700 })
@@ -75,19 +76,21 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     }
     fs.cpSync(app, path.join(pending, 'App.app'), { recursive: true, errorOnExist: true, force: false })
     const candidate = {
-      schema: 1, source, configuration: 'Release', workingTree: false, debugger: false, appId: version.bundleId,
+      schema: 1, source, configuration: 'Release', workingTree: development, debugger: false, appId: version.bundleId,
       version: version.version, buildVersion: String(version.build), teamId: team, deviceId: device, productionInput,
       artifactHash: hashPaths(path.join(pending, 'App.app'), ['.']), signingPath: signing, finalDelivery: false
     }
     write(path.join(pending, 'candidate.json'), candidate)
-    await run(process.execPath, ['scripts/ios-signing-check.mjs', path.join(pending, 'App.app'), path.join(pending, 'candidate.json'), path.join(pending, 'signature.json')], 'signing.log')
+    await run(process.execPath, ['scripts/ios-signing-check.mjs', path.join(pending, 'App.app'), path.join(pending, 'candidate.json'), path.join(pending, 'signature.json'), ...(development ? ['--worktree'] : [])], 'signing.log')
     await run(process.execPath, ['scripts/verify-ios-resources.mjs', path.join(pending, 'App.app')], 'resource-check.log')
     const signature = json(path.join(pending, 'signature.json'))
-    if (sourceIdentity(root).hash !== source.hash || sourceIdentity(root).commit !== source.commit || read('git', ['status', '--porcelain', '--untracked-files=normal']))
-      throw new Error('构建期间源码发生变化，拒绝归档为冻结候选。')
-    // 同一 build 的再次签名只允许同一源码；新源码必须先递增 build。
-    assertBuildNotReused(root, version, source)
-    fs.writeFileSync(path.join(pending, 'INSTALL.txt'), `候选 ${version.version} (${version.build})\n签名有效至 ${signature.profileExpiresAt}\n使用 Xcode Devices and Simulators 安装本目录 App.app，或执行：\nxcrun devicectl device install app --device ${device} <本归档绝对路径>/App.app\n覆盖安装前导出密码备份，不要卸载 App。\n${signing === 'personal' ? 'Personal Team 不生成 IPA；需到期前重新签名并覆盖安装。' : 'Export 中 IPA 来自 Xcode 的实际导出；尚未证明在目标设备安装成功。'}\n`, { flag: 'wx', mode: 0o600 })
+    const after = sourceIdentity(root)
+    if (after.hash !== source.hash || after.commit !== source.commit ||
+        (!development && read('git', ['status', '--porcelain', '--untracked-files=normal'])))
+      throw new Error('构建期间源码发生变化，拒绝使用混合版本。')
+    // 正式候选同一 build 的再次签名只允许同一源码。
+    if (!development) assertBuildNotReused(root, version, source)
+    if (!development) fs.writeFileSync(path.join(pending, 'INSTALL.txt'), `候选 ${version.version} (${version.build})\n签名有效至 ${signature.profileExpiresAt}\n使用 Xcode Devices and Simulators 安装本目录 App.app，或执行：\nxcrun devicectl device install app --device ${device} <本归档绝对路径>/App.app\n覆盖安装前导出密码备份，不要卸载 App。\n${signing === 'personal' ? 'Personal Team 不生成 IPA；需到期前重新签名并覆盖安装。' : 'Export 中 IPA 来自 Xcode 的实际导出；尚未证明在目标设备安装成功。'}\n`, { flag: 'wx', mode: 0o600 })
     const files = archiveFiles(pending)
     write(path.join(pending, 'release.json'), {
       schema: 1, artifactId, createdAt: new Date().toISOString(), source, ...version, signing,
@@ -96,7 +99,8 @@ export async function buildRelease(root, options, { command = runCommand, readCo
       verified: ['Release 资源门禁', '真实签名、Team、目标设备授权及描述文件有效期'],
       unverified: ['当前候选真机功能、安装及覆盖升级', '独立新装', '真机 1 万/10 万条量化性能', ...(signing === 'personal' ? ['付费签名'] : [])], files
     })
-    verifyReleaseArchive(pending)
+    if (development) verifyDevelopmentBuild(pending)
+    else verifyReleaseArchive(pending)
     if (controller.signal.aborted) throw Object.assign(new Error('出包已取消，未发布归档。'), {code:'IOS_CANCELLED'})
     deadline.remaining()
     if (fs.existsSync(final)) throw new Error('归档目标已存在，禁止覆盖。')
@@ -111,7 +115,7 @@ export async function buildRelease(root, options, { command = runCommand, readCo
     } catch (summary) {
       failure = new AggregateError([error, summary], '出包失败且失败摘要写入未完成。')
     }
-    primary = new Error('候选出包未完成；保留本轮诊断：' + pending, { cause: failure })
+    primary = new Error('签名构建未完成，保留本轮诊断：' + pending, { cause: failure })
     throw primary
   } finally {
     try { if (artifact) finishArtifact(root, artifact, { failed: !completed }) }

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHash, sign, verify, createPublicKey, randomUUID } from 'node:crypto'
-import { verifyReleaseArchive } from './ios-release.mjs'
+import { verifyDevelopmentBuild, verifyReleaseArchive } from './ios-release.mjs'
 import { writeJson } from './ios-verification.mjs'
 import { runCommand } from './ios-processes.mjs'
 import { referencedMarkdown } from './ios-markdown-inputs.mjs'
@@ -203,14 +203,15 @@ export function recordManualAcceptance(root, directory, feedback, installation, 
 
 /** Real install/launch is explicit, bounded and never uninstalls or replaces the user's database. */
 export async function installReviewCandidate(root, directory, signer, privateKey, command = runCommand) {
-  if (process.platform !== 'darwin') throw new Error('真机安装需要可信 Mac。')
-  const manifest = verifyReleaseArchive(directory), candidate = read(path.join(directory, 'candidate.json'))
-  if (Date.parse(manifest.profileExpiresAt) <= Date.now() || !/^[a-fA-F0-9-]{20,64}$/.test(candidate.deviceId ?? ''))
-    throw new Error('候选签名已过期或目标设备无效。')
-  const base = recordsDirectory(root)
-  fs.mkdirSync(base, { recursive: true, mode: 0o700 })
-  if (fs.realpathSync(base) !== base) throw new Error('验收目录不能是链接。')
-  const run = fs.mkdtempSync(path.join(base, 'install-'))
+  return installSignedApp(root, directory, signer, privateKey, command, false)
+}
+
+/** 仅登记设备实际使用的开发包，既不创建验收尝试，也不覆盖已有的人工结论。 */
+export async function installDevelopmentBuild(root, directory, signer, privateKey, command = runCommand) {
+  return installSignedApp(root, directory, signer, privateKey, command, true)
+}
+
+function beginReview(root, directory, base, manifest, signer, privateKey) {
   // This is a machine pending state, never invented human feedback. A new install attempt
   // must block an older success even if the process is killed before producing an installation receipt.
   const index = path.join(base, 'index.json'), lock = path.join(base, 'write.lock')
@@ -228,6 +229,23 @@ export async function installReviewCandidate(root, directory, signer, privateKey
     writeJson(index, [...rows, { input, file, candidate: path.relative(root, directory) }])
     committed = true
   } finally { if (committed) fs.rmdirSync(lock) }
+}
+
+async function installSignedApp(root, directory, signer, privateKey, command, development) {
+  if (process.platform !== 'darwin') throw new Error('真机安装需要可信 Mac。')
+  const verifyBuild = development ? verifyDevelopmentBuild : verifyReleaseArchive
+  const manifest = verifyBuild(directory), candidate = read(path.join(directory, 'candidate.json'))
+  if (Date.parse(manifest.profileExpiresAt) <= Date.now() || !/^[a-fA-F0-9-]{20,64}$/.test(candidate.deviceId ?? ''))
+    throw new Error('签名已过期或目标设备无效。')
+  const base = development ? path.join(root, '.local/ios/maintenance') : recordsDirectory(root)
+  fs.mkdirSync(base, { recursive: true, mode: 0o700 })
+  if (fs.realpathSync(base) !== base) throw new Error('安装记录目录不能为链接。')
+  const run = fs.mkdtempSync(path.join(base, development ? 'dev-install-' : 'install-'))
+  // 安装成功但启动失败时，设备可能已经换包。保留原登记和本次制品直到核实。
+  const pending = path.join(base, path.basename(run) + '.json')
+  const build = path.relative(root, directory)
+  if (development) writeJson(pending, { build })
+  else beginReview(root, directory, base, manifest, signer, privateKey)
   const startedAt = Date.now(), until = startedAt + 180000
   for (const [name, args] of [
     ['install', ['device', 'install', 'app', '--device', candidate.deviceId, path.join(directory, 'App.app')]],
@@ -238,15 +256,16 @@ export async function installReviewCandidate(root, directory, signer, privateKey
     if (read(file).info?.outcome !== 'success') throw new Error('真机安装或启动没有成功回执。')
   }
   // The package must still be the exact installed package after asynchronous native operations.
-  if (verifyReleaseArchive(directory).artifactHash !== manifest.artifactHash) throw new Error('安装期间候选变化。')
-  const payload = { status: 'launched', artifactHash: manifest.artifactHash, source: manifest.source.commit,
+  if (verifyBuild(directory).artifactHash !== manifest.artifactHash) throw new Error('安装期间候选变化。')
+  const payload = { status: development ? 'development-launched' : 'launched', artifactHash: manifest.artifactHash, source: manifest.source.commit,
     deviceHash: hash(candidate.deviceId), startedAt, completedAt: Date.now() }
   const installation = { payload, signature: sign(null, Buffer.from(JSON.stringify(payload)), privateKey).toString('base64'), keyId: signer.keyId }
   const file = path.join(run, 'installation.json')
   fs.writeFileSync(file, JSON.stringify(installation), { flag: 'wx', mode: 0o600 })
-  recordInstalledApplication(root, { kind: 'candidate', deviceId: candidate.deviceId, appId: candidate.appId,
+  recordInstalledApplication(root, { ...(development ? { kind: 'worktree', build } : { kind: 'candidate' }), deviceId: candidate.deviceId, appId: candidate.appId,
     artifactHash: manifest.artifactHash, startedAt, confirmedAt: payload.completedAt,
     proof: { file: path.relative(root, file), sha256: hash(fs.readFileSync(file)), publicKey: signer.publicKey } })
+  if (development) fs.unlinkSync(pending)
   return file
 }
 

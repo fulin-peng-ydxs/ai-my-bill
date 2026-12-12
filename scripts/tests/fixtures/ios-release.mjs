@@ -101,7 +101,9 @@ export function releaseEnvironmentFixture(t, { developerDir, selected, applicati
       assert.equal(program, process.execPath)
       if (args[0] === 'scripts/ios-signing-check.mjs') {
         const candidate = JSON.parse(fs.readFileSync(args[2], 'utf8'))
+        assert.equal(args.includes('--worktree'), candidate.workingTree)
         fs.writeFileSync(args[3], JSON.stringify({ source: candidate.source, artifactHash: candidate.artifactHash,
+          workingTree: candidate.workingTree,
           status: 'passed', profileExpiresAt: '2030-01-01T00:00:00Z' }))
       } else assert.equal(args[0], 'scripts/verify-ios-resources.mjs')
     }

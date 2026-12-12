@@ -9,12 +9,12 @@ import { signingAuthorization } from './lib/ios-signing.mjs'
 import { fileURLToPath } from 'node:url'
 
 /** Verify actual signed bytes; legacy-source maintenance must first verify its original archive. */
-export async function verifySignedApplication(appInput, candidate, output, expectedSource = sourceIdentity(process.cwd())) {
+export async function verifySignedApplication(appInput, candidate, output, expectedSource = sourceIdentity(process.cwd()), worktree = false) {
   if (process.platform !== 'darwin') throw new Error('签名检查需要可信 Mac。')
   const app = fs.realpathSync(appInput)
-  if (app !== path.resolve(appInput) || !app.endsWith('.app') || candidate.workingTree !== false ||
+  if (app !== path.resolve(appInput) || !app.endsWith('.app') || candidate.workingTree !== worktree ||
       candidate.configuration !== 'Release' || !isDeepStrictEqual(candidate.source, expectedSource) ||
-      hashPaths(app, ['.']) !== candidate.artifactHash) throw new Error('签名候选非干净 Release 或制品不符。')
+      hashPaths(app, ['.']) !== candidate.artifactHash) throw new Error('签名用途、Release 配置、源码或制品不符。')
   const directory = fs.mkdtempSync(path.resolve('.local/ios/tmp/ai-agent/signing-check-'))
   try {
     await runCommand(process.cwd(),'codesign',['--verify','--deep','--strict',app],path.join(directory,'verify.log'),30000)
@@ -71,6 +71,7 @@ print(json.dumps({
     if (summary.team!==candidate.teamId || summary.device!==true || Date.parse(summary.expires)<=Date.now()) throw new Error('描述文件不覆盖设备或已过期。')
     const authorization = signingAuthorization(candidate,summary.authorization)
     fs.writeFileSync(output,JSON.stringify({schema:1,kind:'codesign',status:'passed',source:candidate.source,
+      ...(worktree ? { workingTree: true } : {}),
       artifactHash:candidate.artifactHash,appId:candidate.appId,teamId:candidate.teamId,deviceId:candidate.deviceId,
       checkedAt:new Date().toISOString(),profileExpiresAt:summary.expires,authorization},null,2)+'\n',{flag:'wx',mode:0o600})
   } finally { fs.rmSync(directory,{recursive:true,force:true}) }
@@ -78,8 +79,9 @@ print(json.dumps({
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [appInput, candidateInput, output, ...extra] = process.argv.slice(2)
-  if (!appInput || !candidateInput || !output || extra.length)
+  const worktree = extra.length === 1 && extra[0] === '--worktree'
+  if (!appInput || !candidateInput || !output || (extra.length && !worktree))
     throw new Error('可信 Mac 手动入口：node scripts/ios-signing-check.mjs App.app candidate.json output.json')
-  if (execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) throw new Error('签名候选必须来自干净源码。')
-  await verifySignedApplication(appInput, JSON.parse(fs.readFileSync(candidateInput)), output)
+  if (!worktree && execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).trim()) throw new Error('签名候选必须来自干净源码。')
+  await verifySignedApplication(appInput, JSON.parse(fs.readFileSync(candidateInput)), output, undefined, worktree)
 }

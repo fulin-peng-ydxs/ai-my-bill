@@ -393,6 +393,14 @@ function protectionRoots(root, records, obsolete) {
       visit(entry, omitObsoleteAttachments)
     }
   }
+  // 开发安装不写验收索引。实际在用的包及未完成启动登记的包仍受保护。
+  const maintenance = directory(root)
+  if (fs.existsSync(maintenance)) {
+    for (const name of fs.readdirSync(maintenance)) {
+      if (name === 'installed-apps.json' || /^dev-install-[A-Za-z0-9]+\.json$/.test(name))
+        visit(plain(path.join(maintenance, name)))
+    }
+  }
   for (const reference of documentedArtifacts(root)) visit(reference)
   const state = path.join(base, 'ios-verification-state.json')
   if (fs.existsSync(state)) {

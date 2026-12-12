@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { synchronizeVersion, prepareRelease } from './lib/ios-release.mjs'
 import { verifyReleaseArchive } from './lib/ios-release.mjs'
 import fs from 'node:fs'
-import { installReviewCandidate, recordManualAcceptance, readInstallation } from './lib/ios-manual-acceptance.mjs'
+import { installDevelopmentBuild, installReviewCandidate, recordManualAcceptance, readInstallation } from './lib/ios-manual-acceptance.mjs'
 import { loadSigner } from './lib/ios-local-signing.mjs'
 import { renewalReclamation } from './lib/ios-renewal-cleanup.mjs'
 import { execFileSync } from 'node:child_process'
@@ -20,14 +20,15 @@ let commandLock, ownsLock = false
 const cacheLeases = []
 try {
   const command = process.argv[2]
-  if (['prepare', 'archive', 'candidate', 'install', 'accept', 'promote', 'retain-renewal'].includes(command)) {
+  const development = command === 'dev-build' || command === 'dev-install'
+  if (development || ['prepare', 'archive', 'candidate', 'install', 'accept', 'promote', 'retain-renewal'].includes(command)) {
     if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不执行版本准备、本机签名、安装、人工登记或发布归档。')
     commandLock = path.join(root, '.local/ios/tmp/ai-agent/ios-command.lock')
     fs.mkdirSync(path.dirname(commandLock), { recursive: true, mode: 0o700 })
     fs.mkdirSync(commandLock)
     ownsLock = true
     fs.writeFileSync(path.join(commandLock, 'owner.json'), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 })
-    if (command === 'candidate') for (const relative of ['.local/ios/DerivedData', '.local/ios/SourcePackages']) {
+    if (development || command === 'candidate') for (const relative of ['.local/ios/DerivedData', '.local/ios/SourcePackages']) {
       if (!fs.existsSync(path.join(root, relative))) {
         fs.mkdirSync(path.join(root, relative), { recursive: true })
         cacheLeases.push(registerArtifact(root, relative, { kind: 'cache' }))
@@ -78,15 +79,21 @@ try {
       console.error('续签已归档，产物回收未完成：' + cleanup.errors.map(item => item.error).join('；'))
       process.exitCode = 1
     }
-  } else if (command === 'candidate') {
+  } else if (development || command === 'candidate') {
     const args = process.argv.slice(3), options = {}
     for (let index = 0;index < args.length;index += 2) {
       const name = args[index].replace(/^--/, '')
-      if (!['team', 'device', 'signing'].includes(name) || options[name] || !args[index + 1]) throw new Error('candidate 参数无效或重复。')
+      if (!['team', 'device', 'signing'].includes(name) || options[name] || !args[index + 1]) throw new Error(command + ' 参数无效或重复。')
       options[name] = args[index + 1]
     }
     const { buildRelease } = await import('./lib/ios-release-build.mjs')
-    console.log(await buildRelease(root, { ...options, stage: command }))
+    const directory = await buildRelease(root, { ...options, stage: development ? 'worktree' : 'candidate' })
+    console.log(directory)
+    // 开发安装只接收本轮刚签出的包，不能指定旧目录或转成验收候选。
+    if (command === 'dev-install') {
+      const s = signer()
+      console.log(await installDevelopmentBuild(root, directory, s, loadSigner(s)))
+    }
   } else if (command === 'install' && process.argv.length === 4) {
     const s = signer()
     console.log(await installReviewCandidate(root, path.resolve(process.argv[3]), s, loadSigner(s)))
@@ -99,7 +106,7 @@ try {
     const s = signer(), { promoteCandidate } = await import('./lib/ios-release-build.mjs')
     console.log(promoteCandidate(root, path.resolve(process.argv[3]), process.argv[4], { [s.keyId]: s.publicKey }, undefined,
       { finalDirectory: path.resolve(process.argv[6]) }))
-  } else throw new Error('用法：release:ios -- prepare [--type patch|minor [--from VERSION/BUILD]]|check|verify DIRECTORY|candidate --team TEAM --device UDID --signing personal|development|ad-hoc|install DIRECTORY|accept DIRECTORY FEEDBACK_JSON INSTALLATION_JSON|promote DIRECTORY PR_NUMBER --final FINAL_DIRECTORY|retain-renewal MAINTENANCE_DIRECTORY（archive 为 promote 别名，不再重新签名构建）')
+  } else throw new Error('用法：release:ios -- prepare [--type patch|minor [--from VERSION/BUILD]]|check|verify DIRECTORY|candidate|dev-build|dev-install --team TEAM --device UDID --signing personal|development|ad-hoc|install DIRECTORY|accept DIRECTORY FEEDBACK_JSON INSTALLATION_JSON|promote DIRECTORY PR_NUMBER --final FINAL_DIRECTORY|retain-renewal MAINTENANCE_DIRECTORY（archive 为 promote 别名，不再重新签名构建）')
 } catch (error) {
   console.error(error.message)
   process.exitCode = 1

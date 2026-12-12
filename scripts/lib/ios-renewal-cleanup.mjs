@@ -163,11 +163,13 @@ function verifyInstallationEvent(root, event) {
     const found = facts(directory, manifest)
     if (Object.keys(identity(found)).some(field => event[field] !== found[field]))
       throw new Error('替代续签安装登记与原件不一致。')
-  } else if (event.kind === 'candidate') {
-    if (!/^\.local\/ios\/acceptance\/install-[A-Za-z0-9]+\/installation\.json$/.test(event.proof?.file ?? ''))
+  } else if (event.kind === 'candidate' || event.kind === 'worktree') {
+    const development = event.kind === 'worktree'
+    const proofPath = development ? /^\.local\/ios\/maintenance\/dev-install-[A-Za-z0-9]+\/installation\.json$/ : /^\.local\/ios\/acceptance\/install-[A-Za-z0-9]+\/installation\.json$/
+    if (!proofPath.test(event.proof?.file ?? ''))
       throw new Error('当前候选安装缺少受管原件。')
     const file = path.join(root, event.proof.file), receipt = read(file), payload = receipt.payload
-    if (sha(fs.readFileSync(file)) !== event.proof.sha256 || payload?.status !== 'launched' ||
+    if (sha(fs.readFileSync(file)) !== event.proof.sha256 || payload?.status !== (development ? 'development-launched' : 'launched') ||
         payload.artifactHash !== event.artifactHash || payload.deviceHash !== sha(event.deviceId) ||
         payload.startedAt !== event.startedAt || payload.completedAt !== event.confirmedAt ||
         !verify(null, Buffer.from(JSON.stringify(payload)), createPublicKey(event.proof.publicKey), Buffer.from(receipt.signature ?? '', 'base64')))

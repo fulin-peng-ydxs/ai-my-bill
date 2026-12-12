@@ -2,7 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { verifyReleaseArchive } from '../lib/ios-release.mjs'
+import { generateKeyPairSync } from 'node:crypto'
+import { installDevelopmentBuild, installReviewCandidate, readInstallation, recordManualAcceptance } from '../lib/ios-manual-acceptance.mjs'
+import { planArtifactCleanup } from '../lib/ios-artifacts.mjs'
+import { assertBuildNotReused, verifyDevelopmentBuild, verifyReleaseArchive } from '../lib/ios-release.mjs'
 import { buildRelease } from '../lib/ios-release-build.mjs'
 import { fixtureGit, releaseEnvironmentFixture } from './fixtures/ios-release.mjs'
 
@@ -42,3 +45,76 @@ for (const scenario of [
     assert.equal(JSON.parse(fs.readFileSync(path.join(base, name, 'failed.json'), 'utf8')).status, 'failed')
   })
 }
+
+const worktree = { stage: 'worktree', team: 'EXAMPLE123', device: '00008120-0000000000000000', signing: 'personal' }
+
+test('开发包使用未提交输入，不递增或占用版本，正式候选仍要求干净提交并检查占号', async t => {
+  const p = releaseEnvironmentFixture(t, { selected: '/Library/Developer/CommandLineTools' })
+  const config = path.join(p.root, 'config/ios-release.json')
+  const version = fs.readFileSync(config, 'utf8')
+  const extra = path.join(p.root, 'app/unsaved.ts')
+  fs.writeFileSync(extra, 'export const value = 1')
+  const status = () => fixtureGit(p.root, 'status', '--porcelain')
+  const before = status()
+  const release = { ...worktree, stage: 'candidate' }
+  await assert.rejects(buildRelease(p.root, release, p), /未提交/)
+  const directory = await buildRelease(p.root, worktree, p)
+  const first = verifyDevelopmentBuild(directory)
+  assert.equal(first.stage, 'worktree')
+  assert.equal(first.productionInput, undefined)
+  assert.equal(p.commands[2].args.at(-1), '--worktree')
+  assert.equal(status(), before)
+  assertBuildNotReused(p.root, first, { commit: 'b'.repeat(40) })
+  assert.throws(() => verifyReleaseArchive(directory), /不可混用/)
+  await assert.rejects(installReviewCandidate(p.root, directory), /不可混用/)
+  assert.throws(() => recordManualAcceptance(p.root, directory), /不可混用/)
+  fs.writeFileSync(extra, 'export const value = 2')
+  fixtureGit(p.root, 'add', 'app/unsaved.ts')
+  const second = verifyDevelopmentBuild(await buildRelease(p.root, worktree, p))
+  assert.notEqual(first.source.hash, second.source.hash)
+  assert.equal(first.source.commit, second.source.commit)
+  assert.equal(fs.readFileSync(config, 'utf8'), version)
+  fixtureGit(p.root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+  const candidate = await buildRelease(p.root, release, p)
+  assert.throws(() => verifyDevelopmentBuild(candidate), /不可混用/)
+  assert.throws(() => assertBuildNotReused(p.root, first, first.source), /占用/)
+  assert.equal(verifyDevelopmentBuild(await buildRelease(p.root, worktree, p)).build, first.build)
+})
+
+test('开发包在构建过程中发生源码变化则拒绝继续', async t => {
+  const p = releaseEnvironmentFixture(t, { selected: '/Library/Developer/CommandLineTools' })
+  await assert.rejects(buildRelease(p.root, worktree, { ...p, command: async (...args) => {
+    await p.command(...args)
+    if (args[1] === 'xcodebuild') fs.writeFileSync(path.join(p.root, 'app/changed.ts'), 'changed')
+  } }), error => /源码发生变化/.test(error.cause.message))
+})
+
+test('开发安装签发独立回执，保护当前和未完成安装的包，不触碰验收记录', async t => {
+  const p = releaseEnvironmentFixture(t, { selected: '/Library/Developer/CommandLineTools' })
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const signer = { keyId: 'local', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) }
+  const directory = await buildRelease(p.root, worktree, p)
+  const calls = []
+  const command = async (_root, program, args) => {
+    assert.equal(program, 'xcrun')
+    assert.ok(args.includes(worktree.device))
+    calls.push(args.slice(3, 6))
+    fs.writeFileSync(args[2], JSON.stringify({ info: { outcome: 'success' } }))
+  }
+  const file = await installDevelopmentBuild(p.root, directory, signer, privateKey, command)
+  assert.equal(readInstallation(file, { local: signer.publicKey }).status, 'development-launched')
+  assert.deepEqual(calls, [['device', 'install', 'app'], ['device', 'process', 'launch']])
+  const installed = path.join(p.root, '.local/ios/maintenance/installed-apps.json')
+  const original = fs.readFileSync(installed, 'utf8')
+  assert.equal(JSON.parse(original).records[0].kind, 'worktree')
+  const next = await buildRelease(p.root, worktree, p)
+  await assert.rejects(installDevelopmentBuild(p.root, next, signer, privateKey, async (...args) => {
+    if (args[2].includes('launch')) throw new Error('locked')
+    await command(...args)
+  }), /locked/)
+  assert.equal(fs.readFileSync(installed, 'utf8'), original)
+  assert.equal(fs.existsSync(path.join(p.root, '.local/ios/acceptance')), false)
+  const plan = planArtifactCleanup(p.root, { now: Date.now() + 30 * 86400000 })
+  for (const target of [directory, next])
+    assert.equal(plan.rows.find(row => row.path === path.relative(p.root, target))?.protected, true)
+})
