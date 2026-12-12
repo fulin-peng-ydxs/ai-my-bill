@@ -37,6 +37,16 @@ export interface IncomeFormState {
 
 export type IncomeField = Exclude<keyof IncomeFormState, 'payerName'>
 
+// 比较实际写入的内容，忽略仅用于回显的名称和十进制末尾的零。
+export function entryEditKey(form: ExpenseFormState | IncomeFormState): string {
+  const decimal = (value: string) => value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
+  const common = [form.fundingChannelId, form.occurredAt, form.note.trim()]
+  return JSON.stringify('incomeName' in form
+    ? [...common, form.incomeName.trim(), form.payerId, form.incomeCategoryId, decimal(form.amount)]
+    : [...common, form.productId, form.primaryCategoryId, form.secondaryCategoryId, form.unitId,
+      decimal(form.unitPrice), decimal(form.quantity), decimal(form.paidAmount), form.purchaseChannelId, form.locationLabelId])
+}
+
 export function emptyExpenseForm(defaultFundingChannelId?: string | null): ExpenseFormState {
   return {
     productId: '', productName: '', primaryCategoryId: '', secondaryCategoryId: '', unitId: '', unitPrice: '',
@@ -66,7 +76,9 @@ export function validateExpenseForm(form: ExpenseFormState): Partial<Record<Expe
   if (!form.fundingChannelId) errors.fundingChannelId = '请选择支付方式。'
   if (!isShanghaiLocalDateTime(form.occurredAt)) errors.occurredAt = '请选择有效消费时间。'
   if (unicodeCodePointLength(form.note.trim()) > 500) errors.note = '备注最多 500 个字符。'
-  try { calculateExpenseTotal(form.unitPrice, form.quantity) } catch { errors.calculatedAmount = '计算金额超出允许范围。' }
+  if (!errors.unitPrice && !errors.quantity) {
+    try { calculateExpenseTotal(form.unitPrice, form.quantity) } catch { errors.calculatedAmount = '计算金额超出允许范围。' }
+  }
   return errors
 }
 

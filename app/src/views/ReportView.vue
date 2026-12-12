@@ -12,6 +12,7 @@ import type { ExpenseReport,
   ReportTimeMetric, TimeReport } from '../api/reports'
 import PageWorkspace from '../components/PageWorkspace.vue'
 import PageHeading from '../components/PageHeading.vue'
+import { useFilterActions } from '../composables/useFilterActions'
 import { hasFilterChanges } from '../domain/filterChanges'
 import AppliedFilterBar, { type AppliedFilterSummary } from '../components/AppliedFilterBar.vue'
 import AppStatusNotice from '../components/AppStatusNotice.vue'
@@ -62,7 +63,7 @@ function openComparison(value: NonNullable<typeof comparisonResult.value>): void
   comparisonOpen.value = true
 }
 const focusedFilter = ref<keyof ReportFilters>()
-const rangeError = ref('')
+const { canApply, rangeError } = useFilterActions(filterOpen, draft, filters)
 const defaultRange = computed<LedgerDateRange>(() => preferences.values.reportDefaultRange)
 const hasFilters = computed(() => hasFilterChanges(filters.value, clearedReportFilters(defaultRange.value, filters.value.scope)))
 const parsed = computed(() => parseReportRoute(route.query, defaultRange.value))
@@ -116,7 +117,6 @@ const filterTitle = computed(() => focusedFilter.value
 function openFilters(key?: string): void {
   focusedFilter.value = key as keyof ReportFilters | undefined
   draft.value = { ...(key ? shownFilters.value : filters.value) }
-  rangeError.value = ''
   filterOpen.value = true
 }
 function showFilter(key: keyof ReportFilters): boolean {
@@ -187,25 +187,20 @@ function updatePresentation(change: Partial<{ dimension: ReportDimension, grain:
 function updateSearch(value: string): void { navigate({ ...filters.value, query: value }) }
 function updateScope(value: string): void { navigate(clearIncompatibleReportFilters(filters.value, value as ReportScope)) }
 function clearFilters(): void {
-  if (!currentPage()) return
+  if (!currentPage() || !hasFilters.value) return
   reportSearch.value?.cancelPending()
   searchText.value = ''
   navigate(clearedReportFilters(defaultRange.value, filters.value.scope))
 }
 function setDraftRange(value: LedgerDateRange): void {
   draft.value = { ...draft.value, range: value, ...(value === 'CUSTOM' ? {} : { startDate: undefined, endDate: undefined }) }
-  rangeError.value = ''
 }
 function updatePrimaryCategory(value: string | undefined): void {
   draft.value.primaryCategoryId = value
   draft.value.secondaryCategoryId = undefined
 }
 function applyFilters(): void {
-  if (draft.value.range === 'CUSTOM' && (!draft.value.startDate || !draft.value.endDate || draft.value.endDate < draft.value.startDate)) {
-    rangeError.value = '请选择完整日期，且结束日期不能早于开始日期。'
-    return
-  }
-  rangeError.value = ''
+  if (!canApply.value) return
   filterOpen.value = false
   navigate({ ...draft.value, query: filters.value.query })
 }
@@ -468,6 +463,7 @@ useRefreshOnReturn(() => load())
         v-model:open="filterOpen"
         :title="filterTitle"
         :apply-label="focusedFilter ? '确定' : '应用筛选'"
+        :can-apply="canApply"
         @apply="applyFilters"
       >
         <FormField

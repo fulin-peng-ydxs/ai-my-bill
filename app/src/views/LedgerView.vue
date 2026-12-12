@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppLoadingHint from '../components/AppLoadingHint.vue'
-import { formatCny } from '../domain/money'
+import { decimalToScaledInteger, formatCny } from '../domain/money'
 import { formatLedgerCounterparty } from '../domain/ledgerFormatting'
 import { pageScrollTop, scrollPageTo } from '../composables/pageScroll'
 import { usePageActivity } from '../composables/usePageActivity'
@@ -20,6 +20,7 @@ import DictionaryFilterPicker from '../components/DictionaryFilterPicker.vue'
 import { useDictionaryFilterLabels } from '../composables/useDictionaryFilterLabels'
 import PageWorkspace from '../components/PageWorkspace.vue'
 import PageHeading from '../components/PageHeading.vue'
+import { useFilterActions } from '../composables/useFilterActions'
 import { hasFilterChanges } from '../domain/filterChanges'
 import AppliedFilterBar, { type AppliedFilterSummary } from '../components/AppliedFilterBar.vue'
 import AppDialog from '../components/AppDialog.vue'
@@ -65,7 +66,7 @@ const filters = ref<LedgerFilters>({ query: '', type: 'ALL', lifecycle: 'ACTIVE'
 const draft = ref<LedgerFilters>({ ...filters.value })
 const filterOpen = ref(false)
 const focusedFilter = ref<'range' | 'type' | 'fundingChannelId'>()
-const rangeError = ref('')
+const { canApply, rangeError } = useFilterActions(filterOpen, draft, filters)
 const contextItem = ref<LedgerItem>()
 const contextOpen = ref(false)
 const contextBusy = ref(false)
@@ -107,7 +108,6 @@ const filterTitle = computed(() => focusedFilter.value
 function openFilters(key?: string): void {
   focusedFilter.value = key as typeof focusedFilter.value
   draft.value = { ...filters.value }
-  rangeError.value = ''
   filterOpen.value = true
 }
 function showFilter(key: NonNullable<typeof focusedFilter.value>): boolean {
@@ -153,18 +153,14 @@ function updateLifecycle(value: string): void {
 }
 
 function clearFilters(): void {
-  if (!isCurrentLedgerPage()) return
+  if (!isCurrentLedgerPage() || (!hasFilters.value && !drill.value)) return
   ledgerSearch.value?.cancelPending()
   searchText.value = ''
   void router.replace({ name: 'bill-details', query: ledgerRouteQuery(clearedLedgerFilters(defaultRange.value, filters.value.lifecycle)) })
 }
 
 function applyFilters(): void {
-  if (draft.value.range === 'CUSTOM' && (!draft.value.startDate || !draft.value.endDate || draft.value.endDate < draft.value.startDate)) {
-    rangeError.value = '请选择完整日期，且结束日期不能早于开始日期。'
-    return
-  }
-  rangeError.value = ''
+  if (!canApply.value) return
   filterOpen.value = false
   navigate({ ...draft.value, query: filters.value.query })
 }
@@ -172,7 +168,6 @@ function applyFilters(): void {
 function setDraftRange(value: LedgerDateRange): void {
   draft.value = { ...draft.value, range: value,
     ...(value === 'CUSTOM' ? {} : { startDate: undefined, endDate: undefined }) }
-  rangeError.value = ''
 }
 
 function openContext(item: LedgerItem): void {
@@ -180,6 +175,11 @@ function openContext(item: LedgerItem): void {
   contextOpen.value = true
 }
 
+const canAdjust = computed(() => {
+  const item = contextItem.value
+  return item?.entryType === 'EXPENSE' && item.lifecycleStatus === 'ACTIVE' &&
+    decimalToScaledInteger(item.amount, 2) > decimalToScaledInteger(item.effectiveAdjustmentAmount ?? '0', 2)
+})
 const contextActions = computed(() => {
   if (!contextItem.value) return []
   if (contextItem.value.lifecycleStatus === 'TRASHED') return [
@@ -192,7 +192,7 @@ const contextActions = computed(() => {
   ]
   return [
     { key: 'daily', label: contextBusy.value ? '正在保存…' : `保存为日常${contextItem.value.entryType === 'EXPENSE' ? '支出' : '收入'}`, disabled: contextBusy.value },
-    ...(contextItem.value.entryType === 'EXPENSE' ? [{ key: 'adjust', label: '记录退款/报销' }] : []),
+    ...(contextItem.value.entryType === 'EXPENSE' ? [{ key: 'adjust', label: canAdjust.value ? '记录退款/报销' : '已无可调整金额', disabled: !canAdjust.value }] : []),
     { key: 'trash', label: '移入回收站', danger: true },
   ]
 })
@@ -247,7 +247,7 @@ async function adjustmentSaved(): Promise<void> {
 
 async function confirmRevoke(): Promise<void> {
   const detail = adjustmentRequest.data.value
-  if (!detail || revoking.value) return
+  if (!revokeConfirmOpen.value || detail?.status !== 'EFFECTIVE' || revoking.value) return
   revoking.value = true
   try {
     const request = { id: detail.id, version: detail.version }
@@ -284,8 +284,9 @@ async function editSaved(value: ExpenseResponse | IncomeResponse): Promise<void>
 }
 
 async function contextAction(key: string): Promise<void> {
-  if (!contextItem.value || contextBusy.value || contextRefreshing.value) return
-  if (key === 'adjust' && contextItem.value.entryType === 'EXPENSE') {
+  if (!contextOpen.value || !contextItem.value || contextBusy.value || contextRefreshing.value ||
+      lifecycleBusyId.value || !contextActions.value.some(action => action.key === key)) return
+  if (key === 'adjust' && canAdjust.value) {
     openAdjustmentForm(contextItem.value); return
   }
   if (key === 'detail' && contextItem.value.entryType === 'ADJUSTMENT') {
@@ -355,7 +356,7 @@ async function undoTrash(): Promise<void> {
 
 async function confirmPurge(): Promise<void> {
   const item = purgeTarget.value
-  if (!item || lifecycleBusyId.value) return
+  if (!purgeConfirmOpen.value || !item || lifecycleBusyId.value) return
   lifecycleBusyId.value = item.id
   try {
     const request = { id: item.id, entryType: item.entryType, version: item.version, action: 'purge' }
@@ -518,6 +519,7 @@ useRefreshOnReturn(() => list.refresh())
         v-model:open="filterOpen"
         :title="filterTitle"
         :apply-label="focusedFilter ? '确定' : '应用筛选'"
+        :can-apply="canApply"
         @apply="applyFilters"
       >
         <div :class="focusedFilter ? undefined : 'form-grid-two entry-short-fields'">
@@ -752,6 +754,7 @@ useRefreshOnReturn(() => list.refresh())
         title="确认永久删除？"
         :description="purgeTarget?.linkedAdjustmentCount ? `原账目及关联的 ${purgeTarget.linkedAdjustmentCount} 条调整会在同一操作中永久删除，且无法恢复。` : '该记录将被永久删除，且无法恢复。'"
         confirm-label="永久删除"
+        :confirm-disabled="!purgeTarget"
         :busy="Boolean(lifecycleBusyId)"
         danger
         @confirm="confirmPurge"
@@ -762,6 +765,7 @@ useRefreshOnReturn(() => list.refresh())
         title="确认撤销这笔调整？"
         description="撤销后该金额不再冲减原支出，但调整记录会保留。"
         confirm-label="确认撤销"
+        :confirm-disabled="adjustmentRequest.data.value?.status !== 'EFFECTIVE'"
         :busy="revoking"
         danger
         @confirm="confirmRevoke"

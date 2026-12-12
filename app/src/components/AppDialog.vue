@@ -91,7 +91,7 @@ const { dialog, phase, handleCancel, handleClose, handlePointerDown, handlePoint
             :autofocus="!showCancel"
             :class="{ 'danger-button': danger }"
             :disabled="busy || confirmDisabled"
-            @click="emit('confirm')"
+            @click="open && !busy && !confirmDisabled && emit('confirm')"
           >
             {{ busy ? '正在处理…' : confirmLabel }}
           </button>

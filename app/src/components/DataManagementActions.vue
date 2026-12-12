@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronRight } from 'lucide-vue-next'
 import AppDrawer from './AppDrawer.vue'
 import AppDialog from './AppDialog.vue'
+import { backupPasswordError } from '../domain/backupPassword'
 import FormField from './FormField.vue'
 import { openRecovery } from '../platform/recoveryState'
 import AppRequestError from './AppRequestError.vue'
@@ -21,6 +22,7 @@ const bootstrap = useBootstrapStore()
 const mode = ref<'backup' | 'status'>('backup')
 const open = ref(false), confirmClear = ref(false), busy = ref(false)
 const password = ref(''), error = ref<RequestError>(), notice = ref('')
+const passwordError = computed(() => backupPasswordError(password.value, true))
 const exported = ref<string>()
 const snapshots = ref(0), lastResult = ref('暂无恢复或清空记录')
 let controller: AbortController | undefined
@@ -34,12 +36,16 @@ const rows = computed(() => [
 ] as const)
 const title = computed(() => mode.value === 'backup' ? '创建完整备份' : '最近数据管理结果')
 
+const refreshing = ref(false)
 async function refresh() {
+  if (refreshing.value) return
+  refreshing.value = true
   try {
     const status = await localOperation(() => ledgerTransfers.dataStatus())
     snapshots.value = status.snapshots
     lastResult.value = status.lastResult
   } catch (cause) { error.value = normalizeRequestError(cause) }
+  finally { refreshing.value = false }
 }
 async function run(task: (signal: AbortSignal) => Promise<void>) {
   if (busy.value) return
@@ -62,6 +68,7 @@ async function releaseFiles() {
   if (id) {await ledgerTransfers.discardTransfer({ id });exported.value = undefined}
 }
 async function select(key: string) {
+  if (busy.value || open.value || confirmClear.value) return
   error.value = undefined
   notice.value = ''
   if (key === 'restore') { openRecovery('files');return }
@@ -75,6 +82,7 @@ async function select(key: string) {
   if (key === 'status') await refresh()
 }
 function backup() {
+  if (!open.value || mode.value !== 'backup' || exported.value || passwordError.value) return
   void run(async signal => {
     await flushDrafts(true)
     const result = await dataManagement.backup(password.value,signal)
@@ -84,12 +92,14 @@ function backup() {
   })
 }
 function saveAgain() {
+  if (!open.value || !exported.value) return
   void run(async () => {
     const result = await ledgerTransfers.saveTransfer({ id: exported.value!,filename: `我的账单-${formatShanghaiBusinessDate()}.mybill` })
     notice.value = result.saved ? '完整备份已保存。' : '已取消保存，账本未改变。'
   })
 }
 function clear() {
+  if (!confirmClear.value || !clearDataset || clearDataset !== bootstrap.datasetId) return
   void run(async signal => {
     switching = true
     try { await bootstrap.replaceDataset(() => dataManagement.clear(clearDataset,signal)) }
@@ -135,23 +145,23 @@ onBeforeUnmount(() => {
       <div class="drawer-setting-content">
         <template v-if="mode === 'backup'">
           <p class="field-help">包含账目、字典、模板、偏好、草稿和回收站。请保管密码，忘记后无法恢复该文件。</p>
-          <FormField v-if="!exported" field-id="backup-password" label="备份密码" help="至少 8 个字符；密码仅用于备份文件。">
+          <FormField v-if="!exported" field-id="backup-password" label="备份密码" :error="password ? passwordError : undefined" help="至少 8 个字符；密码仅用于备份文件。">
             <input id="backup-password" v-model="password" type="password" autocomplete="new-password" :disabled="busy" maxlength="1024">
           </FormField>
-          <button v-if="!exported" type="button" class="primary-button" :disabled="busy || !password" @click="backup">{{ busy ? '正在创建备份' : '创建并保存备份' }}</button>
+          <button v-if="!exported" type="button" class="primary-button" :disabled="busy || Boolean(passwordError)" @click="backup">{{ busy ? '正在创建备份' : '创建并保存备份' }}</button>
           <button v-else type="button" class="primary-button" :disabled="busy" @click="saveAgain">重新保存备份</button>
         </template>
         <template v-else>
           <p>{{ lastResult }}</p><p class="field-help">内部快照 {{ snapshots }} 份，合计保留最近 7 份。内部快照随 App 清空或卸载删除，请另存外部备份。</p>
-          <button type="button" class="secondary-button" :disabled="busy" @click="refresh">刷新结果</button>
-          <button type="button" class="secondary-button" :disabled="busy" @click="openRecovery('snapshots')">恢复内部快照</button>
+          <button type="button" class="secondary-button" :disabled="busy || refreshing" @click="refresh">刷新结果</button>
+          <button type="button" class="secondary-button" :disabled="busy || refreshing || !snapshots" @click="!busy && !refreshing && snapshots && openRecovery('snapshots')">恢复内部快照</button>
         </template>
         <p v-if="notice" role="status">{{ notice }}</p>
         <button v-if="busy && !switching" type="button" class="text-action" @click="controller?.abort()">取消当前操作</button>
         <AppRequestError v-if="error" title="数据操作未完成" :error="error" :show-retry="false" />
       </div>
     </AppDrawer>
-    <AppDialog id="clear-ledger-confirm" v-model:open="confirmClear" title="清空本机全部数据？" description="删除本机账目、字典修改、模板、偏好、草稿、回收站、全部内部快照及原始故障保全副本，重新开始空账本。已保存到“文件”的外部备份不会删除。" confirm-label="确认清空" danger :busy="busy" @confirm="clear">
+    <AppDialog id="clear-ledger-confirm" v-model:open="confirmClear" title="清空本机全部数据？" description="删除本机账目、字典修改、模板、偏好、草稿、回收站、全部内部快照及原始故障保全副本，重新开始空账本。已保存到“文件”的外部备份不会删除。" confirm-label="确认清空" :confirm-disabled="!clearDataset || clearDataset !== bootstrap.datasetId" danger :busy="busy" @confirm="clear">
       <AppRequestError v-if="error" title="清空未完成" :error="error" :show-retry="false" />
     </AppDialog>
   </Teleport>

@@ -38,7 +38,7 @@ defineEmits<{ action: [] }>()
         type="button"
         class="text-action"
         :disabled="busy"
-        @click="$emit('action')"
+        @click="!busy && $emit('action')"
       >
         {{ actionLabel }}
       </button>

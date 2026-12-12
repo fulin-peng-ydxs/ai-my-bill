@@ -45,17 +45,19 @@ const summary = computed(() => [
   { key: 'net', label: '本次后净支出', amount: preview.value.startsWith('-') ? '0.00' : preview.value, tone: 'expense' as const, sign: '-' as const },
 ])
 
-function validate(): boolean {
-  Object.keys(errors).forEach((key) => delete errors[key as keyof typeof form])
-  if (!isDecimalInRange(form.amount, 2, MONEY_MAX, true)) errors.amount = '请输入大于 0、最多两位小数的金额。'
-  else if (decimalToScaledInteger(form.amount, 2) > decimalToScaledInteger(remaining.value, 2)) errors.amount = `当前最多还可调整 ${formatCny(remaining.value)}。`
-  try { shanghaiLocalDateTimeToIso(form.occurredAt) } catch { errors.occurredAt = '请选择有效的上海时间。' }
-  if (unicodeCodePointLength(form.note.trim()) > 500) errors.note = '备注最多 500 个字符。'
-  return Object.keys(errors).length === 0
-}
+const validation = computed(() => {
+  const issues: Partial<Record<keyof typeof form, string>> = {}
+  if (!isDecimalInRange(form.amount, 2, MONEY_MAX, true)) issues.amount = '请输入大于 0、最多两位小数的金额。'
+  else if (decimalToScaledInteger(form.amount, 2) > decimalToScaledInteger(remaining.value, 2)) issues.amount = `当前最多还可调整 ${formatCny(remaining.value)}。`
+  try { shanghaiLocalDateTimeToIso(form.occurredAt) } catch { issues.occurredAt = '请选择有效的上海时间。' }
+  if (unicodeCodePointLength(form.note.trim()) > 500) issues.note = '备注最多 500 个字符。'
+  return issues
+})
+const canSave = computed(() => !submitting.value && !Object.keys(validation.value).length)
 
 async function submit(): Promise<void> {
-  if (submitting.value || !validate()) return
+  if (!canSave.value) return
+  Object.keys(errors).forEach(key => delete errors[key as keyof typeof form])
   const request = { adjustmentType: form.adjustmentType, amount: scaledIntegerToDecimal(decimalToScaledInteger(form.amount, 2), 2),
     occurredAt: shanghaiLocalDateTimeToIso(form.occurredAt), ...(form.note.trim() ? { note: form.note.trim() } : {}) }
   submitting.value = true; submitError.value = ''
@@ -103,7 +105,7 @@ async function submit(): Promise<void> {
         <SegmentedControl
           :model-value="form.adjustmentType"
           label="调整类型"
-          :options="[{ value: 'REFUND', label: '退款' }, { value: 'REIMBURSEMENT', label: '报销' }]"
+          :options="[{ value: 'REFUND', label: '退款', disabled: submitting }, { value: 'REIMBURSEMENT', label: '报销', disabled: submitting }]"
           @update:model-value="form.adjustmentType = $event as ExpenseAdjustmentType"
         />
       </FormField>
@@ -111,12 +113,13 @@ async function submit(): Promise<void> {
         <FormField
           field-id="adjustment-amount"
           label="调整金额"
-          :error="errors.amount"
+          :error="errors.amount || (form.amount ? validation.amount : undefined)"
           :help="`最多还可调整 ${formatCny(remaining)}`"
         >
           <input
             id="adjustment-amount"
             v-model="form.amount"
+            :disabled="submitting"
             inputmode="decimal"
             autocomplete="off"
             placeholder="0"
@@ -126,11 +129,12 @@ async function submit(): Promise<void> {
         <FormField
           field-id="adjustment-time"
           label="调整时间"
-          :error="errors.occurredAt"
+          :error="errors.occurredAt || validation.occurredAt"
         >
           <DateTimeControl
             id="adjustment-time"
             v-model="form.occurredAt"
+            :disabled="submitting"
             @input="delete errors.occurredAt"
           />
         </FormField>
@@ -138,12 +142,13 @@ async function submit(): Promise<void> {
       <FormField
         field-id="adjustment-note"
         label="备注"
-        :error="errors.note"
+        :error="errors.note || validation.note"
         help="选填，最多 500 字"
       >
         <textarea
           id="adjustment-note"
           v-model="form.note"
+          :disabled="submitting"
           rows="3"
           @input="delete errors.note"
         />
@@ -157,6 +162,7 @@ async function submit(): Promise<void> {
       </p>
     </FormSection>
     <EntrySaveBar
+      :disabled="!canSave"
       :form-id="formId"
       viewport-pinned
       :submitting="submitting"

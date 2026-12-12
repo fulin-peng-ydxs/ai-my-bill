@@ -14,7 +14,7 @@ onActivated(() => { active.value = true })
 onDeactivated(() => { active.value = false; open.value = false })
 watch(() => props.message, (message) => { if (!message) open.value = false })
 async function retryBackup(): Promise<void> {
-  if (busy.value) return
+  if (!open.value || !props.canRetry || !props.message || busy.value) return
   busy.value = true
   try { await props.retry() } finally { busy.value = false }
 }

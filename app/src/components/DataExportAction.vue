@@ -22,9 +22,11 @@ let timer: ReturnType<typeof globalThis.setTimeout> | undefined
 let polling: globalThis.AbortController | undefined
 let pollErrorShown = false
 
-const working = computed(() => submitting.value || task.value?.status === 'PENDING' || task.value?.status === 'RUNNING')
-const actionLabel = computed(() => working.value ? '取消数据导出' : task.value?.status === 'FAILED' ? '重试数据导出' : '导出数据')
+const working = computed(() => task.value?.status === 'PENDING' || task.value?.status === 'RUNNING')
+const blocked = computed(() => submitting.value || task.value?.status === 'SUCCEEDED')
+const actionLabel = computed(() => blocked.value ? '正在处理导出' : working.value ? '取消数据导出' : task.value?.status === 'FAILED' ? '重试数据导出' : '导出数据')
 const settingValue = computed(() => {
+  if (task.value?.status === 'SUCCEEDED') return '正在保存'
   if (submitting.value || task.value?.status === 'PENDING') return '等待生成'
   if (task.value?.status === 'RUNNING') return '正在生成'
   if (task.value?.status === 'FAILED') return '生成失败，点击重试'
@@ -36,6 +38,7 @@ function notify(message: string, kind: 'success' | 'error' = 'success'): void {
 }
 
 async function act(): Promise<void> {
+  if (!active || blocked.value) return
   if (working.value) { await cancel(); return }
   submitting.value = true
   try {
@@ -143,8 +146,9 @@ onBeforeUnmount(() => {
   <li v-if="presentation === 'setting'">
     <button
       type="button"
+      :disabled="blocked"
       :aria-label="actionLabel"
-      :aria-busy="working"
+      :aria-busy="working || blocked"
       @click="act"
     >
       <span>导出全部数据</span>
@@ -165,10 +169,11 @@ onBeforeUnmount(() => {
     v-else
     type="button"
     class="data-export-icon"
-    :class="{ 'is-working': working }"
+    :class="{ 'is-working': working && !blocked }"
     :aria-label="actionLabel"
+    :disabled="blocked"
     :title="actionLabel"
-    :aria-busy="working"
+    :aria-busy="working || blocked"
     @click="act"
   >
     <X

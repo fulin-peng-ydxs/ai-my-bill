@@ -136,6 +136,7 @@ function close(): void {
 }
 
 function select(item: DictionaryChoice): void {
+  if (props.disabled || !open.value) return
   debounced.cancel()
   request.cancel()
   searchedQuery.value = undefined

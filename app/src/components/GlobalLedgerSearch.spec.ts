@@ -135,7 +135,8 @@ it('清除已应用筛选时取消尚未到期的搜索，旧关键词不能复�
   inputEvent(input, '待执行关键词')
   await settle()
   const clear = host.querySelector<HTMLButtonElement>('[aria-label="清除全部筛选"]')!
-  expect(clear).toBeTruthy()
+  expect(clear.matches('.compact-action:not(.danger-text)')).toBe(true)
+  expect(host.querySelector('[aria-label="清空搜索"]')?.matches('.global-search > .icon-button')).toBe(true)
   clear.click()
   await settle()
   expect(router.currentRoute.value.query.q).toBeUndefined()

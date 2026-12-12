@@ -52,7 +52,7 @@ onDeactivated(() => { active.value = false })
           type="button"
           class="toast-action"
           :disabled="actionDisabled"
-          @click="$emit('action')"
+          @click="open && !actionDisabled && $emit('action')"
         >
           {{ actionLabel }}
         </button>

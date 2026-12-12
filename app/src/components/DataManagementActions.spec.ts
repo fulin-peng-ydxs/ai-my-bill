@@ -17,9 +17,9 @@ import { dataManagementState } from '../platform/dataManagementState'
 let app: App,root: HTMLElement
 const button = (text: string) => [...document.querySelectorAll('button')].find(item => item.textContent?.trim()===text)!
 async function click(text: string) { await vi.waitFor(()=>expect(button(text)?.disabled).toBe(false));button(text).click();await nextTick() }
-async function password() {
+async function password(value = 'password1') {
   const input = document.querySelector('input[type=password]') as HTMLInputElement
-  input.value = 'password1'
+  input.value = value
   input.dispatchEvent(new Event('input',{ bubbles: true }))
   await nextTick()
 }
@@ -38,6 +38,19 @@ beforeEach(async () => {
   app = createApp(defineComponent({setup:()=>()=>[h(DataManagementActions),h(LedgerRecoveryDialog)]})); app.mount(root); await nextTick()
 })
 afterEach(async () => { app?.unmount(); await nextTick(); document.body.innerHTML='' })
+it('无内部快照不能恢复，密码未达到要求不能发起备份', async () => {
+  await click('最近数据管理结果暂无记录')
+  expect(button('恢复内部快照').disabled).toBe(true)
+  await click('关闭面板')
+  await click('创建完整备份密码加密')
+  await password('短密码')
+  expect(button('创建并保存备份').disabled).toBe(true)
+  button('创建并保存备份').dispatchEvent(new MouseEvent('click'))
+  await nextTick()
+  expect(state.backup).not.toHaveBeenCalled()
+  await password()
+  expect(button('创建并保存备份').disabled).toBe(false)
+})
 it('创建后取消保存保留同一备份，清除并隐藏密码，重新保存不再加密也不采用新密码', async () => {
   await click('创建完整备份密码加密')
   await password()

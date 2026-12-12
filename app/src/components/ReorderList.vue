@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T extends ReorderItem">
 import { GripVertical } from 'lucide-vue-next'
-import { nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch, type ComponentPublicInstance } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch, type ComponentPublicInstance } from 'vue'
 
 export interface ReorderItem { id: string, name: string, parentId?: string | null }
 export interface ReorderMove { id: string, targetId: string, direction: 'UP' | 'DOWN' }
@@ -22,6 +22,18 @@ let scrollContainer: globalThis.HTMLElement | undefined
 
 function sameGroup(a: ReorderItem, b: ReorderItem): boolean {
   return (a.parentId ?? null) === (b.parentId ?? null)
+}
+
+const siblingCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const item of props.items) {
+    const key = item.parentId ?? ''
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return counts
+})
+function canMove(item: ReorderItem): boolean {
+  return !props.disabled && (siblingCounts.value.get(item.parentId ?? '') ?? 0) > 1
 }
 
 function findScrollContainer(): globalThis.HTMLElement | undefined {
@@ -68,7 +80,7 @@ function autoScroll(): void {
 }
 
 function start(event: globalThis.PointerEvent, item: ReorderItem): void {
-  if (props.disabled || !event.isPrimary || event.button !== 0) return
+  if (!canMove(item) || !event.isPrimary || event.button !== 0) return
   cancel()
   const handle = event.currentTarget as globalThis.HTMLElement
   handle.setPointerCapture(event.pointerId)
@@ -111,7 +123,7 @@ function cancel(): void {
 
 function keyboardMove(event: globalThis.KeyboardEvent, item: ReorderItem): void {
   if (event.key === 'Escape') { cancel(); return }
-  if (props.disabled || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+  if (!canMove(item) || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault()
   const siblings = props.items.filter((candidate) => sameGroup(candidate, item))
   const index = siblings.findIndex((candidate) => candidate.id === item.id)
@@ -172,7 +184,7 @@ onBeforeUnmount(() => { cancel(); globalThis.document.removeEventListener('visib
         :aria-label="`拖动排序${item.name}`"
         :aria-describedby="hintId"
         :aria-keyshortcuts="'ArrowUp ArrowDown Escape'"
-        :disabled="disabled"
+        :disabled="!canMove(item)"
         @pointerdown="start($event, item)"
         @pointermove="move"
         @pointerup="finish"

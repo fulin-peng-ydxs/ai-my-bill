@@ -37,7 +37,7 @@ import GlobalLedgerSearch from '../../../components/GlobalLedgerSearch.vue'
 import { useLatestRequest } from '../../../composables/useLatestRequest'
 import { dictionaryIndexTarget } from '../../../domain/dictionaryNavigation'
 import type { ReorderMove } from '../../../components/ReorderList.vue'
-import { DICTIONARY_PAGE_SIZE, dictionaryDefinition } from '../../../domain/dictionaries'
+import { DICTIONARY_PAGE_SIZE, dictionaryDefinition, normalizeDictionaryName } from '../../../domain/dictionaries'
 
 type EditorMode = 'create' | 'rename'
 
@@ -119,6 +119,7 @@ async function load(intent: 'replace' | 'refresh' = 'replace'): Promise<void> {
 }
 
 function turnPage(page: number): void {
+  if (busy.value || refreshing.value || pageIndex.value === page) return
   pageIndex.value = page
   // 在当前点按内归零，避免 iOS 在等长结果替换后仍停在新一页末尾。
   scrollPageTo(0)
@@ -132,7 +133,7 @@ function search(value: string): void {
 }
 
 async function openCreate(): Promise<void> {
-  if (!definition.value) return
+  if (!definition.value || busy.value || editorOpen.value || isAccessDenied(error.value)) return
   editorMode.value = 'create'
   editorName.value = ''
   editorParentId.value = ''
@@ -174,6 +175,10 @@ async function createParentRoot(name: string): Promise<DictionaryChoice> {
 }
 
 function canSubmitEditor(): boolean {
+  const name = editorName.value.trim()
+  if (!editorOpen.value || busy.value || !definition.value || !name || [...name].length > maxNameLength.value) return false
+  if (editorMode.value === 'rename') return Boolean(selected.value &&
+    normalizeDictionaryName(name) !== normalizeDictionaryName(selected.value.name))
   return !(definition.value?.hierarchical && editorMode.value === 'create'
     && parentOptionsStatus.value !== 'ready')
 }
@@ -182,10 +187,6 @@ async function submitEditor(): Promise<void> {
   if (!definition.value || !canSubmitEditor()) return
   editorError.value = ''
   const name = editorName.value.trim()
-  if (!name || [...name].length > maxNameLength.value) {
-    editorError.value = `请输入 1-${maxNameLength.value} 个字符。`
-    return
-  }
   busy.value = true
   try {
     if (editorMode.value === 'create') {
@@ -206,12 +207,13 @@ async function submitEditor(): Promise<void> {
 }
 
 function openActions(item: DictionaryListItem): void {
+  if (busy.value || refreshing.value) return
   selected.value = items.value.find((candidate) => candidate.id === item.id)
-  actionsOpen.value = true
+  actionsOpen.value = Boolean(selected.value)
 }
 
 function openRename(): void {
-  if (!selected.value) return
+  if (!selected.value || busy.value || editorOpen.value) return
   editorMode.value = 'rename'
   editorName.value = selected.value.name
   editorError.value = ''
@@ -219,6 +221,7 @@ function openRename(): void {
 }
 
 async function openMerge(): Promise<void> {
+  if (!selected.value || busy.value || mergeOpen.value || definition.value?.type !== 'product') return
   mergeQuery.value = ''
   mergeTargetId.value = ''
   mergePreview.value = undefined
@@ -227,8 +230,10 @@ async function openMerge(): Promise<void> {
   await loadMergeCandidates('')
 }
 
+let mergeRevision = 0
 async function loadMergeCandidates(query: string): Promise<void> {
-  if (!selected.value) return
+  if (!mergeOpen.value || !selected.value || mergeBusy.value) return
+  const revision = ++mergeRevision
   mergeCandidateStatus.value = 'loading'
   mergeError.value = ''
   mergeCandidateError.value = undefined
@@ -236,19 +241,23 @@ async function loadMergeCandidates(query: string): Promise<void> {
   mergePreview.value = undefined
   try {
     const page = await listDictionaryCandidates('product', query)
+    if (revision !== mergeRevision || !mergeOpen.value) return
     mergeCandidates.value = page.items.filter((item) => item.id !== selected.value?.id)
     mergeCandidateStatus.value = 'ready'
   } catch (cause) {
+    if (revision !== mergeRevision || !mergeOpen.value) return
     mergeCandidateStatus.value = 'error'
     mergeCandidateError.value = normalizeRequestError(cause)
   }
 }
 
+const canPreview = computed(() => mergeOpen.value && !mergeBusy.value && !!selected.value &&
+  mergeCandidateStatus.value === 'ready' && mergeCandidates.value.some(item => item.id === mergeTargetId.value))
+const canMerge = computed(() => canPreview.value && mergePreview.value?.source.id === selected.value?.id &&
+  mergePreview.value?.target.id === mergeTargetId.value)
+
 async function loadMergePreview(): Promise<void> {
-  if (!selected.value || !mergeTargetId.value) {
-    mergeError.value = '请选择要保留的商品。'
-    return
-  }
+  if (!selected.value || !canPreview.value) return
   mergeBusy.value = true
   mergeError.value = ''
   try {
@@ -262,7 +271,7 @@ async function loadMergePreview(): Promise<void> {
 }
 
 async function confirmMerge(): Promise<void> {
-  if (!selected.value || !mergeTargetId.value || !mergePreview.value) return
+  if (!mergeConfirmOpen.value || !selected.value || !canMerge.value) return
   mergeBusy.value = true
   try {
     await mergeProduct(selected.value.id, mergeTargetId.value)
@@ -283,7 +292,8 @@ async function confirmMerge(): Promise<void> {
 
 
 async function mutateSelected(): Promise<void> {
-  if (!definition.value || !selected.value || busy.value) return
+  if (!definition.value || !selected.value || busy.value || !actionsOpen.value ||
+      (selected.value.status === 'ACTIVE') !== statusConfirmOpen.value) return
   busy.value = true
   try {
     const next = selected.value.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
@@ -313,6 +323,12 @@ async function reorder(move: ReorderMove): Promise<void> {
     if (definition.value?.type !== type) return
     await load('refresh')
   } finally { busy.value = false }
+}
+
+function openDelete(): void {
+  if (!actionsOpen.value || busy.value || selected.value?.status !== 'INACTIVE' || selected.value.referenced) return
+  deleteError.value = ''
+  deleteConfirmOpen.value = true
 }
 
 async function deleteSelected(): Promise<void> {
@@ -349,9 +365,9 @@ function handleEmptyAction(): void {
   if (appliedQuery.value || statusFilter.value) {
     queryDraft.value = ''
     appliedQuery.value = ''
-    statusFilter.value = ''
     pageIndex.value = 0
-    void load()
+    if (statusFilter.value) statusFilter.value = ''
+    else void load()
   } else {
     void openCreate()
   }
@@ -416,6 +432,7 @@ useRefreshOnReturn(() => load('refresh'))
         <button
           type="button"
           class="primary-button dictionary-add-button"
+          :disabled="busy || editorOpen || isAccessDenied(error)"
           @click="openCreate"
         >
           <Plus
@@ -432,7 +449,7 @@ useRefreshOnReturn(() => load('refresh'))
         :total="status === 'ready' || status === 'empty' ? data?.total : undefined"
         :page="pageIndex"
         :shown="status === 'ready' ? items.length : undefined"
-        :refreshing="refreshing || status === 'loading' || isAccessDenied(error)"
+        :refreshing="busy || refreshing || status === 'loading' || isAccessDenied(error)"
         @search="search"
         @refresh="load('refresh')"
       />
@@ -465,7 +482,7 @@ useRefreshOnReturn(() => load('refresh'))
         :page="pageIndex"
         :total="data?.total ?? 0"
         :label="definition.label"
-        :busy="refreshing"
+        :busy="busy || refreshing"
         @update:page="turnPage"
       />
     </AppAsyncRegion>
@@ -501,7 +518,7 @@ useRefreshOnReturn(() => load('refresh'))
             type="button"
             class="danger-text"
             :disabled="busy"
-            @click="deleteError = ''; deleteConfirmOpen = true"
+            @click="openDelete"
           >
             删除
           </button>
@@ -523,6 +540,7 @@ useRefreshOnReturn(() => load('refresh'))
         :title="`删除“${selected?.name ?? '此选项'}”？`"
         description="删除后不会进入回收站，无法撤销。"
         confirm-label="确认删除"
+        :confirm-disabled="selected?.status !== 'INACTIVE' || selected.referenced"
         danger
         :busy="busy"
         @confirm="deleteSelected"
@@ -536,6 +554,7 @@ useRefreshOnReturn(() => load('refresh'))
         :title="`停用${selected?.name ?? '此选项'}？`"
         description="停用后不再作为新记录的候选；已有账目、历史名称和引用保持不变，可随时恢复。"
         confirm-label="停用"
+        :confirm-disabled="selected?.status !== 'ACTIVE'"
         :busy="busy"
         @confirm="mutateSelected"
       />
@@ -584,6 +603,7 @@ useRefreshOnReturn(() => load('refresh'))
             <template #default="{ describedBy }">
               <select
                 id="merge-target"
+                :disabled="mergeBusy"
                 v-model="mergeTargetId"
                 :aria-describedby="describedBy"
                 @change="mergePreview = undefined; mergeError = ''"
@@ -605,7 +625,7 @@ useRefreshOnReturn(() => load('refresh'))
             v-if="mergeCandidateStatus === 'ready' && mergeCandidates.length > 0"
             type="button"
             class="secondary-button"
-            :disabled="mergeBusy || !mergeTargetId"
+            :disabled="!canPreview"
             @click="loadMergePreview"
           >
             {{ mergeBusy ? '正在计算影响…' : '预览合并影响' }}
@@ -623,8 +643,8 @@ useRefreshOnReturn(() => load('refresh'))
             v-if="mergePreview"
             type="button"
             class="danger-button"
-            :disabled="mergeBusy"
-            @click="mergeConfirmOpen = true"
+            :disabled="!canMerge"
+            @click="canMerge && (mergeConfirmOpen = true)"
           >
             继续合并
           </button>
@@ -637,6 +657,7 @@ useRefreshOnReturn(() => load('refresh'))
         title="确认合并商品？"
         :description="mergePreview ? `${mergePreview.source.name}会合并到${mergePreview.target.name}。此操作不能在页面中撤销。` : ''"
         confirm-label="确认合并"
+        :confirm-disabled="!canMerge"
         danger
         :busy="mergeBusy"
         @confirm="confirmMerge"
@@ -674,6 +695,8 @@ useRefreshOnReturn(() => load('refresh'))
               <input
                 id="dictionary-name"
                 v-model="editorName"
+                :disabled="busy"
+                @input="editorError = ''"
                 :maxlength="maxNameLength"
                 autocomplete="off"
                 :aria-describedby="describedBy"
@@ -684,6 +707,7 @@ useRefreshOnReturn(() => load('refresh'))
           <DictionaryCombobox
             v-if="definition.hierarchical && editorMode === 'create' && parentOptionsStatus === 'ready'"
             input-id="dictionary-parent"
+            :disabled="busy"
             :clear-on-input="false"
             type="expense-category"
             label="父分类"

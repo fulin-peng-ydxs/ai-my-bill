@@ -1798,6 +1798,7 @@ test('商品改名以原保存动作结束编辑，输入和页面及 SQLite 回
   const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
   const body = source.slice(source.indexOf('func test02RenameProduct()'), source.indexOf('func test03CreateCategory()'))
   const verify = value => {
+    assert.ok(value.includes('XCTAssertFalse(app.buttons["保存名称"].isEnabled)'))
     assert.match(value, /guard let old = field.value as\? String/)
     assert.match(value, /field\.coordinate\(withNormalizedOffset: CGVector\(dx: 0\.5, dy: 0\.5\)\)\.tap\(\)/)
     assert.equal([...value.matchAll(/field\.coordinate\(/g)].length, 1)
@@ -1808,7 +1809,8 @@ test('商品改名以原保存动作结束编辑，输入和页面及 SQLite 回
   }
   verify(body)
   assert.throws(() => verify(body.replace('CGVector(dx: 0.5, dy: 0.5)', 'CGVector(dx: 0.99, dy: 0.5)')))
-  for (const removed of ['expectValue(field, "Touch Renamed")', 'tap("保存名称")', 'disappears(app.keyboards.firstMatch)', 'XCTAssertFalse'])
+  for (const removed of ['expectValue(field, "Touch Renamed")', 'tap("保存名称")', 'disappears(app.keyboards.firstMatch)', 'XCTAssertFalse(app.buttons["保存名称"].isEnabled)',
+    'XCTAssertFalse(matching("管理Touch Created").firstMatch.exists)'])
     assert.throws(() => verify(body.replace(removed, '')), removed)
   const readback = fs.readFileSync(new URL('../fixtures/dictionary-touch.py', import.meta.url), 'utf8')
   assert.match(readback, /2: 'Touch Renamed'/)

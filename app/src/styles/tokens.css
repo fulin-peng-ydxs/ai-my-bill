@@ -704,6 +704,11 @@ body:has(dialog[open]) .page-scroll-region { overflow: hidden; }
 /* 结果更新只暂停下钻，保留卡片表面、文字和数字，避免每次请求闪变。 */
 .report-result[disabled] button:disabled { opacity: 1; }
 .report-result[disabled][aria-busy="true"] button:disabled { cursor: wait; }
+.settings-disclosure-list button:disabled,
+.context-action-list button:disabled,
+.daily-template-choice:disabled,
+.data-export-icon:disabled { color: var(--color-on-disabled); opacity: 1; }
+.dropdown-clear:not(:disabled), .global-search > .icon-button:not(:disabled) { color: var(--color-muted); }
 .danger-text:not(:disabled) { color: var(--color-danger) !important; }
 
 .app-dialog,

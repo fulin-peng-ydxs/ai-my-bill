@@ -16,12 +16,13 @@ import {
 import { expenseContinuationFields } from '../domain/expense'
 import { createExpenseProductSelection } from '../domain/expenseProductSelection'
 import { createIdempotencyAttemptTracker } from '../domain/idempotency'
-import { formatShanghaiDateTime, toShanghaiLocalDateTime } from '../domain/businessTime'
+import { formatShanghaiDateTime } from '../domain/businessTime'
 import {
-  emptyExpenseForm, expenseFormFromResponse, expenseRequestFromForm, validateExpenseForm,
+  entryEditKey, emptyExpenseForm, expenseFormFromResponse, expenseRequestFromForm, validateExpenseForm,
   validateExpensePaidMinimum,
   type ExpenseField, type ExpenseFormState,
 } from '../domain/ledgerEntryForm'
+import { useEntryActions, useEntryDefaults } from '../composables/useEntryDefaults'
 import { useLedgerDraft } from '../composables/useLedgerDraft'
 import { useTemplateDelivery } from '../composables/useTemplateDelivery'
 import DraftBackupNotice from './DraftBackupNotice.vue'
@@ -64,6 +65,7 @@ interface ExpenseOption {
 
 const emptyForm = () => emptyExpenseForm(props.defaultFundingChannelId)
 const form = reactive<ExpenseFormState>(emptyForm())
+const { changed, resetDefaults } = useEntryDefaults(form, emptyForm, () => props.defaultFundingChannelId)
 const productSelection = createExpenseProductSelection(form)
 const editMode = computed(() => Boolean(props.editEntry))
 const expenseType = ref<'EXPENSE'>('EXPENSE')
@@ -107,7 +109,7 @@ const calculatedAmount = computed(() => {
     return '0.00'
   }
 })
-const effectiveAdjustmentMinimum = computed(() => props.editEntry?.effectiveAdjustmentAmount ?? '0.00')
+const effectiveAdjustmentMinimum = ref('0.00')
 const differenceText = computed(() => {
   if (editMode.value && decimalToScaledInteger(effectiveAdjustmentMinimum.value, 2) > 0n) {
     return `已生效退款/报销合计 ${formatCny(effectiveAdjustmentMinimum.value)}，实付金额不得低于此金额`
@@ -129,12 +131,13 @@ const categorySummary = computed(() => [
   optionItems.categories.find((item) => item.id === form.primaryCategoryId)?.name,
   optionItems.categories.find((item) => item.id === form.secondaryCategoryId)?.name,
 ].filter(Boolean).join(' / ') || (form.primaryCategoryId ? '已选分类' : '请选择分类'))
-const editDirty = computed(() => editMode.value && editBaseline.value !== JSON.stringify(form))
+const editDirty = computed(() => editMode.value && editBaseline.value !== entryEditKey(form))
 
 function applyEditEntry(value: ExpenseResponse): void {
   Object.assign(form, expenseFormFromResponse(value))
   editVersion.value = value.version
-  editBaseline.value = JSON.stringify(form)
+  effectiveAdjustmentMinimum.value = value.effectiveAdjustmentAmount ?? '0.00'
+  editBaseline.value = entryEditKey(form)
   versionConflict.value = false
   productSelection.reset(true)
   ensureEditOptions(value)
@@ -156,7 +159,7 @@ watch(() => props.editEntry, (value) => { if (value) applyEditEntry(value) }, { 
 watch(() => draft.restored.value, (restored) => {
   if (!restored || editMode.value) return
   const { productSelectionState, ...stored } = draft.data.value
-  Object.assign(form, emptyForm(), stored, {
+  Object.assign(form, resetDefaults(), stored, {
     unitPrice: formatDecimalDisplay(stored.unitPrice ?? ''),
     quantity: formatDecimalDisplay(stored.quantity ?? '1'),
     paidAmount: formatDecimalDisplay(stored.paidAmount ?? ''),
@@ -179,13 +182,13 @@ watch([() => draft.restored.value, () => props.templateRevision], ([restored, re
   ensureOption('funding', selection.fundingChannelId, selection.fundingChannelName)
   ensureOption('purchase', selection.purchaseChannelId, selection.purchaseChannelName)
   ensureOption('locations', selection.locationLabelId, selection.locationLabelName)
-  Object.assign(form, emptyForm(), {
+  Object.assign(form, resetDefaults(), {
     productId: selection.productId ?? '', productName: selection.productName ?? '',
     primaryCategoryId: selection.primaryCategoryId ?? '', secondaryCategoryId: selection.secondaryCategoryId ?? '',
     unitId: selection.unitId ?? '', unitPrice: formatDecimalDisplay(selection.unitPrice ?? ''), quantity: formatDecimalDisplay(selection.quantity ?? ''),
     paidAmount: formatDecimalDisplay(selection.paidAmount ?? ''), fundingChannelId: selection.fundingChannelId ?? '',
     purchaseChannelId: selection.purchaseChannelId ?? '', locationLabelId: selection.locationLabelId ?? '',
-    occurredAt: toShanghaiLocalDateTime(), note: '',
+    note: '',
   })
   Object.keys(errors).forEach((key) => delete errors[key as ExpenseField])
   productSelection.template(emptyForm())
@@ -206,8 +209,7 @@ const unregisterEditGuard = registerUnsavedChanges(editDirty, () => {
 onScopeDispose(unregisterEditGuard)
 
 function persist(): void {
-  void draft.replace({ ...form,
-    productSelectionState: productSelection.serialize() })
+  void draft.replace(changed.value ? { ...form, productSelectionState: productSelection.serialize() } : {})
 }
 
 function clearError(field: ExpenseField): void {
@@ -313,20 +315,33 @@ async function loadOptions(): Promise<void> {
   if (props.editEntry) ensureEditOptions(props.editEntry)
 }
 
-function validate(): boolean {
-  Object.keys(errors).forEach((key) => delete errors[key as ExpenseField])
-  Object.assign(errors, validateExpenseForm(form))
-  if (!errors.paidAmount && editMode.value) {
-    errors.paidAmount = validateExpensePaidMinimum(form.paidAmount, effectiveAdjustmentMinimum.value)
-    if (!errors.paidAmount) delete errors.paidAmount
+const validation = computed(() => {
+  const issues = validateExpenseForm(form)
+  if (editMode.value && !issues.paidAmount) {
+    const minimum = validateExpensePaidMinimum(form.paidAmount, effectiveAdjustmentMinimum.value)
+    if (minimum) issues.paidAmount = minimum
   }
-  return Object.keys(errors).length === 0
-}
+  return issues
+})
+const { busy, canReset, canSave } = useEntryActions({
+  submitting, undoing, conflict: versionConflict, restored: draft.restored,
+  editing: editMode, edited: editDirty, changed, validation,
+})
+const fieldErrors = computed(() => {
+  const issues = { ...errors }
+  for (const [field, message] of Object.entries(validation.value)) {
+    if (editMode.value || !(field in form) || form[field as keyof typeof form] ||
+        (changed.value && field === Object.keys(validation.value)[0])) {
+      issues[field as ExpenseField] = message
+    }
+  }
+  return issues
+})
 
 // 保存后和主动清理使用相同的初始值，只有“保存并继续”保留连续填报字段。
 function resetFields(continueEntry: boolean): void {
   const retained = continueEntry ? expenseContinuationFields(form) : {}
-  Object.assign(form, emptyForm(), retained)
+  Object.assign(form, resetDefaults(), retained)
   productCombobox.value?.reset()
   if (continueEntry) form.quantity = ''
   productSelection.reset(false)
@@ -336,7 +351,6 @@ function resetFields(continueEntry: boolean): void {
   Object.keys(errors).forEach(key => delete errors[key as ExpenseField])
 }
 
-const canReset = computed(() => !editMode.value && draft.restored.value && !submitting.value && !undoing.value)
 const resetVersion = ref(0)
 function resetEntry(): void {
   if (!canReset.value) return
@@ -345,10 +359,11 @@ function resetEntry(): void {
   toastOpen.value = false
   void draft.clear()
 }
-defineExpose({ canReset, resetEntry })
+defineExpose({ canReset, resetEntry, busy })
 
 async function submit(continueEntry: boolean): Promise<void> {
-  if (submitting.value || !validate()) return
+  if (!canSave.value) return
+  Object.keys(errors).forEach(key => delete errors[key as ExpenseField])
   submitting.value = true
   try {
     await draft.beginSubmit()
@@ -391,6 +406,8 @@ async function resolveConflict(overwrite: boolean): Promise<void> {
     if (overwrite) applyEditEntry(latest)
     else {
       editVersion.value = latest.version
+      effectiveAdjustmentMinimum.value = latest.effectiveAdjustmentAmount ?? '0.00'
+      editBaseline.value = entryEditKey(expenseFormFromResponse(latest))
       versionConflict.value = false
       idempotencyAttempt.reset()
       toastKind.value = 'success'
@@ -405,7 +422,7 @@ async function resolveConflict(overwrite: boolean): Promise<void> {
 }
 
 async function undo(): Promise<void> {
-  if (!saved.value || !savedIdempotencyKey.value || undoing.value) return
+  if (!saved.value || !savedIdempotencyKey.value || submitting.value || undoing.value) return
   undoing.value = true
   try {
     await undoCreatedExpense(saved.value.id, savedIdempotencyKey.value)
@@ -497,7 +514,7 @@ useRefreshOnReturn(() => loadOptions())
             :model-value="form.productId"
             :model-name="form.productName"
             :disabled="submitting"
-            :error="errors.productId"
+            :error="fieldErrors.productId"
             @select="selectProduct"
             @clear="clearProduct"
           />
@@ -516,7 +533,7 @@ useRefreshOnReturn(() => loadOptions())
                 :items="rootCategories"
                 :model-value="form.primaryCategoryId"
                 :disabled="submitting || optionsInitialLoading"
-                :error="errors.primaryCategoryId"
+                :error="fieldErrors.primaryCategoryId"
                 @select="selectCategory($event, 'primary')"
                 @resolved="ensureOption('categories', $event.id, $event.name, $event.parentId)"
                 @clear="updatePrimaryCategory('')"
@@ -530,7 +547,7 @@ useRefreshOnReturn(() => loadOptions())
                 :model-value="form.secondaryCategoryId"
                 :parent-id="form.primaryCategoryId"
                 :disabled="submitting || optionsInitialLoading || !form.primaryCategoryId"
-                :error="errors.secondaryCategoryId"
+                :error="fieldErrors.secondaryCategoryId"
                 @select="selectCategory($event, 'secondary')"
                 @resolved="ensureOption('categories', $event.id, $event.name, $event.parentId)"
                 @clear="form.secondaryCategoryId = ''; fieldChanged('secondaryCategoryId')"
@@ -543,7 +560,7 @@ useRefreshOnReturn(() => loadOptions())
             <FormField
               field-id="expense-unit-price"
               label="单价"
-              :error="errors.unitPrice"
+              :error="fieldErrors.unitPrice"
             >
               <template #default="{ describedBy }">
                 <input
@@ -560,7 +577,7 @@ useRefreshOnReturn(() => loadOptions())
             <FormField
               field-id="expense-quantity"
               label="数量"
-              :error="errors.quantity"
+              :error="fieldErrors.quantity"
             >
               <template #default="{ describedBy }">
                 <input
@@ -580,7 +597,7 @@ useRefreshOnReturn(() => loadOptions())
               :items="optionItems.units"
               :model-value="form.unitId"
               :disabled="submitting"
-              :error="errors.unitId"
+              :error="fieldErrors.unitId"
               @select="ensureOption('units', $event.id, $event.name); form.unitId = $event.id; fieldChanged('unitId')"
               @clear="form.unitId = ''; fieldChanged('unitId')"
             />
@@ -593,7 +610,7 @@ useRefreshOnReturn(() => loadOptions())
             label="实付金额"
             tone="expense"
             :disabled="submitting"
-            :error="errors.paidAmount || errors.calculatedAmount"
+            :error="fieldErrors.calculatedAmount || fieldErrors.paidAmount"
             @update:model-value="paidChanged"
           >
             <template #help>
@@ -609,7 +626,7 @@ useRefreshOnReturn(() => loadOptions())
             :loading="optionsInitialLoading"
             :model-value="form.fundingChannelId"
             :disabled="submitting"
-            :error="errors.fundingChannelId"
+            :error="fieldErrors.fundingChannelId"
             @selected="ensureOption('funding', $event.id, $event.name)"
             @update:model-value="form.fundingChannelId = $event; fieldChanged('fundingChannelId')"
           />
@@ -619,7 +636,7 @@ useRefreshOnReturn(() => loadOptions())
             class="entry-setting-field"
             label="消费时间"
             :label-icon="Clock3"
-            :error="errors.occurredAt"
+            :error="fieldErrors.occurredAt"
           >
             <template #default="{ describedBy }">
               <DateTimeControl
@@ -649,7 +666,7 @@ useRefreshOnReturn(() => loadOptions())
             :items="optionItems.purchase"
             :model-value="form.purchaseChannelId"
             :disabled="submitting"
-            :error="errors.purchaseChannelId"
+            :error="fieldErrors.purchaseChannelId"
             @selected="ensureOption('purchase', $event.id, $event.name)"
             @update:model-value="form.purchaseChannelId = $event; fieldChanged('purchaseChannelId')"
           />
@@ -657,7 +674,7 @@ useRefreshOnReturn(() => loadOptions())
             :items="optionItems.locations"
             :model-value="form.locationLabelId"
             :disabled="submitting"
-            :error="errors.locationLabelId"
+            :error="fieldErrors.locationLabelId"
             @selected="ensureOption('locations', $event.id, $event.name)"
             @update:model-value="form.locationLabelId = $event; clearError('locationLabelId'); persist()"
           />
@@ -665,7 +682,7 @@ useRefreshOnReturn(() => loadOptions())
             field-id="expense-note"
             label="备注（选填）"
             help="最多 500 个字符。"
-            :error="errors.note"
+            :error="fieldErrors.note"
           >
             <template #default="{ describedBy }">
               <textarea
@@ -687,6 +704,7 @@ useRefreshOnReturn(() => loadOptions())
         :description="`${saved.primaryCategoryName}${saved.secondaryCategoryName ? ` / ${saved.secondaryCategoryName}` : ''} · ${saved.fundingChannelName}`"
         tone="expense"
         :undoing="undoing"
+        :disabled="submitting"
         @undo="undo"
       >
         <button
@@ -710,6 +728,7 @@ useRefreshOnReturn(() => loadOptions())
       </SavedEntrySummary>
 
       <EntrySaveBar
+        :disabled="!canSave"
         :form-id="formId"
         :submitting="submitting"
         viewport-pinned
@@ -735,7 +754,7 @@ useRefreshOnReturn(() => loadOptions())
       :kind="toastKind"
       :notification-key="saved?.id"
       :action-label="saved && !editMode && toastKind === 'success' ? '撤销' : undefined"
-      :action-disabled="undoing"
+      :action-disabled="undoing || submitting"
       @action="undo"
     />
   </section>

@@ -11,14 +11,14 @@ import { LocalError } from '../domain/localError'
 import {
   createIncome, getIncome, listRecentIncomeNames, undoCreatedIncome, updateIncome, type IncomeResponse,
 } from '../api/incomes'
+import { useEntryActions, useEntryDefaults } from '../composables/useEntryDefaults'
 import { useLedgerDraft } from '../composables/useLedgerDraft'
 import { useTemplateDelivery } from '../composables/useTemplateDelivery'
 import DraftBackupNotice from './DraftBackupNotice.vue'
 import { registerUnsavedChanges, unsavedChangeScope } from '../composables/unsavedChanges'
 import { createIdempotencyAttemptTracker } from '../domain/idempotency'
-import { toShanghaiLocalDateTime } from '../domain/businessTime'
 import {
-  emptyIncomeForm, incomeFormFromResponse, incomeRequestFromForm, validateIncomeForm,
+  entryEditKey, emptyIncomeForm, incomeFormFromResponse, incomeRequestFromForm, validateIncomeForm,
   type IncomeField, type IncomeFormState,
 } from '../domain/ledgerEntryForm'
 import AppStatusNotice from './AppStatusNotice.vue'
@@ -46,6 +46,7 @@ const emit = defineEmits<{ 'templateConsumed': [], saved: [value: IncomeResponse
 const empty = () => emptyIncomeForm(props.defaultFundingChannelId)
 
 const form = reactive<IncomeFormState>(empty())
+const { changed, resetDefaults } = useEntryDefaults(form, empty, () => props.defaultFundingChannelId)
 const editMode = computed(() => Boolean(props.editEntry))
 const type = ref<'INCOME'>('INCOME')
 const draft = useLedgerDraft(type, computed(() => !editMode.value))
@@ -78,12 +79,12 @@ const templateUnavailableFields = ref<DailyTemplateSelection['unavailableFields'
 )
 const categorySummary = computed(() => categories.value.find((item) => item.id === form.incomeCategoryId)?.name
   || (form.incomeCategoryId ? '已选分类' : '请选择分类'))
-const editDirty = computed(() => editMode.value && editBaseline.value !== JSON.stringify(form))
+const editDirty = computed(() => editMode.value && editBaseline.value !== entryEditKey(form))
 
 function applyEditEntry(value: IncomeResponse): void {
   Object.assign(form, incomeFormFromResponse(value))
   editVersion.value = value.version
-  editBaseline.value = JSON.stringify(form)
+  editBaseline.value = entryEditKey(form)
   versionConflict.value = false
   ensureEditOptions(value)
   Object.keys(errors).forEach((key) => delete errors[key as IncomeField])
@@ -100,7 +101,7 @@ watch(() => props.editEntry, (value) => { if (value) applyEditEntry(value) }, { 
 
 watch(() => draft.restored.value, (ready) => {
   if (!ready || editMode.value) return
-  Object.assign(form, empty(), draft.data.value, { amount: formatDecimalDisplay(draft.data.value.amount ?? '') })
+  Object.assign(form, resetDefaults(), draft.data.value, { amount: formatDecimalDisplay(draft.data.value.amount ?? '') })
 })
 watch([() => draft.restored.value, () => props.templateRevision], ([ready, revision]) => {
   const selection = props.templateSelection
@@ -113,11 +114,11 @@ watch([() => draft.restored.value, () => props.templateRevision], ([ready, revis
   ensureItem(payers, 'payer', selection.payerId, selection.payerName)
   ensureItem(categories, 'income-category', selection.incomeCategoryId, selection.incomeCategoryName)
   ensureItem(funding, 'funding-channel', selection.fundingChannelId, selection.fundingChannelName)
-  Object.assign(form, empty(), {
+  Object.assign(form, resetDefaults(), {
     incomeName: selection.incomeName ?? selection.displayName,
     payerId: selection.payerId ?? '', payerName: selection.payerName ?? '',
     incomeCategoryId: selection.incomeCategoryId ?? '', amount: formatDecimalDisplay(selection.incomeAmount ?? ''),
-    fundingChannelId: selection.fundingChannelId ?? '', occurredAt: toShanghaiLocalDateTime(), note: '',
+    fundingChannelId: selection.fundingChannelId ?? '', note: '',
   })
   Object.keys(errors).forEach((key) => delete errors[key as IncomeField])
   saved.value = undefined
@@ -133,7 +134,7 @@ const unregisterEditGuard = registerUnsavedChanges(editDirty, () => {
 }, inject(unsavedChangeScope, undefined))
 onScopeDispose(unregisterEditGuard)
 
-function persist(): void { void draft.replace({ ...form }) }
+function persist(): void { void draft.replace(changed.value ? { ...form } : {}) }
 function clear(field: IncomeField): void { delete errors[field]; persist() }
 function ensureItem(target: typeof payers, itemType: DictionaryItem['type'], id?: string | null, name?: string | null): void {
   if (!id || !name || target.value.some((item) => item.id === id)) return
@@ -185,24 +186,33 @@ function selectFundingItem(item: DictionaryChoice): void {
   ensureItem(funding, 'funding-channel', item.id, item.name)
 }
 
-function validate(): boolean {
-  Object.keys(errors).forEach((key) => delete errors[key as IncomeField])
-  Object.assign(errors, validateIncomeForm(form))
-  return Object.keys(errors).length === 0
-}
+const validation = computed(() => validateIncomeForm(form))
+const { busy, canReset, canSave } = useEntryActions({
+  submitting, undoing, conflict: versionConflict, restored: draft.restored,
+  editing: editMode, edited: editDirty, changed, validation,
+})
+const fieldErrors = computed(() => {
+  const issues = { ...errors }
+  for (const [field, message] of Object.entries(validation.value)) {
+    if (editMode.value || !(field in form) || form[field as keyof typeof form] ||
+        (changed.value && field === Object.keys(validation.value)[0])) {
+      issues[field as IncomeField] = message
+    }
+  }
+  return issues
+})
 
 // 保存后和主动清理使用相同的初始值，只有“保存并继续”保留连续填报字段。
 function resetFields(continueEntry: boolean): void {
   const retained = continueEntry ? { occurredAt: form.occurredAt, incomeCategoryId: form.incomeCategoryId,
     fundingChannelId: form.fundingChannelId } : {}
-  Object.assign(form, empty(), retained)
+  Object.assign(form, resetDefaults(), retained)
   attempt.reset()
   templateUnavailableFields.value = []
   emit('templateConsumed')
   Object.keys(errors).forEach(key => delete errors[key as IncomeField])
 }
 
-const canReset = computed(() => !editMode.value && draft.restored.value && !submitting.value && !undoing.value)
 const resetVersion = ref(0)
 function resetEntry(): void {
   if (!canReset.value) return
@@ -211,12 +221,11 @@ function resetEntry(): void {
   toastOpen.value = false
   void draft.clear()
 }
-defineExpose({ canReset, resetEntry })
+defineExpose({ canReset, resetEntry, busy })
 
 async function submit(continueEntry: boolean): Promise<void> {
-  if (submitting.value || !validate()) {
-    return
-  }
+  if (!canSave.value) return
+  Object.keys(errors).forEach(key => delete errors[key as IncomeField])
   submitting.value = true
   try {
     await draft.beginSubmit()
@@ -264,6 +273,7 @@ async function resolveConflict(overwrite: boolean): Promise<void> {
       applyEditEntry(latest)
     } else {
       editVersion.value = latest.version
+      editBaseline.value = entryEditKey(incomeFormFromResponse(latest))
       versionConflict.value = false
       attempt.reset()
       toastKind.value = 'success'
@@ -280,7 +290,7 @@ async function resolveConflict(overwrite: boolean): Promise<void> {
 }
 
 async function undo(): Promise<void> {
-  if (!saved.value || !savedKey.value || undoing.value) {
+  if (!saved.value || !savedKey.value || submitting.value || undoing.value) {
     return
   }
   undoing.value = true
@@ -372,7 +382,7 @@ useRefreshOnReturn(() => loadOptions())
             label="收入名称"
             :suggestions="recentNames"
             :load-suggestions="(query, signal) => listRecentIncomeNames(query, signal).then((response) => response.items)"
-            :error="errors.incomeName"
+            :error="fieldErrors.incomeName"
             :disabled="submitting"
             @update:model-value="clear('incomeName')"
           />
@@ -390,7 +400,7 @@ useRefreshOnReturn(() => loadOptions())
               :items="categories"
               :model-value="form.incomeCategoryId"
               :disabled="submitting"
-              :error="errors.incomeCategoryId"
+              :error="fieldErrors.incomeCategoryId"
               @selected="selectIncomeCategory"
               @resolved="selectIncomeCategory"
               @update:model-value="form.incomeCategoryId = $event; clear('incomeCategoryId')"
@@ -404,7 +414,7 @@ useRefreshOnReturn(() => loadOptions())
             label="收入金额"
             tone="income"
             :disabled="submitting"
-            :error="errors.amount"
+            :error="fieldErrors.amount"
             @update:model-value="clear('amount')"
           />
         </template>
@@ -418,7 +428,7 @@ useRefreshOnReturn(() => loadOptions())
             :items="payers"
             :model-value="form.payerId"
             :disabled="submitting"
-            :error="errors.payerId"
+            :error="fieldErrors.payerId"
             @select="selectPayer"
             @clear="form.payerId = ''; form.payerName = ''; clear('payerId')"
           />
@@ -429,7 +439,7 @@ useRefreshOnReturn(() => loadOptions())
             :loading="initialLoading"
             :model-value="form.fundingChannelId"
             :disabled="submitting"
-            :error="errors.fundingChannelId"
+            :error="fieldErrors.fundingChannelId"
             @selected="selectFundingItem"
             @update:model-value="form.fundingChannelId = $event; clear('fundingChannelId')"
           />
@@ -439,7 +449,7 @@ useRefreshOnReturn(() => loadOptions())
             class="entry-setting-field"
             label="收入时间"
             :label-icon="Clock3"
-            :error="errors.occurredAt"
+            :error="fieldErrors.occurredAt"
           >
             <template #default="{ describedBy }">
               <DateTimeControl
@@ -464,7 +474,7 @@ useRefreshOnReturn(() => loadOptions())
             field-id="income-note"
             label="备注（选填）"
             help="最多 500 个字符。"
-            :error="errors.note"
+            :error="fieldErrors.note"
           >
             <template #default="{ describedBy }">
               <textarea
@@ -486,10 +496,12 @@ useRefreshOnReturn(() => loadOptions())
         :description="`${saved.payerName} · ${saved.incomeCategoryName} · ${saved.fundingChannelName}`"
         tone="income"
         :undoing="undoing"
+        :disabled="submitting"
         @undo="undo"
       />
 
       <EntrySaveBar
+        :disabled="!canSave"
         :form-id="formId"
         :submitting="submitting"
         viewport-pinned
@@ -514,7 +526,7 @@ useRefreshOnReturn(() => loadOptions())
       :kind="toastKind"
       :notification-key="saved?.id"
       :action-label="saved && !editMode && toastKind === 'success' ? '撤销' : undefined"
-      :action-disabled="undoing"
+      :action-disabled="undoing || submitting"
       @action="undo"
     />
   </section>

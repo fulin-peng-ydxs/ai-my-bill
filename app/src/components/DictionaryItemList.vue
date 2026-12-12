@@ -45,7 +45,7 @@ const emit = defineEmits<{ select: [item: DictionaryListItem], move: [move: Reor
         class="icon-button"
         :aria-label="`管理${item.name}`"
         :disabled="busy"
-        @click="emit('select', item)"
+        @click="!busy && emit('select', item)"
       >
         <MoreHorizontal
           :size="20"

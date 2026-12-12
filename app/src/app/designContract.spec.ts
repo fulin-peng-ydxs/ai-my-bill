@@ -16,6 +16,20 @@ const design = readFileSync(resolve(root,'../../DESIGN.md'),'utf8')
 
 /** 保留原哈希，并证明登记的 iPhone 输入适配只改变已确认的行为绑定。 */
 function assertOriginalTemplate(name: string, template: string, originalHash: string): void {
+  // 只还原授权变更的状态绑定，再与原模板逐字核对，避免放宽布局基线。
+  if (name === 'EntrySaveBar') {
+    expect(template.match(/:disabled="disabled \|\| submitting"/g)).toHaveLength(2)
+    expect(template).toContain("!disabled && !submitting && $emit('continue')")
+    template = template.replaceAll('disabled || submitting', 'submitting').replace('!disabled && !submitting && ', '')
+  }
+  if (name === 'AppDialog') {
+    expect(template).toContain("open && !busy && !confirmDisabled && emit('confirm')")
+    template = template.replace('open && !busy && !confirmDisabled && ', '')
+  }
+  if (name === 'SegmentedControl') {
+    expect(template).toContain('!option.disabled && option.value !== modelValue && ')
+    template = template.replace('!option.disabled && option.value !== modelValue && ', '')
+  }
   if (name === 'GlobalLedgerSearch') {
     expect(digest(template), name).toBe(baseline.templateAdaptations.GlobalLedgerSearch.sha256)
     const original = template.replace('      ref="input"\n', '')
@@ -34,7 +48,15 @@ function assertOriginalStyle(name: string, style: string, originalHash: string):
   if (name !== 'tokens.css') { expect(digest(style), name).toBe(originalHash); return }
   expect(digest(style)).toBe(baseline.styleAdaptations['tokens.css'].sha256)
   const marker = '\n/* iOS keyboard adaptation: apply the existing keyboard rules in landscape too. */\n'
-  const parts = style.split(marker)
+  const fieldClear = '.dropdown-clear:not(:disabled), .global-search > .icon-button:not(:disabled) { color: var(--color-muted); }\n'
+  expect(style).toContain(fieldClear)
+  const disabledActions = `.settings-disclosure-list button:disabled,
+.context-action-list button:disabled,
+.daily-template-choice:disabled,
+.data-export-icon:disabled { color: var(--color-on-disabled); opacity: 1; }
+`
+  expect(style).toContain(disabledActions)
+  const parts = style.replace(fieldClear, '').replace(disabledActions, '').split(marker)
   expect(parts).toHaveLength(2)
   const lowHeight = '\n/* 低高度编辑时暂时让出固定页头，收键盘后恢复原位置。 */\n@media (max-height: 599px) {\n  .app-shell.keyboard-open [data-page-key="ledger-entry"] > .page-workspace-header { display: none; }\n  .app-shell.keyboard-open .anchored-dropdown .dropdown-toolbar { position: static; }\n}\n'
   expect(parts[1]!.endsWith(lowHeight)).toBe(true)

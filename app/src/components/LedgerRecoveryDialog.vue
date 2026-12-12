@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppDrawer from './AppDrawer.vue'
 import AppDialog from './AppDialog.vue'
+import { backupPasswordError } from '../domain/backupPassword'
 import FormField from './FormField.vue'
 import AppRequestError from './AppRequestError.vue'
 import { dataManagementState } from '../platform/dataManagementState'
@@ -21,6 +22,7 @@ const confirm = ref(false)
 const confirmRescue = ref(false)
 const snapshotTime = ref('')
 const password = ref('')
+const passwordError = computed(() => backupPasswordError(password.value, false))
 const incoming = ref<string>()
 const prepared = ref<PreparedRestore>()
 const rows = ref<InternalSnapshot[]>([])
@@ -98,15 +100,13 @@ function choose() {
   })
 }
 function verify() {
+  if (!recoveryState.open || !incoming.value || passwordError.value || prepared.value) return
   void run(async signal => {
-    if (prepared.value) {
-      await dataManagement.discardPrepared(prepared.value)
-      prepared.value = undefined
-    }
     prepared.value = await dataManagement.prepare(incoming.value!, password.value, signal)
   })
 }
 function selectSnapshot(id: string) {
+  if (!recoveryState.open || prepared.value || !rows.value.some(row => row.id === id && row.valid)) return
   void run(async signal => {
     await release()
     prepared.value = await dataManagement.prepareSnapshot(id, signal)
@@ -116,7 +116,7 @@ function selectSnapshot(id: string) {
 }
 function restore() {
   // 清理后的旧确认事件不再启动新操作，也不能把真实失败覆盖成 running。
-  if (!prepared.value || busy.value) return
+  if (!recoveryState.open || !confirm.value || !prepared.value || busy.value) return
   void run(async signal => {
     const candidate = prepared.value
     if (!candidate) return
@@ -201,10 +201,10 @@ onBeforeUnmount(() => {
           <button type="button" class="secondary-button" :disabled="busy" @click="run(refresh,false)">刷新内部快照</button>
         </template>
         <button v-if="!prepared" type="button" class="secondary-button" :disabled="busy" @click="choose">{{ incoming ? '重新选择备份文件' : '选择备份文件' }}</button>
-        <FormField v-if="incoming && !prepared" field-id="recovery-password" label="备份密码">
+        <FormField v-if="incoming && !prepared" field-id="recovery-password" label="备份密码" :error="password ? passwordError : undefined">
           <input id="recovery-password" v-model="password" type="password" autocomplete="current-password" :disabled="busy" maxlength="1024">
         </FormField>
-        <button v-if="incoming && !prepared" type="button" class="primary-button" :disabled="busy || !password" @click="verify">{{ busy ? '正在校验备份' : '校验备份' }}</button>
+        <button v-if="incoming && !prepared" type="button" class="primary-button" :disabled="busy || Boolean(passwordError)" @click="verify">{{ busy ? '正在校验备份' : '校验备份' }}</button>
         <template v-if="prepared">
           <p>备份时间：{{ formatShanghaiDateTime(snapshotTime || prepared.manifest.createdAt) }}</p>
           <p>账目 {{ prepared.manifest.tables.ledger_entry ?? 0 }} 笔，调整 {{ prepared.manifest.tables.expense_adjustment ?? 0 }} 笔，草稿 {{ prepared.manifest.tables.ledger_draft ?? 0 }} 份。</p>
@@ -218,9 +218,9 @@ onBeforeUnmount(() => {
         <AppRequestError v-if="error" title="恢复未完成" :error="error" :show-retry="false" />
       </div>
     </AppDrawer>
-    <AppDialog id="recovery-confirm" v-model:open="confirm" title="用备份替换当前账本？" :description="recoveryState.unavailable ? '先保全无法打开的原始文件，再整体替换为选定备份。恢复时点之后的数据不合并保留。' : '先生成本机保护快照，再整体替换为选定备份。恢复时点之后的数据不合并保留。'" confirm-label="确认恢复" danger :busy="busy" @confirm="restore">
+    <AppDialog id="recovery-confirm" v-model:open="confirm" title="用备份替换当前账本？" :description="recoveryState.unavailable ? '先保全无法打开的原始文件，再整体替换为选定备份。恢复时点之后的数据不合并保留。' : '先生成本机保护快照，再整体替换为选定备份。恢复时点之后的数据不合并保留。'" confirm-label="确认恢复" :confirm-disabled="!prepared" danger :busy="busy" @confirm="restore">
       <AppRequestError v-if="error" title="恢复未完成" :error="error" :show-retry="false" />
     </AppDialog>
-    <AppDialog id="rescue-clear-confirm" v-model:open="confirmRescue" title="清除原始故障保全副本？" description="仅清除上次恢复前保留的原始文件，不改变当前账本、快照或外部备份。清除后无法再分析或找回其中的数据。" confirm-label="确认清除副本" danger :busy="busy" @confirm="run(async () => {await ledgerTransfers.discardRescue!({name:'ledger'});confirmRescue=false;await refresh()})" />
+    <AppDialog id="rescue-clear-confirm" v-model:open="confirmRescue" title="清除原始故障保全副本？" description="仅清除上次恢复前保留的原始文件，不改变当前账本、快照或外部备份。清除后无法再分析或找回其中的数据。" confirm-label="确认清除副本" :confirm-disabled="!rescue || Boolean(prepared)" danger :busy="busy" @confirm="run(async () => {await ledgerTransfers.discardRescue!({name:'ledger'});confirmRescue=false;await refresh()})" />
   </Teleport>
 </template>

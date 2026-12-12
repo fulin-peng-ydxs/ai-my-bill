@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
-import { createApp, h, nextTick, reactive } from 'vue'
+import { createApp, h, nextTick, reactive, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ExpenseEntryForm from './ExpenseEntryForm.vue'
 import IncomeEntryForm from './IncomeEntryForm.vue'
 import { LocalError } from '../domain/localError'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import LedgerEntryPreferenceView from '../views/LedgerEntryPreferenceView.vue'
+import { DraftService } from '../data/personal/draftService'
+import { flushDrafts } from '../platform/draftLifecycle'
+import { useBootstrapStore } from '../stores/bootstrap'
 import { usePreferencesStore } from '../stores/preferences'
 import { createExpenseProductSelection } from '../domain/expenseProductSelection'
 import { emptyExpenseForm } from '../domain/ledgerEntryForm'
@@ -22,7 +25,7 @@ vi.mock('../api/expenses', () => ({ updateExpense: api.expense, getExpense: api.
 vi.mock('../api/incomes', () => ({ updateIncome: api.income, getIncome: api.latestIncome, createIncome: vi.fn(),
   listRecentIncomeNames: vi.fn(async () => ({ items: [] })), undoCreatedIncome: vi.fn() }))
 vi.mock('../api/dictionaries', () => ({ listDictionaryCandidates: vi.fn(async () => ({ items: [] })),
-  getDictionaryItem: vi.fn(), createDictionaryItem: vi.fn() }))
+  getDictionaryItem: vi.fn(async () => ({ id: 'cash', name: '现金' })), createDictionaryItem: vi.fn() }))
 
 const common = { id: 'entry', occurredAt: '2026-11-17T01:00:00.000Z', businessDate: '2026-11-17', fundingChannelId: 'cash',
   fundingChannelName: '现金', createdAt: '2026-11-17T01:00:00.000Z', updatedAt: '2026-11-17T01:00:00.000Z', version: 1 }
@@ -66,17 +69,24 @@ async function mount(kind: 'expense' | 'income') {
     host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     await settle()
   }
-  return { host, submit, saved }
+  const changeAmount = (value = '16') => {
+    const input = host.querySelector<HTMLInputElement>(kind === 'expense' ? '#expense-paid-amount' : '#income-amount')!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  return { host, submit, saved, changeAmount }
 }
 
 describe('原收支表单消费本地错误与版本', () => {
-  it('清理只重置当前类型，保留另一类草稿和初始数量', async () => {
+  async function mountEntry() {
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: LedgerEntryPreferenceView }] })
     await router.push('/')
     const host = document.createElement('div')
     document.body.append(host)
     const pinia = createPinia()
+    useBootstrapStore(pinia).datasetId = 'test-ledger'
     const preferences = usePreferencesStore(pinia)
+    preferences.values.defaultFundingChannelId = 'cash'
     const app = createApp(LedgerEntryPreferenceView).use(pinia).use(router)
     dispose = () => { app.unmount(); host.remove() }
     app.mount(host)
@@ -86,7 +96,85 @@ describe('原收支表单消费本地错误与版本', () => {
       input(id).value = value
       input(id).dispatchEvent(new Event('input', { bubbles: true }))
     }
-    const clear = () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '清理')!.click()
+    const button = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '清理')!
+    expect(button.matches('.compact-action.danger-text')).toBe(true)
+    return { button, input, fill, preferences }
+  }
+
+  it('空表和无效量价不报总额超限，合法量价的乘积超限才提示', async () => {
+    vi.spyOn(DraftService.prototype, 'read').mockResolvedValue({})
+    vi.spyOn(DraftService.prototype, 'save').mockResolvedValue(undefined)
+    const { button, input, fill } = await mountEntry()
+    const overflow = '计算金额超出允许范围'
+    expect(document.body.textContent).not.toContain(overflow)
+    expect(input('expense-paid-amount').hasAttribute('aria-invalid')).toBe(false)
+    fill('expense-quantity', '')
+    fill('expense-unit-price', '99999999.9999')
+    await settle()
+    expect(document.body.textContent).not.toContain(overflow)
+    fill('expense-quantity', '0')
+    await settle()
+    expect(document.body.textContent).toContain('数量须大于 0')
+    expect(document.body.textContent).not.toContain(overflow)
+    fill('expense-quantity', '11')
+    await settle()
+    expect(document.body.textContent).toContain(overflow)
+    fill('expense-quantity', '1')
+    await settle()
+    expect(document.body.textContent).not.toContain(overflow)
+    fill('expense-unit-price', '')
+    await settle()
+    expect(document.body.textContent).not.toContain(overflow)
+    button.click()
+    await settle()
+    expect(document.body.textContent).not.toContain(overflow)
+    expect(button.disabled).toBe(true)
+  })
+
+  it('默认值和时间流逝不启用清理，手动改回后不再保存空草稿', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(DraftService.prototype, 'read').mockResolvedValue({})
+    const save = vi.spyOn(DraftService.prototype, 'save').mockResolvedValue(undefined)
+    const { button, input, fill } = await mountEntry()
+    expect(button.disabled).toBe(true)
+    const initial = input('expense-occurred-at').value
+    await vi.advanceTimersByTimeAsync(120000)
+    fill('expense-occurred-at', '2025-01-01T10:00')
+    await settle()
+    expect(button.disabled).toBe(false)
+    fill('expense-occurred-at', initial)
+    await settle()
+    expect(button.disabled).toBe(true)
+    fill('expense-quantity', '')
+    await settle()
+    expect(button.disabled).toBe(false)
+    await flushDrafts()
+    expect(save).toHaveBeenLastCalledWith('test-ledger', 'EXPENSE', expect.objectContaining({ quantity: '' }))
+    fill('expense-quantity', '1')
+    await settle()
+    expect(button.disabled).toBe(true)
+    await flushDrafts()
+    expect(save).toHaveBeenLastCalledWith('test-ledger', 'EXPENSE', {})
+  })
+
+  it('恢复有效草稿启用清理，清理后禁用', async () => {
+    vi.spyOn(DraftService.prototype, 'read').mockResolvedValue({ note: '草稿备注' })
+    vi.spyOn(DraftService.prototype, 'save').mockResolvedValue(undefined)
+    const { button } = await mountEntry()
+    expect(button.disabled).toBe(false)
+    button.click()
+    await settle()
+    expect(button.disabled).toBe(true)
+  })
+
+  it('清理只重置当前类型，保留另一类草稿和初始数量', async () => {
+    vi.spyOn(DraftService.prototype, 'read').mockResolvedValue({})
+    vi.spyOn(DraftService.prototype, 'save').mockResolvedValue(undefined)
+    const { button, input, fill, preferences } = await mountEntry()
+    const clear = () => {
+      expect(button.disabled).toBe(false)
+      button.click()
+    }
     fill('expense-unit-price', '12')
     fill('expense-quantity', '3')
     await settle()
@@ -95,10 +183,18 @@ describe('原收支表单消费本地错误与版本', () => {
     expect(input('expense-paid-amount').value).toBe('36')
     preferences.values.recentEntryType = 'INCOME'
     await settle()
+    expect(button.disabled).toBe(true)
+    fill('income-amount', '18')
+    await settle()
+    expect(button.disabled).toBe(false)
+    fill('income-amount', '')
+    await settle()
+    expect(button.disabled).toBe(true)
     fill('income-amount', '18')
     await settle()
     clear()
     await settle()
+    expect(button.disabled).toBe(true)
     expect(input('income-amount').value).toBe('')
     preferences.values.recentEntryType = 'EXPENSE'
     await settle()
@@ -107,6 +203,7 @@ describe('原收支表单消费本地错误与版本', () => {
     await settle()
     expect(input('expense-paid-amount').value).toBe('')
     expect(input('expense-quantity').value).toBe('1')
+    expect(button.disabled).toBe(true)
   })
   it('清商品保留其他值，草稿显式清空不重新套用默认值', () => {
     const form = emptyExpenseForm('cash')
@@ -121,7 +218,8 @@ describe('原收支表单消费本地错误与版本', () => {
     vi.useFakeTimers()
     api.income.mockRejectedValueOnce(new LocalError('VALIDATION_FAILED', '字典已停用',
       { fieldErrors: [{ field: 'fundingChannelId', message: '请选择启用的方式' }] }))
-    const { host, submit } = await mount('income')
+    const { host, submit, changeAmount } = await mount('income')
+    changeAmount()
     await submit()
     await vi.advanceTimersByTimeAsync(1999)
     expect(document.querySelector('.app-toast[role="alert"]')?.textContent).toContain('字典已停用')
@@ -129,13 +227,14 @@ describe('原收支表单消费本地错误与版本', () => {
     expect(document.querySelector('.app-toast')).toBeNull()
     expect(host.textContent).toContain('请选择启用的方式')
   })
-  it('收入保存并继续显示准确成功提示；两秒关闭提示后仍保留保存摘要与撤销入口', async () => {
+  it.each([false, true])('收入模板回填与保存后清理状态正确，提示关闭仍可撤销（继续填报 %s）', async continueEntry => {
     vi.useFakeTimers()
     vi.mocked(createIncome).mockResolvedValue(income)
     const host = document.createElement('div')
     document.body.append(host)
     const props = reactive<{ templateRevision: number, templateSelection?: DailyTemplateSelection }>({ templateRevision: 0 })
-    const app = createApp({ render: () => h(IncomeEntryForm, props) })
+    const form = ref<InstanceType<typeof IncomeEntryForm>>()
+    const app = createApp({ render: () => h(IncomeEntryForm, { ...props, ref: form }) })
     app.use(createPinia())
     dispose = () => { app.unmount(); host.remove() }
     app.mount(host)
@@ -146,9 +245,15 @@ describe('原收支表单消费本地错误与版本', () => {
       incomeCategoryName: '工资', fundingChannelId: 'cash', fundingChannelName: '现金', unavailableFields: [] }
     props.templateRevision = 1
     await settle()
-    const continueButton = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === '保存并继续')!
-    continueButton.click()
+    expect(form.value?.canReset).toBe(true)
+    if (continueEntry) {
+      const continueButton = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === '保存并继续')!
+      continueButton.click()
+    } else {
+      host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    }
     await settle()
+    expect(form.value?.canReset).toBe(continueEntry)
     expect(createIncome).toHaveBeenCalledTimes(1)
     expect(createIncome).toHaveBeenCalledWith(expect.objectContaining({ incomeName: '工资', amount: '1000' }), expect.any(String))
     expect(document.querySelector('.app-toast[role="status"]')?.textContent).toContain('收入已保存，可撤销本次保存。')
@@ -168,6 +273,21 @@ describe('原收支表单消费本地错误与版本', () => {
     expect(summary.querySelector('button')?.disabled).toBe(false)
     expect(host.querySelector<HTMLInputElement>('#income-amount')?.value).toBe('')
   })
+  it.each(['expense', 'income'] as const)('%s 编辑未改、等值金额、无效输入和改回原值均不提交', async kind => {
+    const { host, submit, changeAmount } = await mount(kind)
+    const button = host.querySelector<HTMLButtonElement>('.entry-savebar [type=submit]')!
+    const original = kind === 'expense' ? '15' : '1000'
+    expect(button.disabled).toBe(true)
+    await submit()
+    for (const value of [original + '.00', '', '16', original]) {
+      changeAmount(value)
+      await settle()
+      expect(button.disabled).toBe(value !== '16')
+      if (button.disabled) await submit()
+    }
+    expect(kind === 'expense' ? api.expense : api.income).not.toHaveBeenCalled()
+  })
+
   it('编辑单价重算计算额，保留手动实付', async () => {
     const { host } = await mount('expense')
     const price = host.querySelector<HTMLInputElement>('#expense-unit-price')!
@@ -181,11 +301,12 @@ describe('原收支表单消费本地错误与版本', () => {
     const update = kind === 'expense' ? api.expense : api.income
     update.mockRejectedValueOnce(new LocalError('VALIDATION_FAILED', '字典已停用', { fieldErrors: [{ field: 'fundingChannelId', message: '请选择启用的方式' }] }))
       .mockRejectedValueOnce(new LocalError('LOCAL_DATABASE_FAILED', '本地操作未完成', { retryable: true }))
-    const { host, submit, saved } = await mount(kind)
+    const { host, submit, saved, changeAmount } = await mount(kind)
+    changeAmount()
     const field = host.querySelector<HTMLInputElement>(`#${kind}-${kind === 'expense' ? 'paid-amount' : 'amount'}`)!
     await submit()
     expect(host.textContent).toContain('请选择启用的方式')
-    expect(field.value).toBe(kind === 'expense' ? '15' : '1000')
+    expect(field.value).toBe('16')
     await submit()
     expect(update).toHaveBeenCalledTimes(2)
     expect(update.mock.calls[0]![2]).toBe(update.mock.calls[1]![2])
@@ -197,7 +318,8 @@ describe('原收支表单消费本地错误与版本', () => {
     const value = kind === 'expense' ? expense : income
     update.mockRejectedValueOnce(new LocalError('LEDGER_VERSION_CONFLICT', '账目已变化')).mockResolvedValue({ ...value, version: 3 })
     latest.mockResolvedValue({ ...value, version: 2 })
-    const { host, submit, saved } = await mount(kind)
+    const { host, submit, saved, changeAmount } = await mount(kind)
+    changeAmount()
     await submit()
     expect(host.querySelector('.edit-conflict')).not.toBeNull()
     const retain = [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === '保留输入并重新确认')!

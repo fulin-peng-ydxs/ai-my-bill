@@ -80,6 +80,7 @@ function openSetting(key: string) {
   drawerOpen.value = true
 }
 function updatePreference(value: Partial<PreferenceRequest>) {
+  if (preferencesStore.isSaving) return
   void preferencesStore.update(value).catch(() => undefined)
 }
 function selectDefaultFunding(item: { id: string }) {
@@ -91,7 +92,12 @@ async function retryPreferences() {
 async function retryActive() {
   await retryPreferences()
 }
+function openReset() {
+  resetError.value = undefined
+  resetOpen.value = true
+}
 async function confirmReset() {
+  if (!resetOpen.value || !preferencesStore.canReset) return
   try {
     await preferencesStore.reset()
     resetOpen.value = false
@@ -143,8 +149,8 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         <button
           type="button"
           class="text-action reset-preferences-action"
-          :disabled="preferencesStore.isSaving"
-          @click="resetError = undefined; resetOpen = true"
+          :disabled="!preferencesStore.canReset"
+          @click="preferencesStore.canReset && openReset()"
         >
           恢复默认偏好
         </button>
@@ -297,7 +303,7 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         description="资金渠道、明细范围、报表范围、最近记账类型和主题都会恢复默认。"
         confirm-label="确认恢复"
         :busy="preferencesStore.isSaving"
-        :confirm-disabled="Boolean(resetError && !canRetryRequest(resetError))"
+        :confirm-disabled="!preferencesStore.canReset || Boolean(resetError && !canRetryRequest(resetError))"
         @confirm="confirmReset"
       >
         <AppRequestError
