@@ -2,7 +2,7 @@
 
 仅供 iPhone 安装的离线账单 App，使用 Vue 3 + Capacitor + 原生 SQLite，保留原页面布局和交互。收支、字典、模板、草稿、调整、明细、报表及备份恢复均在本机运行，无需账号或业务服务器
 
-[当前交付与验证边界](#当前交付与验证边界)区分已归档版本、历史验收范围和未验证能力
+使用前请查看[业务范围](agent-works/architecture/architecture-decisions.md#离线账本的业务范围)和[当前版本限制](#当前交付与验证边界)
 
 ## 按任务查阅
 
@@ -12,7 +12,6 @@
 | 安装与使用 | [签名安装与首次使用](#签名安装与首次使用)、[导出与备份](#本机导出与备份) |
 | 发布与续签 | [版本与候选出包](#版本与候选出包)、[续签收尾](#续签收尾输入与操作) |
 | 定位代码与文档 | [代码入口与文档导航](#代码入口与文档导航) |
-| 追溯业务依据 | [业务依据与历史追溯](#业务依据与历史追溯) |
 
 ## 离线 iOS App 开发入口
 
@@ -108,22 +107,22 @@ npm run release:ios -- dev-install --team "$APPLE_TEAM" --device "$IPHONE_UDID" 
 
 当前版本的唯一配置为 [ios-release.json](config/ios-release.json)，首个交付版的冻结迁移摘要见 [ios-release-baseline.json](config/ios-release-baseline.json)
 
-发布者按交付变化选择修复 `patch` 或功能更新 `minor`；跨主版本须先明确发布决定
+修复选 `patch`，功能更新选 `minor`。后者递增中间位并将末位归零。两种方式都将 build 加一。跨主版本须先明确发布决定
 
 号码、重试和占号规则见[版本准备机制](agent-works/architecture/release-architecture.md#机制版本准备与占号)，数据库与备份兼容见[已交付数据兼容](agent-works/architecture/architecture-decisions.md#机制原生数据连接与迁移)
 
-在仓库根目录准备新一轮发布。获准提交时核对配置和自动同步的 package、锁文件及 Xcode 版本，按本轮范围一并提交
+在仓库根目录按情况选择一条命令。已有 `preparation` 且要开启下一轮时，将 `VERSION` 和 `BUILD` 分别设为配置中当前已分配的版本号和构建号
 
 ```bash
-# 仅在配置尚无 preparation 时首次递增，基于当前已分配版本；例如 0.2.0/build4 → 0.2.1/build5：
+# 尚无 preparation，首次准备修复版
 npm run release:ios -- prepare --type patch
-# 功能更新改选 --type minor：中间位 +1，末位归零；build 同样 +1
-# 已有 preparation 时，不带 --from 只按同轮同类型重试
-# 开启下一轮须指定当前 VERSION/BUILD；例如当前为 0.2.1/build5：
-npm run release:ios -- prepare --type minor --from 0.2.1/5
+# 已有 preparation，开启下一轮功能更新
+npm run release:ios -- prepare --type minor --from "$VERSION/$BUILD"
 ```
 
-同轮重试沿用原命令；下一轮的 `--from` 使用实际已分配的 VERSION/BUILD。无参数 `prepare` 只同步已有版本，普通测试及重复构建不递增
+同轮重试保持原类型和原参数，不重新取值。已有 `preparation` 时，省略 `--from` 只允许同轮同类型重试。无参数 `prepare` 只同步已有版本，普通测试及重复构建不递增
+
+获准提交时核对配置和自动同步的 package、锁文件及 Xcode 版本，按本轮范围一并提交
 
 占号冲突时停止出包，核对并同步正确的最新已分配版本，再明确准备下一轮；保留旧候选和正式制品，不删目录腾号。同步中断先确认旧进程退出，按提示核对命令锁/版本锁后重试原命令，再运行 `check` 确认一致；不手改号码或准备记录绕过检查
 
@@ -216,21 +215,9 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 
 ## 当前交付与验证边界
 
-当前已归档交付版为 0.2.2/build6：沿用覆盖安装至 iPhone 14 Pro Max / iOS 27.2.1、并由用户确认图标、白天顶部背景及三种主题切换通过的同一免费签名 Release 包
+当前交付版为 **0.2.2/build6**，使用免费开发签名。安装前请核对[签名有效期](#签名与制品保留)
 
-维护发布所选本地结果及 [PR #42](https://github.com/fulin-peng-ydxs/ai-my-bill/pull/42) 的真实双门禁已通过，PR 已合并
-
-上一交付基线 0.2.1/build5 已完成原生 SQLite、完整页面触摸及 1 万条完整容量验收、10 万条完整扩展观测，均纳入 final 且满足当时的模拟器性能判据；本次外观维护未重复执行这些完整专项
-
-该基线的有数据覆盖升级与独立新装已在隔离的同型号 / iOS 27.0 模拟器验证，覆盖数据保留、继续写入、新装默认配置及收支持久化回读
-
-付费签名仍未验证，模拟器结果不代表真机量化或严格 device 汇总通过。范围见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)
-
-## 业务依据与历史追溯
-
-当前范围见[离线账本的业务范围](agent-works/architecture/architecture-decisions.md#离线账本的业务范围)，按后续用户确认维护。实现与界面按[代码入口与文档导航](#代码入口与文档导航)核对，已交付能力以[交付与验证边界](#当前交付与验证边界)为准
-
-需要查原需求编号或历史决定时，使用[开发资料索引](agent-works/development-process/README.md)。归档只供追溯，不能据此恢复旧端能力或认定当前版本通过验收
+付费签名、真机量化性能和严格的真机安装汇总尚未验证。验证范围见[安装兼容与容量验收](agent-works/testing/guide.md#安装兼容与容量验收)
 
 ## 代码入口与文档导航
 
@@ -242,7 +229,6 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 | `app/test-support`、`app/native-tests`、`app/ios/App/NativeTests`、`app/ios/App/UITests` | 隔离合成场景、原生 SQLite 与 XCUITest；不进入生产包 |
 | `scripts`、`config/ios-ci.json`、`.github/workflows` | 本地工具、套件登记与远端常规/可信回执门禁 |
 | [AGENTS](AGENTS.md) | 项目特有约束、目录边界及规则读取时机 |
-| [业务依据与历史追溯](#业务依据与历史追溯) | 现行范围、历史查证入口及归档材料的使用边界 |
 | [DESIGN](DESIGN.md) | 保留原页面的视觉、交互、组件与响应式契约 |
 | [系统架构](agent-works/architecture/architecture-decisions.md) | 模块关系、运行链路、本地账本与数据恢复机制 |
 | [CI 与验证工具架构](agent-works/architecture/ci-verification.md) | 规划、输入依赖、隔离缓存、可信结果与进程生命周期 |
@@ -251,7 +237,7 @@ npm run release:ios -- verify "$RELEASE_DIRECTORY"
 | [开发验证规范](agent-works/testing/guide.md) | 局部验证、失败锁、模拟器与真机边界 |
 | [CI 选测与维护](agent-works/testing/guide.md#统一套件按需-ci-与最终验收) | 套件登记、触发/维护、公共检查复用、本地与远端双门禁及最终验收 |
 
-代码、迁移、锁文件及实际报告是事实依据。旧 Web、服务器部署与 OpenAPI 不再是当前工程入口
+核对实现时查看代码和数据库迁移，依赖版本以锁文件为准，验证结果以对应报告为准。项目不提供 Web、服务器部署或 OpenAPI 入口
 
 本地资料按[环境配置](agent-works/architecture/environment-configuration.md)隔离；真实账本、证书、凭据及备份不提交 Git
 

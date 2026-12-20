@@ -37,14 +37,26 @@ export interface IncomeFormState {
 
 export type IncomeField = Exclude<keyof IncomeFormState, 'payerName'>
 
+const decimalErrors = {
+  unitPrice: (value: string) => decimalFieldError('单价', value, 4, UNIT_PRICE_MAX),
+  quantity: (value: string) => decimalFieldError('数量', value, 3, QUANTITY_MAX, true),
+  paidAmount: (value: string) => decimalFieldError('实付金额', value, 2, MONEY_MAX),
+  amount: (value: string) => decimalFieldError('收入金额', value, 2, MONEY_MAX, true),
+}
+
+// 草稿可以带有未完成、超精度或越界的值，不能通过去零让它们变成合法输入。
+export function formatEntryDecimal(field: keyof typeof decimalErrors, value: string): string {
+  return decimalErrors[field](value) ? value : formatDecimalDisplay(value)
+}
+
 // 比较实际写入的内容，忽略仅用于回显的名称和十进制末尾的零。
 export function entryEditKey(form: ExpenseFormState | IncomeFormState): string {
-  const decimal = (value: string) => value.includes('.') ? value.replace(/0+$/, '').replace(/\.$/, '') : value
   const common = [form.fundingChannelId, form.occurredAt, form.note.trim()]
   return JSON.stringify('incomeName' in form
-    ? [...common, form.incomeName.trim(), form.payerId, form.incomeCategoryId, decimal(form.amount)]
+    ? [...common, form.incomeName.trim(), form.payerId, form.incomeCategoryId, formatDecimalDisplay(form.amount)]
     : [...common, form.productId, form.primaryCategoryId, form.secondaryCategoryId, form.unitId,
-      decimal(form.unitPrice), decimal(form.quantity), decimal(form.paidAmount), form.purchaseChannelId, form.locationLabelId])
+      formatDecimalDisplay(form.unitPrice), formatDecimalDisplay(form.quantity), formatDecimalDisplay(form.paidAmount),
+      form.purchaseChannelId, form.locationLabelId])
 }
 
 export function emptyExpenseForm(defaultFundingChannelId?: string | null): ExpenseFormState {
@@ -70,9 +82,9 @@ export function validateExpenseForm(form: ExpenseFormState): Partial<Record<Expe
   if (!form.productId) errors.productId = '请选择或新增商品。'
   if (!form.primaryCategoryId) errors.primaryCategoryId = '请选择一级分类。'
   if (!form.unitId) errors.unitId = '请选择单位。'
-  const price = decimalFieldError('单价', form.unitPrice, 4, UNIT_PRICE_MAX)
-  const quantity = decimalFieldError('数量', form.quantity, 3, QUANTITY_MAX, true)
-  const paid = decimalFieldError('实付金额', form.paidAmount, 2, MONEY_MAX)
+  const price = decimalErrors.unitPrice(form.unitPrice)
+  const quantity = decimalErrors.quantity(form.quantity)
+  const paid = decimalErrors.paidAmount(form.paidAmount)
   if (price) errors.unitPrice = price
   if (quantity) errors.quantity = quantity
   if (paid) errors.paidAmount = paid
@@ -99,7 +111,8 @@ export function expenseRequestFromForm(form: ExpenseFormState): CreateExpenseReq
   return {
     productId: form.productId, primaryCategoryId: form.primaryCategoryId,
     ...(form.secondaryCategoryId ? { secondaryCategoryId: form.secondaryCategoryId } : {}),
-    unitId: form.unitId, unitPrice: form.unitPrice, quantity: form.quantity, paidAmount: form.paidAmount,
+    unitId: form.unitId, unitPrice: formatEntryDecimal('unitPrice', form.unitPrice), quantity: formatEntryDecimal('quantity', form.quantity),
+    paidAmount: formatEntryDecimal('paidAmount', form.paidAmount),
     fundingChannelId: form.fundingChannelId,
     ...(form.purchaseChannelId ? { purchaseChannelId: form.purchaseChannelId } : {}),
     ...(form.locationLabelId ? { locationLabelId: form.locationLabelId } : {}),
@@ -124,7 +137,7 @@ export function validateIncomeForm(form: IncomeFormState): Partial<Record<Income
   else if (unicodeCodePointLength(form.incomeName.trim()) > 200) errors.incomeName = '收入名称最多 200 个字符。'
   if (!form.payerId) errors.payerId = '请选择或新增付款方。'
   if (!form.incomeCategoryId) errors.incomeCategoryId = '请选择收入分类。'
-  const amount = decimalFieldError('收入金额', form.amount, 2, MONEY_MAX, true)
+  const amount = decimalErrors.amount(form.amount)
   if (amount) errors.amount = amount
   if (!form.fundingChannelId) errors.fundingChannelId = '请选择收款方式。'
   if (!isShanghaiLocalDateTime(form.occurredAt)) errors.occurredAt = '请选择有效收入时间。'
@@ -134,6 +147,6 @@ export function validateIncomeForm(form: IncomeFormState): Partial<Record<Income
 
 export function incomeRequestFromForm(form: IncomeFormState): CreateIncomeRequest {
   return { incomeName: form.incomeName.trim(), payerId: form.payerId, incomeCategoryId: form.incomeCategoryId,
-    amount: form.amount, fundingChannelId: form.fundingChannelId, occurredAt: shanghaiLocalDateTimeToIso(form.occurredAt),
+    amount: formatEntryDecimal('amount', form.amount), fundingChannelId: form.fundingChannelId, occurredAt: shanghaiLocalDateTimeToIso(form.occurredAt),
     ...(form.note.trim() ? { note: form.note.trim() } : {}) }
 }

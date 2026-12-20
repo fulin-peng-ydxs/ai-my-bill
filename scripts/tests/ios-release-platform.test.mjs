@@ -107,7 +107,13 @@ test('开发安装签发独立回执，保护当前和未完成安装的包，�
   const installed = path.join(p.root, '.local/ios/maintenance/installed-apps.json')
   const original = fs.readFileSync(installed, 'utf8')
   assert.equal(JSON.parse(original).records[0].kind, 'worktree')
-  const next = await buildRelease(p.root, worktree, p)
+  const next = await buildRelease(p.root, worktree, { ...p, command: async (...args) => {
+    await p.command(...args)
+    if (args[1] === 'xcodebuild') {
+      const archive = args[2][args[2].indexOf('-archivePath') + 1]
+      fs.appendFileSync(path.join(archive, 'Products/Applications/App.app/App'), 'second')
+    }
+  } })
   await assert.rejects(installDevelopmentBuild(p.root, next, signer, privateKey, async (...args) => {
     if (args[2].includes('launch')) throw new Error('locked')
     await command(...args)
@@ -132,4 +138,28 @@ test('开发安装签发独立回执，保护当前和未完成安装的包，�
   assert.deepEqual(result.deleted, [])
   for (const target of [directory, next]) verifyDevelopmentBuild(target)
   assert.equal(fs.readFileSync(installed, 'utf8'), original)
+
+  // 保留匹配的签名回执，只破坏当前安装的路径映射。
+  for (const build of [undefined, '', '../invalid', path.relative(p.root, next)]) {
+    const broken = JSON.parse(original)
+    broken.records[0].build = build
+    fs.writeFileSync(installed, JSON.stringify(broken))
+    const preview = planArtifactCleanup(p.root)
+    const current = preview.rows.find(row => row.path === path.relative(p.root, directory))
+    assert.ok(current.protectionReasons.includes('installation-uncertain'))
+    assert.equal(current.eligibleUnderPressure, false)
+    const cleanup = await maintainArtifacts(p.root)
+    assert.ok(cleanup.warnings.some(w => w.includes('安装登记')))
+    assert.deepEqual(cleanup.deleted, [])
+    assert.equal(verifyDevelopmentBuild(directory).artifactHash, broken.records[0].artifactHash)
+  }
+  for (const data of ['{', '{"schema":1,"records":[]}', undefined]) {
+    if (data) fs.writeFileSync(installed, data)
+    else fs.unlinkSync(installed)
+    const preview = planArtifactCleanup(p.root)
+    assert.deepEqual(preview.selected, [])
+    assert.ok(preview.warnings.some(w => w.includes('安装登记')))
+  }
+  fs.writeFileSync(installed, original)
+  assert.deepEqual(planArtifactCleanup(p.root).warnings, [])
 })

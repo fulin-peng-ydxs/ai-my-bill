@@ -110,7 +110,7 @@ final class NativeSqliteTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             let ready = try await webView.evaluateJavaScript("""
                 !window.__oldShell && document.querySelector('#expense-unit-price')?.value === '12.3456'
-                  && document.querySelector('#expense-quantity')?.value === '1.250'
+                  && document.querySelector('#expense-quantity')?.value === '1.25'
                 """)
             if ready as? Bool == true { restored = true; break }
         }

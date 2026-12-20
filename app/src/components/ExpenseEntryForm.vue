@@ -21,7 +21,7 @@ import { createExpenseProductSelection } from '../domain/expenseProductSelection
 import { createIdempotencyAttemptTracker } from '../domain/idempotency'
 import { formatShanghaiDateTime } from '../domain/businessTime'
 import {
-  entryEditKey, emptyExpenseForm, expenseFormFromResponse, expenseRequestFromForm, validateExpenseForm,
+  entryEditKey, formatEntryDecimal, emptyExpenseForm, expenseFormFromResponse, expenseRequestFromForm, validateExpenseForm,
   validateExpensePaidMinimum,
   type ExpenseField, type ExpenseFormState,
 } from '../domain/ledgerEntryForm'
@@ -141,7 +141,7 @@ const validation = computed(() => {
   }
   return issues
 })
-const { valid, fieldErrors, errors, edit: clearError, touch, showCurrentIssues, resetValidation } = useFieldValidation<ExpenseField>(validation, field =>
+const { valid, fieldErrors, errors, edit: clearError, touch, finishDecimal, showCurrentIssues, resetValidation } = useFieldValidation<ExpenseField>(validation, field =>
   field === 'calculatedAmount' ||
   (field === 'unitPrice' && exceedsDecimalLimit(form.unitPrice, UNIT_PRICE_MAX)) ||
   (field === 'quantity' && exceedsDecimalLimit(form.quantity, QUANTITY_MAX)) ||
@@ -185,9 +185,9 @@ watch(() => draft.restored.value, (restored) => {
   resetInteraction()
   const { productSelectionState, ...stored } = draft.data.value
   Object.assign(form, resetDefaults(), stored, {
-    unitPrice: formatDecimalDisplay(stored.unitPrice ?? ''),
-    quantity: formatDecimalDisplay(stored.quantity ?? '1'),
-    paidAmount: formatDecimalDisplay(stored.paidAmount ?? ''),
+    unitPrice: formatEntryDecimal('unitPrice', stored.unitPrice ?? ''),
+    quantity: formatEntryDecimal('quantity', stored.quantity ?? '1'),
+    paidAmount: formatEntryDecimal('paidAmount', stored.paidAmount ?? ''),
   })
   productSelection.restore(productSelectionState)
 })
@@ -555,7 +555,7 @@ useRefreshOnReturn(() => loadOptions())
                   id="expense-unit-price"
                   v-model="form.unitPrice"
                   :aria-invalid="Boolean(fieldErrors.unitPrice) || undefined"
-                  @focusout="touch('unitPrice')"
+                  @focusout="finishDecimal(form, 'unitPrice', persist)"
                   inputmode="decimal"
                   placeholder="0"
                   :aria-describedby="describedBy"
@@ -574,7 +574,7 @@ useRefreshOnReturn(() => loadOptions())
                   id="expense-quantity"
                   v-model="form.quantity"
                   :aria-invalid="Boolean(fieldErrors.quantity) || undefined"
-                  @focusout="touch('quantity')"
+                  @focusout="finishDecimal(form, 'quantity', persist)"
                   inputmode="decimal"
                   :aria-describedby="describedBy"
                   :disabled="fieldsDisabled"
@@ -603,7 +603,7 @@ useRefreshOnReturn(() => loadOptions())
             tone="expense"
             :disabled="fieldsDisabled"
             :error="fieldErrors.calculatedAmount || fieldErrors.paidAmount"
-            @focusout="touch('paidAmount')"
+            @focusout="finishDecimal(form, 'paidAmount', persist)"
             @update:model-value="paidChanged"
           >
             <template #help>

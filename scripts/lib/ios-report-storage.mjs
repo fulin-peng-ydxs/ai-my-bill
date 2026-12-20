@@ -80,7 +80,8 @@ function collect(root, records) {
 export function settleReportChanges(root, index) {
   for (const row of index.records) {
     const pending = row.reportReplacement
-    if (!pending) continue
+    // 已删除的历史登记不再拥有该路径，不能据此核验后来在同一路径生成的文件。
+    if (!pending || row.state === 'deleted') continue
     const file = path.join(root, row.path)
     const stat = regular(file)
     if (row.kind !== 'attachment' || row.state !== 'ready' || !reportPayload(file) ||
@@ -93,7 +94,7 @@ export function settleReportChanges(root, index) {
 
 // 压缩在登记锁外准备。发布前重查整份登记、原字节和暂存身份，单文件原子替换。
 export function compactRegisteredReports(root, lock, index, update) {
-  if (index.records.some(row => row.reportReplacement)) {
+  if (index.records.some(row => row.reportReplacement && row.state !== 'deleted')) {
     index = update(current => {
       settleReportChanges(root, current)
       return current

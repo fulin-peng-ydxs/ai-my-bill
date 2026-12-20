@@ -20,7 +20,7 @@ import DraftBackupNotice from './DraftBackupNotice.vue'
 import { registerUnsavedChanges, unsavedChangeScope } from '../composables/unsavedChanges'
 import { createIdempotencyAttemptTracker } from '../domain/idempotency'
 import {
-  entryEditKey, emptyIncomeForm, incomeFormFromResponse, incomeRequestFromForm, validateIncomeForm,
+  entryEditKey, formatEntryDecimal, emptyIncomeForm, incomeFormFromResponse, incomeRequestFromForm, validateIncomeForm,
   type IncomeField, type IncomeFormState,
 } from '../domain/ledgerEntryForm'
 import AppStatusNotice from './AppStatusNotice.vue'
@@ -81,7 +81,7 @@ const categorySummary = computed(() => categories.value.find((item) => item.id =
 const editDirty = computed(() => editMode.value && editBaseline.value !== entryEditKey(form))
 
 const validation = computed(() => validateIncomeForm(form))
-const { valid, fieldErrors, errors, edit, touch, showCurrentIssues, resetValidation } = useFieldValidation<IncomeField>(validation, field =>
+const { valid, fieldErrors, errors, edit, touch, finishDecimal, showCurrentIssues, resetValidation } = useFieldValidation<IncomeField>(validation, field =>
   field === 'amount' && exceedsDecimalLimit(form.amount, MONEY_MAX))
 const { busy, fieldsDisabled, canReset, canSave, beginSubmit, endSubmit, resetSubmission } = useEntryActions({
   submitting, undoing, conflict: versionConflict, restored: draft.restored,
@@ -115,7 +115,7 @@ watch(() => props.editEntry, (value) => { if (value) applyEditEntry(value) }, { 
 watch(() => draft.restored.value, (ready) => {
   if (!ready || editMode.value) return
   resetInteraction()
-  Object.assign(form, resetDefaults(), draft.data.value, { amount: formatDecimalDisplay(draft.data.value.amount ?? '') })
+  Object.assign(form, resetDefaults(), draft.data.value, { amount: formatEntryDecimal('amount', draft.data.value.amount ?? '') })
 })
 watch([() => draft.restored.value, () => props.templateRevision], ([ready, revision]) => {
   const selection = props.templateSelection
@@ -405,7 +405,7 @@ useRefreshOnReturn(() => loadOptions())
             tone="income"
             :disabled="fieldsDisabled"
             :error="fieldErrors.amount"
-            @focusout="touch('amount')"
+            @focusout="finishDecimal(form, 'amount', persist)"
             @update:model-value="clear('amount')"
           />
         </template>

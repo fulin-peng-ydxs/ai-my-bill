@@ -802,7 +802,7 @@ test('文档选测：普通说明仅 Linux 轻量契约，DESIGN 增加定向检
   const light = ['secrets', 'workflow-quality', 'documents'].sort()
   for (const file of ['README.md', 'README.MD', 'AGENTS.md', 'CLAUDE.md', 'agent-works/testing/guide.md',
     'agent-works/architecture/environment-configuration.md', 'agent-works/architecture/architecture-decisions.md',
-    'agent-works/initial-development/plan.md']) {
+    'agent-works/development-process/README.md', 'agent-works/development-process/initial-development/plan.md']) {
     assert.deepEqual(selected([file]), light, file)
     assert.deepEqual(executionMatrix({ suites: selectSuites(r, 'pull-request', [file]) }).include,
       [{ group: 'linux', runner: 'ubuntu-latest' }])
@@ -835,6 +835,9 @@ test('文档引用：入链、中文重复锚点、引用定义和更改的历�
   p.write('app/source.ts', 'export {}')
   p.write('agent-works/architecture/current.md', '# 中文标题\n# 中文标题\n<a id="manual"></a>\n')
   p.write('agent-works/old/broken.md', '[旧路径](gone.md)')
+  const archiveIndex = p.write('agent-works/development-process/README.md', '[已删除](gone.md)')
+  assert.throws(() => documentReferences(p.root), /目标不存在/)
+  fs.unlinkSync(archiveIndex)
   assert.deepEqual([...markdownAnchors('# 中文标题\n# 中文标题\n<a id="manual"></a>')], ['中文标题', '中文标题-1', 'manual'])
   assert.equal(documentReferences(p.root).links, 2)
   assert.throws(() => documentReferences(p.root, ['agent-works/old/broken.md']), /目标不存在/)
@@ -1481,7 +1484,8 @@ test('CI Linux 登记的 macOS 专用跳过与真实 TAP 用例名称一致，�
   delete env.NODE_TEST_CONTEXT
   // 只读取并跳过已登记的 Mac 用例，外加一条纯 Node 哨兵；不执行其原生 CLI 测试体。
   const result = spawnSync(process.execPath, ['--import', override, '--test', '--test-reporter=tap',
-    '--test-name-pattern', pattern, path.join(repository, 'scripts/tests/ios-verification-platform.test.mjs'), sentinel],
+    '--test-name-pattern', pattern, path.join(repository, 'scripts/tests/ios-verification-platform.test.mjs'),
+    path.join(repository, 'scripts/tests/ios-report-storage-platform.test.mjs'), sentinel],
   { encoding: 'utf8', env })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, new RegExp('^# skipped ' + names.length + '$', 'm'))
@@ -4004,6 +4008,8 @@ test('执行登记：执行中原子收尾为真实终态，不遗留假失败�
 
 test('工具平台边界：纯协议文件不重复加入 macOS，平台文件与未知新增保持覆盖', t => {
   const actual = scriptTestFiles(repository, 'macos')
+  assert.ok(actual.includes('scripts/tests/ios-report-storage-platform.test.mjs'))
+  assert.ok(!actual.includes('scripts/tests/ios-artifacts.test.mjs'))
   for (const file of ['scripts/tests/ios-ci-processes.test.mjs', 'scripts/tests/ios-release-platform.test.mjs',
     'scripts/tests/ios-verification-platform.test.mjs', 'scripts/tests/ios-verification-policy-platform.test.mjs'])
     assert.ok(actual.includes(file), '保留宿主下限，同时允许后续合法新增：' + file)

@@ -1,4 +1,5 @@
 import { computed, ref, shallowReactive, type Ref } from 'vue'
+import { formatDecimalDisplay } from '../domain/money'
 
 /** 所有触发路径在第一个 await 之前使用同一个判断并占用操作。 */
 export function useActionState(allowed: () => boolean, pending = ref(false)) {
@@ -34,6 +35,15 @@ export function useFieldValidation<K extends string>(
     delete errors[key]
   }
   function touch(key: K) { touched.add(key) }
+  // 先按原文校验。格式整理不触发用户输入事件，避免改变自动实付或商品联动归属。
+  function finishDecimal<F extends K>(form: Record<F, string>, key: F, persist?: () => void) {
+    touch(key)
+    if (validation.value[key] || errors[key]) return
+    const display = formatDecimalDisplay(form[key])
+    if (display === form[key]) return
+    form[key] = display
+    persist?.()
+  }
   // 保留已提交的内容时重新核对当前值，包含新版本约束和冲突期间的编辑。
   function showCurrentIssues() {
     for (const key of Object.keys(validation.value) as K[]) {
@@ -44,7 +54,7 @@ export function useFieldValidation<K extends string>(
     touched.clear()
     for (const key of Object.keys(errors) as K[]) delete errors[key]
   }
-  return { valid, fieldErrors, errors, edit, touch, showCurrentIssues, resetValidation }
+  return { valid, fieldErrors, errors, edit, touch, finishDecimal, showCurrentIssues, resetValidation }
 }
 
 export function useFormState(state: {

@@ -175,13 +175,15 @@ it.each([
   ['INCOME', 'PAYER', '123e4567-e89b-12d3-a456-426614174000', 'payerId'],
 ] as const)('%s 多维跨午夜下钻使用原快照和稳定分组，返回保持原范围与维度', async (scope, dimension, value, key) => {
   vi.setSystemTime(new Date('2026-11-20T15:59:59Z'))
-  const point = { group: '测试分组', label: '同名显示', value, amount: '15.00', itemCount: 1 }
+  const point = { group: '测试分组', label: '同名显示', value, amount: '15.50', sharePercent: '12.50', itemCount: 1 }
   const dimensionResult = { ...result, time: undefined,
     resolvedRange: { startDate: '2026-11-20', endDate: '2026-11-20' },
     ...(scope === 'EXPENSE' ? { expense: { dimension, measureLabel: '原始支出（元）', points: [point], truncated: false } }
       : { income: { dimension, measureLabel: '收入金额（元）', points: [point], truncated: false } }) }
   core.mockResolvedValue(dimensionResult)
   const { host, router, click } = await mount(`/reports?scope=${scope}&range=TODAY&dimension=${dimension}`)
+  expect(host.querySelector('.dimension-rank-value strong')?.textContent).toBe('¥15.5')
+  expect(host.querySelector('.dimension-rank-value small')?.textContent).toBe('12.5% · 1 条')
   vi.setSystemTime(new Date('2026-11-20T16:00:01Z'))
   await click(host.querySelector<HTMLButtonElement>('.dimension-ranking button')!)
   expect(router.currentRoute.value.query).toMatchObject({ range: 'CUSTOM', startDate: '2026-11-20', endDate: '2026-11-20',

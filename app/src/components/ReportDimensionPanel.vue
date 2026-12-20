@@ -3,7 +3,7 @@ import { computed, watch } from 'vue'
 
 import type { ExpenseReport, IncomeReport } from '../api/reports'
 import { useReportChart } from '../composables/useReportChart'
-import { formatCny, formatDecimalDisplay } from '../domain/money'
+import { decimalToScaledInteger, formatCny, formatDecimalDisplay } from '../domain/money'
 import AppStateBlock from './AppStateBlock.vue'
 
 type Point = ExpenseReport['points'][number] | IncomeReport['points'][number]
@@ -20,6 +20,9 @@ const chartPoints = computed(() => [...points.value.slice(0, 12)].reverse())
 const isCount = computed(() => props.report.dimension === 'FREQUENCY')
 const qualityRule = computed<QualityRule | undefined>(() => 'qualityRule' in props.report
   ? props.report.qualityRule : undefined)
+const highPricePercent = computed(() => qualityRule.value
+  ? (decimalToScaledInteger(qualityRule.value.highPriceMultiplier, 2) - 100n).toString()
+  : '')
 const isQuality = computed(() => qualityRule.value !== undefined)
 
 function warning(point: Point): string | undefined {
@@ -27,7 +30,7 @@ function warning(point: Point): string | undefined {
 }
 
 function displayValue(point: Point): string {
-  return isCount.value ? `${Number(point.amount)} 条` : formatCny(point.amount)
+  return isCount.value ? `${formatDecimalDisplay(point.amount)} 条` : formatCny(point.amount)
 }
 
 const { host, token, numberLabelStyle, refresh, failed } = useReportChart(() => ({
@@ -69,7 +72,7 @@ watch(() => props.report, refresh, { deep: true })
       class="quality-rule"
     >
       <strong>规则 {{ qualityRule.version }}</strong>
-      <span>高价：过去 {{ qualityRule.priceWindowDays }} 天至少 {{ qualityRule.minimumPriceSamples }} 条，超过中位数 {{ Number(qualityRule.highPriceMultiplier) * 100 - 100 }}%</span>
+      <span>高价：过去 {{ qualityRule.priceWindowDays }} 天至少 {{ qualityRule.minimumPriceSamples }} 条，超过中位数 {{ highPricePercent }}%</span>
       <span>重复：同商品、金额和资金渠道在 {{ qualityRule.duplicateWindowMinutes }} 分钟内再次出现</span>
       <small>只提示线索，不会修改、合并或删除账目。</small>
     </div>

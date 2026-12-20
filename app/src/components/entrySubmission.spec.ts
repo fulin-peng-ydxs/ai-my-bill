@@ -175,6 +175,82 @@ describe('原收支表单消费本地错误与版本', () => {
     expect(api.income).not.toHaveBeenCalled()
   })
 
+  it('量价只在失焦后去尾零，自动和手动实付各自保留，超精度草稿不能变成有效输入', async () => {
+    vi.spyOn(DraftService.prototype, 'read').mockResolvedValue({ unitPrice: '3.50000', quantity: '1.250' })
+    const save = vi.spyOn(DraftService.prototype, 'save').mockResolvedValue(undefined)
+    const { input, fill, host } = await mountEntry()
+    const blur = async (id: string) => {
+      input(id).dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+      await settle()
+    }
+    const price = 'expense-unit-price', quantity = 'expense-quantity', paid = 'expense-paid-amount'
+    expect(input(quantity).value).toBe('1.25')
+    await blur(price)
+    expect(input(price).value).toBe('3.50000')
+    expect(input(price).getAttribute('aria-invalid')).toBe('true')
+    expectSaveDisabled(host)
+    fill(quantity, '1.000')
+    fill(price, '3.5000')
+    await settle()
+    expect(input(price).value).toBe('3.5000')
+    expect(input(quantity).value).toBe('1.000')
+    expect(input(paid).value).toBe('3.5')
+    expect(host.textContent).toContain('计算金额 ¥3.5')
+    expect(host.textContent).not.toContain('¥3.50')
+    await blur(price)
+    await blur(quantity)
+    expect(input(price).value).toBe('3.5')
+    expect(input(quantity).value).toBe('1')
+    fill(paid, '3.20')
+    await settle()
+    expect(input(paid).value).toBe('3.20')
+    await blur(paid)
+    fill(quantity, '1.200')
+    await blur(quantity)
+    expect(input(paid).value).toBe('3.2')
+    expect(input(quantity).value).toBe('1.2')
+    await flushDrafts()
+    expect(save).toHaveBeenLastCalledWith('test-ledger', 'EXPENSE',
+      expect.objectContaining({ unitPrice: '3.5', quantity: '1.2', paidAmount: '3.2' }))
+    expect(createExpense).not.toHaveBeenCalled()
+  })
+
+  it('旧草稿自动量价精简后仍能撤回，手动修改的数量不随换商品撤回', () => {
+    const form = { ...emptyExpenseForm(), productId: 'old', unitPrice: '3.5', quantity: '1.2' }
+    const selection = createExpenseProductSelection(form)
+    selection.restore(JSON.stringify({ version: 1, productId: 'old', paidManual: false, rollback: {
+      unitPrice: { before: '2.0500', applied: '3.5000' }, quantity: { before: '1', applied: '1.200' },
+    } }))
+    selection.touch('quantity')
+    selection.select({ id: 'new', name: '苹果' })
+    expect(form).toMatchObject({ unitPrice: '2.05', quantity: '1.2' })
+    selection.select({ id: 'next', name: '橙子', lastUnitPrice: '3.5000' })
+    expect(form).toMatchObject({ unitPrice: '3.5', paidAmount: '4.2' })
+  })
+
+  it.each(['expense', 'income'] as const)('%s 失焦去零不改变重试身份，超精度尾零保留并阻止提交', async kind => {
+    const update = kind === 'expense' ? api.expense : api.income
+    update.mockRejectedValue(new LocalError('LOCAL_DATABASE_FAILED', '稍后重试', { retryable: true }))
+    const { host, changeAmount, submit } = await mount(kind)
+    const field = host.querySelector<HTMLInputElement>(kind === 'expense' ? '#expense-paid-amount' : '#income-amount')!
+    const blur = () => field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    changeAmount('3.500')
+    blur()
+    await submit()
+    expect(field.value).toBe('3.500')
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(update).not.toHaveBeenCalled()
+    changeAmount('3.50')
+    await submit()
+    expect(field.value).toBe('3.50')
+    blur()
+    await settle()
+    expect(field.value).toBe('3.5')
+    await submit()
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
+  })
+
   it('空表和无效量价不报总额超限，合法量价的乘积超限才提示', async () => {
     vi.spyOn(DraftService.prototype, 'read').mockResolvedValue({})
     vi.spyOn(DraftService.prototype, 'save').mockResolvedValue(undefined)
@@ -397,6 +473,7 @@ describe('原收支表单消费本地错误与版本', () => {
 
   it('编辑单价重算计算额，保留手动实付', async () => {
     const { host } = await mount('expense')
+    expect(host.querySelector<HTMLInputElement>('#expense-quantity')!.value).toBe('1.25')
     const price = host.querySelector<HTMLInputElement>('#expense-unit-price')!
     price.value = '13'
     price.dispatchEvent(new Event('input', { bubbles: true }))

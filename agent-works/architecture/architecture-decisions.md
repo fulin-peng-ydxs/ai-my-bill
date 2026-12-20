@@ -46,7 +46,7 @@ flowchart TD
 
 箭头表示调用或状态触发；SQLite 与私有文件属于同一 App 沙盒，测试 runner 和 CI 不属于运行链路
 
-[本地契约](../../app/src/domain/ledgerContracts.d.ts)、[启动状态](../../app/src/stores)、迁移、锁文件和实际服务是事实源
+核对数据字段和行为时查看[本地契约](../../app/src/domain/ledgerContracts.d.ts)与对应服务。启动状态见 [stores](../../app/src/stores)，数据库结构见[迁移文件](../../app/src/data/migrations/)，依赖版本以锁文件为准
 
 界面契约见 [DESIGN](../../DESIGN.md)，变量见[环境配置](environment-configuration.md)，工具内部机制见[CI 与验证架构](ci-verification.md)，出包与归档见[发布架构](release-architecture.md)
 

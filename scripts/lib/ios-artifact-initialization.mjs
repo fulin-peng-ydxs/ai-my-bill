@@ -105,5 +105,5 @@ export async function initializeHistoricalArtifacts(root, inventory, options = {
   if (options.catalogOnly) return { initialized: inventory.entries.length, selected: plan.selected,
     retained: current.retained, warnings: plan.warnings, catalogOnly: true }
   const result = await applyArtifactCleanup(root, plan, options)
-  return { initialized: inventory.entries.length, ...result, retained: current.retained, warnings: plan.warnings }
+  return { initialized: inventory.entries.length, ...result, retained: current.retained }
 }

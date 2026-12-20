@@ -41,9 +41,9 @@ export async function dimensionBaselineScenario(db: LedgerDatabase) {
   check(product.points.length === 2, '不同单位被合并')
   const main = product.points.find(p => p.value === `${f.product.id}|${f.unit.id}`)!
   check(main.amount === '160.00' && main.sharePercent === '80.00'
-    && main.detail === '数量 5 斤 · 平均填写单价 35.00 · 最近 30.00', '商品数量/实付/填写单价错误')
+    && main.detail === '数量 5 斤 · 平均填写单价 35 · 最近 30', '商品数量/实付/填写单价错误')
   const price = (await query.snapshot(dimensionFilters, undefined, undefined, 'PRICE')).expense!
-  check(price.points.find(p => p.value === main.value)?.detail === '最低 30.00 · 最高 40.00 · 最近 30.00 · 平均实际单位成本 35.00', '实际成本与填写单价混淆')
+  check(price.points.find(p => p.value === main.value)?.detail === '最低 30 · 最高 40 · 最近 30 · 平均实际单位成本 35', '实际成本与填写单价混淆')
   for (const dimension of ['PURCHASE_CHANNEL', 'LOCATION'] as const) {
     const points = (await query.snapshot(dimensionFilters, undefined, undefined, dimension)).expense!.points
     check(points.length === 2 && points.find(p => p.value === 'UNSPECIFIED')?.amount === '140.00'

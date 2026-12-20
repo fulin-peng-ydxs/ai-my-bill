@@ -954,6 +954,10 @@
   },
   "scriptSkips": {
     "linux": [
+      "报告压缩：原始字节、失败状态和时间不变，复用副本独立且重复执行不换身份",
+      "每日维护保留推送快验绑定文件，过期后才可压缩，未登记目录不参与",
+      "报告压缩：切换附件后断点续作，只接纳预登记身份和原摘要",
+      "压缩切换前中断：显式回收保护待切换附件，恢复后才可按原判据清理",
       "T12 真实 CLI 换库后 cancelled 保留意图且停止续发，下轮先恢复再准备",
       "T12 真实 CLI 换库后 timed-out 保留意图且停止续发，下轮先恢复再准备",
       "真实 CLI 成对恢复局部入口只接受受管阶段，结束后回收活动许可并生成可用证据",
@@ -991,6 +995,7 @@
   "macosScriptFiles": [
     "scripts/tests/ios-ci-processes.test.mjs",
     "scripts/tests/ios-release-platform.test.mjs",
+    "scripts/tests/ios-report-storage-platform.test.mjs",
     "scripts/tests/ios-verification-platform.test.mjs",
     "scripts/tests/ios-verification-policy-platform.test.mjs"
   ],
@@ -1141,6 +1146,7 @@
       "tests": [
         "scripts/tests/ios-artifact-initialization.test.mjs",
         "scripts/tests/ios-artifacts.test.mjs",
+        "scripts/tests/ios-report-storage-platform.test.mjs",
         "scripts/tests/ios-cache.test.mjs"
       ],
       "consumers": [

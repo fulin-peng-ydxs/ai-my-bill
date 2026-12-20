@@ -9,7 +9,7 @@ import { compactRegisteredReports, reportPayload } from './ios-report-storage.mj
 import { withValidationAnalysis } from './ios-validation-policy.mjs'
 import { assertMeasurement } from './ios-local-measurement.mjs'
 import { assertCapacityMeasurement } from './ios-capacity-registration.mjs'
-import { planRenewalCleanup, applyRenewalCleanup } from './ios-renewal-cleanup.mjs'
+import { planRenewalCleanup, applyRenewalCleanup, assertCurrentInstallations, developmentDirectory } from './ios-renewal-cleanup.mjs'
 
 const GiB = 1024 ** 3, day = 86400000
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
@@ -411,22 +411,31 @@ function protectionRoots(root, records, obsolete) {
       visit(entry, omitObsoleteAttachments)
     }
   }
-  // 开发安装不写验收索引。实际在用的包及未完成启动登记的包仍受保护。
+  // 开发包不进入验收索引。登记损坏时无法可靠缩小范围，冻结候选及续签回收并报告原因。
   const maintenance = directory(root)
+  let installationWarning
   if (fs.existsSync(maintenance)) {
-    for (const name of fs.readdirSync(maintenance)) {
+    const names = fs.readdirSync(maintenance)
+    // 首次安装前可以没有索引。已留有开发安装回执时，丢失当前登记不能解释为没有在用包。
+    if (!names.includes('installed-apps.json') && names.some(name =>
+      /^dev-install-[A-Za-z0-9]+$/.test(name) && fs.existsSync(path.join(maintenance, name, 'installation.json'))))
+      installationWarning = '安装登记异常，已有开发安装回执但缺少当前登记，保留候选和续签包。'
+    for (const name of names) {
       const installed = name === 'installed-apps.json'
       if (!installed && !/^dev-install-[A-Za-z0-9]+\.json$/.test(name)) continue
-      const data = plain(path.join(maintenance, name))
-      visit(data)
-      // 只标注登记直接指向的开发包。引用仍按统一路径规则保护，不据此推断手机状态。
-      const entries = installed ? data?.records : [data]
-      if (!Array.isArray(entries)) continue
-      for (const entry of entries) {
-        if (typeof entry?.build !== 'string') continue
-        const reasons = installations.get(entry.build) ?? new Set()
-        reasons.add(installed ? 'installation-record' : 'pending-installation')
-        installations.set(entry.build, reasons)
+      try {
+        const data = plain(path.join(maintenance, name))
+        visit(data)
+        if (installed) assertCurrentInstallations(root, data)
+        else developmentDirectory(root, data?.build)
+        for (const entry of installed ? data.records : [data]) {
+          if (installed && entry.kind !== 'worktree') continue
+          const reasons = installations.get(entry.build) ?? new Set()
+          reasons.add(installed ? 'installation-record' : 'pending-installation')
+          installations.set(entry.build, reasons)
+        }
+      } catch (error) {
+        installationWarning ??= '安装登记异常，保留候选和续签包：' + name + ' ' + error.message
       }
     }
   }
@@ -483,7 +492,7 @@ function protectionRoots(root, records, obsolete) {
   for (const file of roots) scan(file)
   // A hard reference may be discovered after a soft scan of the same manifest.
   for (const file of hard) scan(file, 0, true)
-  return { references: roots, hard, installations }
+  return { references: roots, hard, installations, installationWarning }
 }
 
 /** Obsolescence only releases supplemental bulk, never reports, logs or failure routing.
@@ -591,7 +600,9 @@ function resolveObsoleteSuccesses(root, records) {
 
 export function artifactProtection(root) {
   const index = load(root)
-  return protectionRoots(root, index.records, obsoleteSuccesses(root, index.records))
+  const roots = protectionRoots(root, index.records, obsoleteSuccesses(root, index.records))
+  if (roots.installationWarning) throw new Error(roots.installationWarning)
+  return roots
 }
 
 // Discovery counts known legacy locations without adopting them or authorizing deletion.
@@ -627,8 +638,9 @@ function protect(row, reason) {
 
 function cleanupPlan(root, index, policy, { now = Date.now(), pressure = underDiskPressure(root, policy) } = {}) {
   const obsolete = obsoleteSuccesses(root, index.records)
-  const { references, hard, installations } = protectionRoots(root, index.records, obsolete)
+  const { references, hard, installations, installationWarning } = protectionRoots(root, index.records, obsolete)
   const rows = [], warnings = [], until = Date.now() + 5000
+  if (installationWarning) warnings.push(installationWarning)
   const failureFile = path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json')
   const failures = fs.existsSync(failureFile) ? Object.values(plain(failureFile).localFailures ?? {}) : []
   const known = new Set(index.records.filter(r => r.state !== 'deleted').map(r => r.path))
@@ -665,6 +677,9 @@ function cleanupPlan(root, index, policy, { now = Date.now(), pressure = underDi
     const row = { ...record, bytes: 0, protected: false, protectionReasons: [] }
     if (record.pinned) protect(row, record.legacy ? 'unregistered' : 'pinned')
     if (record.state === 'active') protect(row, 'active')
+    // 发布前中断时原 inode 仍匹配，不能让 gc 抢在 compact 核对摘要并收尾之前删除附件。
+    if (record.reportReplacement) protect(row, 'report-replacement')
+    if (installationWarning && record.kind === 'candidate') protect(row, 'installation-uncertain')
     let retainFailure = record.failed && !['cache', 'session'].includes(record.kind)
     if (record.kind === 'log' && obsolete.has(record.path)) protect(row, 'original-log')
     // Closing a simulator keeps its report tree; referenced reports do not pin the device itself.
@@ -770,24 +785,12 @@ function cleanupPlan(root, index, policy, { now = Date.now(), pressure = underDi
     }
   }
   if (releaseBytes >= policy.releaseWarningGiB * GiB) warnings.push('候选及发布制品达到预警容量；原正式交付包不会自动删除。')
-  const renewals = planRenewalCleanup(root, { references: () => [...references, ...hard], now })
+  const renewals = planRenewalCleanup(root, { references: () => {
+    if (installationWarning) throw new Error(installationWarning)
+    return [...references, ...hard]
+  }, now })
   return { schema: 1, pressure, rows, selected: rows.filter(r => selected.has(r.id)),
     renewals, warnings: [...warnings, ...renewals.warnings], releaseBytes }
-}
-
-// 已自然到期的独立日志和附件不依赖前一项释放的容量。其他对象仍逐项重算，
-// 包括仅因磁盘压力入选的对象、会话、父目录、失败修复和中断续作。
-function retirementBatch(queue, plan, policy, now) {
-  const parents = new Set(plan.rows.flatMap(row => ancestors(row.path, false)))
-  const batch = []
-  for (const row of queue) {
-    const rules = row.kind === 'xcresult' ? policy.xcresult : policy.log
-    if (!['log', 'attachment', 'xcresult'].includes(row.kind) || row.state !== 'ready' ||
-        row.failed || row.resolvedAt || parents.has(row.path) || now - row.usedAt < rules.idleDays * day)
-      return batch.length ? batch : [row]
-    batch.push(row)
-  }
-  return batch
 }
 
 function isolateArtifact(root, fresh) {
@@ -816,101 +819,78 @@ function removeIsolated({ fresh, original, retired }) {
   }
 }
 
-/** 一次登记整批退役意图，先逐项核对身份并隔离，再删除。中断后仍按原有 retiring 路径续作。 */
-function retireArtifacts(root, batch, snapshot, until, deleted, errors) {
-  const retiring = new Map(batch.map(row => [row.id, row]))
+// 先落盘单项退役意图。不能把整批预先改成 retiring，否则下一项将失去借用和重新判定的机会。
+function beginRetirement(root, fresh, snapshot) {
   withIndex(root, index => {
-    // 完整复查期间不长持登记锁。任何并发租约、归属或状态变化都使本次复查失效。
-    if (JSON.stringify(index) !== snapshot) throw new Error('复查期间产物登记变化，保留本批产物。')
-    for (const row of index.records) if (retiring.has(row.id)) {
-      row.state = 'retiring'
-      if (retiring.get(row.id).pruneOnly) row.pruneOnly = true
+    if (JSON.stringify(index) !== snapshot) throw new Error('复查期间产物登记变化，保留剩余产物。')
+    const record = index.records.find(row => row.id === fresh.id)
+    record.state = 'retiring'
+    if (fresh.pruneOnly) record.pruneOnly = true
+  })
+}
+
+function finishRetirement(root, fresh) {
+  withIndex(root, index => {
+    const record = index.records.find(row => row.id === fresh.id)
+    if (fresh.pruneOnly) {
+      record.state = 'ready'
+      record.pruned = true
+      delete record.pruneOnly
+    } else {
+      record.state = 'deleted'
+      for (const row of index.records) if (row.path.startsWith(fresh.path + '/')) row.state = 'deleted'
     }
   })
-  const isolated = [], completed = new Set()
-  let started = 0
-  for (const row of batch) {
-    if (Date.now() >= until) break
-    started++
-    try { isolated.push(isolateArtifact(root, row)) }
-    catch (error) { errors.push({ path: row.path, error: error.message }) }
-  }
-  let deferred = 0
-  for (const item of isolated) {
-    // 已隔离的对象超出预算时保留退役登记，下次从隔离路径续作。
-    if (Date.now() >= until) {
-      deferred++
-      continue
-    }
-    const row = item.fresh
-    try {
-      removeIsolated(item)
-      completed.add(row.id)
-    } catch (error) { errors.push({ path: row.path, error: error.message }) }
-  }
-  withIndex(root, index => {
-    const pending = new Set(batch.slice(started).filter(row => row.state === 'ready').map(row => row.id))
-    const removedParent = batch.length === 1 && completed.size && !batch[0].pruneOnly ? batch[0].path + '/' : undefined
-    for (const row of index.records) {
-      if (pending.has(row.id)) {
-        row.state = 'ready'
-        delete row.pruneOnly
-      }
-      if (completed.has(row.id) && row.pruneOnly) {
-        row.state = 'ready'
-        row.pruned = true
-        delete row.pruneOnly
-      } else if (completed.has(row.id) || removedParent && row.path.startsWith(removedParent)) row.state = 'deleted'
-    }
-  })
-  for (const row of batch) if (completed.has(row.id)) deleted.push(row.path)
-  return started - deferred
 }
 
 /** Call under the existing native command lock. Retiring intent precedes rename and survives partial rm. */
 export async function applyArtifactCleanup(root, plan, { closeSession } = {}) {
   const lock = path.join(root, '.local/ios/tmp/ai-agent/ios-command.lock/owner.json')
   if (!fs.existsSync(lock) || plain(lock).pid !== process.pid) throw new Error('自动清理必须持有本轮原生命令锁。')
-  const deleted = [], errors = []
+  const deleted = [], errors = [], warnings = new Set(plan.warnings)
   let processed = 0
   const until = Date.now() + 10000
-  let queue = plan.selected.slice(0, 20)
-  while (queue.length && Date.now() < until) {
+  for (const target of plan.selected.slice(0, 20)) {
+    if (Date.now() >= until) break
+    let fresh
     try {
-      const policy = artifactPolicy(root)
-      const index = load(root), snapshot = JSON.stringify(index), now = Date.now()
-      const live = cleanupPlan(root, index, policy, { now })
+      // 文档、验收、交付和安装记录独立于登记锁。只复用原计划的范围，逐项重读全部保护来源。
+      const index = load(root), snapshot = JSON.stringify(index)
+      const live = cleanupPlan(root, index, artifactPolicy(root))
+      for (const warning of live.warnings) warnings.add(warning)
       if (Date.now() >= until) break
-      const eligible = new Map(live.selected.map(row => [row.id, row]))
-      const remaining = queue.map(row => eligible.get(row.id))
-        .filter(row => row && !row.protected && ['ready', 'retiring'].includes(row.state))
-      processed += queue.length - remaining.length
-      queue = remaining
-      if (!queue.length) break
-      const batch = retirementBatch(queue, live, policy, now)
-      const fresh = batch[0]
+      fresh = live.selected.find(row => row.id === target.id)
+      if (!fresh) {
+        processed++
+        continue
+      }
+      if (fresh.kind !== 'session') beginRetirement(root, fresh, snapshot)
+    } catch (error) {
+      // 全局扫描或登记冲突影响整轮判断，不能按单个文件失败继续。
+      errors.push({ path: target.path, error: error.message })
+      break
+    }
+    try {
       if (fresh.kind === 'session') {
         if (!closeSession) throw new Error('缺少受管模拟器关闭器。')
         await closeSession(ownedPath(root, fresh.path))
-        withIndex(root, index => { index.records.find(r => r.id === fresh.id).state = 'deleted' })
-        deleted.push(fresh.path)
+        withIndex(root, index => { index.records.find(row => row.id === fresh.id).state = 'deleted' })
       } else {
-        const count = retireArtifacts(root, batch, snapshot, until, deleted, errors)
-        if (count < batch.length) {
-          processed += count
-          break
-        }
+        const isolated = isolateArtifact(root, fresh)
+        if (Date.now() >= until) break
+        removeIsolated(isolated)
+        finishRetirement(root, fresh)
       }
-      processed += batch.length
-      queue = queue.slice(batch.length)
+      deleted.push(fresh.path)
     } catch (error) {
-      errors.push({ path: queue[0].path, error: error.message })
-      break
+      // 关闭器不可用、设备关闭或文件操作失败只影响本项。下一项仍须独立复查。
+      errors.push({ path: fresh.path, error: error.message })
     }
+    processed++
   }
   const renewals = applyRenewalCleanup(root, plan.renewals ?? { selected: [] }, { until, limit: 20 - processed,
     references: () => { const roots = artifactProtection(root); return [...roots.references, ...roots.hard] } })
-  return { deleted, errors: [...errors, ...renewals.errors], reclaimedRenewals: renewals.reclaimed,
+  return { deleted, errors: [...errors, ...renewals.errors], warnings: [...warnings], reclaimedRenewals: renewals.reclaimed,
     remaining: Math.max(0, plan.selected.length - processed) + renewals.remaining }
 }
 
@@ -982,8 +962,8 @@ export async function maintainArtifacts(root, options = {}) {
     const plan = planArtifactCleanup(root, { pressure })
     const result = await applyArtifactCleanup(root, plan, options)
     writeJson(state, { attemptedAt, at: result.errors.length || result.remaining ? 0 : Date.now(),
-      ...result, warnings: plan.warnings })
-    return { ...result, warnings: plan.warnings }
+      ...result })
+    return result
   } catch (error) {
     try { writeJson(state, { attemptedAt, at: 0, status: 'failed', errors: [error.message] }) }
     catch (recordError) { throw new AggregateError([error, recordError], '维护失败且冷却记录未完成。') }

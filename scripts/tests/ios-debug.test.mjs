@@ -1007,7 +1007,10 @@ test('T7 金额替换定位末尾并原生退格，双草稿覆盖零值和小�
     assert.equal(helper.match(/\.tap\(/g)?.length, 1)
     assert.doesNotMatch(helper, /field.typeText\(/, '清空后不依赖旧 AX 节点的焦点标记')
     assert.equal(helper.match(/app.typeText\(/g)?.length, 1, '一次原生键盘替换，不重放输入')
-    assert.match(helper, /old.count\)\) \+ value\)[\s\S]*dismissEntryKeyboard\(\)[\s\S]*expectValue\(field, value\)/)
+    assert.match(helper, /old.count\)\) \+ value\)[\s\S]*dismissEntryKeyboard\(\)[\s\S]*expectValue\(field, afterBlur \?\? value\)/)
+    assert.match(source, /replaceEntryField\("expense-quantity", "数量", "1\.250", afterBlur: "1\.25"\)/)
+    assert.match(source, /replaceEntryField\("expense-paid-amount", "实付金额", "15\.00", afterBlur: "15"\)/)
+    assert.match(source, /replaceEntryField\("income-amount", "收入金额", "1000\.00", afterBlur: "1000"\)/)
     assert.doesNotMatch(helper, /press\(forDuration:|Select All|全选|typeKey\(|evaluateJavaScript/)
     const draft = source.slice(source.indexOf('func test22PrepareDualDrafts()'), source.indexOf('func test23SaveThemePreference()'))
     assert.match(draft, /replaceEntryField\("expense-paid-amount", "实付金额", "0"\)[\s\S]*replaceEntryField\("expense-paid-amount", "实付金额", "77"\)/)
@@ -1021,7 +1024,7 @@ test('T7 金额替换定位末尾并原生退格，双草稿覆盖零值和小�
     ['XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))', ''],
     ['XCTAssertGreaterThan(app.keyboards.firstMatch.keys.count, 0)', ''],
     ['let field = entryField(id, label)', 'let field = entryField(id, label)\n        field.tap()'],
-    ['expectValue(field, value)', '']
+    ['expectValue(field, afterBlur ?? value)', 'expectValue(field, value)']
   ]) {
     // 同样的末尾点按也用于搜索准备；反例必须删除被测金额辅助方法的步骤。
     const start = swift.indexOf('private func replaceEntryField(')
@@ -1863,30 +1866,25 @@ test('分页搜索与编辑返回分例覆盖，搜索就绪与真实值断言�
 
 test('保存回读显式覆盖跨日检查点日期，日期前置不扩散到无关用例', () => {
   const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
-  const setup = `        // 检查点保留原输入日期；回读不以执行当天筛掉已正确保存的账目。
-        tap("筛选")
-        selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
-        try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
-        try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
-        tap("应用筛选")
-        XCTAssertTrue(app.buttons["修改日期，当前2001-01-01 至 2099-12-31"].waitForExistence(timeout: 3))
-`
+  const setup = source.slice(source.indexOf('private func ensureEntryReadbackDates()'), source.indexOf('func test15ExpenseWriteReopen()'))
+  const validate = value => {
+    assert.match(value, /let applied = app.buttons\["修改日期，当前2001-01-01 至 2099-12-31"\]/)
+    assert.match(value, /if !applied.exists \{\s*tap\("筛选"\)\s*selectReportControl\("ledger-range", label: "日期范围", option: "指定日期"\)/)
+    assert.match(value, /try setReportDate\("ledger-start-date", label: "开始日期", date: "2001-01-01"\)\s*try setReportDate\("ledger-end-date", label: "结束日期", date: "2099-12-31"\)/)
+    assert.match(value, /XCTAssertTrue\(app.buttons\["应用筛选"\].isEnabled\)\s*tap\("应用筛选"\)\s*\}\s*XCTAssertTrue\(applied.waitForExistence\(timeout: 3\)\)/)
+    assert.doesNotMatch(value, /\bDate\(|DateFormatter|sleep\(|executionTimeAllowance/)
+  }
+  validate(setup)
+  for (const part of ['if !applied.exists', 'date: "2001-01-01"', 'date: "2099-12-31"', 'tap("应用筛选")', 'XCTAssertTrue(applied.waitForExistence(timeout: 3))'])
+    assert.throws(() => validate(setup.replace(part, '')), part)
   const targets = ['test15ExpenseWriteReopen', 'test16IncomeContinueEdit']
-  let prior = source
   for (const name of targets) {
     const start = source.indexOf('func ' + name + '() throws {')
     const body = source.slice(start, source.indexOf('\n    func ', start + 1))
-    const validate = value => {
-      assert.ok(value.includes(setup))
-      assert.ok(value.indexOf(setup) < value.indexOf('tapLedgerRow('))
-      assert.doesNotMatch(value, /\bDate\(|DateFormatter|sleep\(|executionTimeAllowance/)
-    }
-    validate(body)
-    assert.throws(() => validate(body.replace('2001-01-01', '2099-12-31')))
-    assert.throws(() => validate(body.replace('tap("应用筛选")', '')))
-    prior = prior.replace('func ' + name + '() throws {\n        tap("明细")\n' + setup,
-      'func ' + name + '() {\n        tap("明细")\n')
+    assert.match(body, /tap\("明细"\)\s*try ensureEntryReadbackDates\(\)\s*tapLedgerRow\(/)
+    assert.doesNotMatch(body, /\bDate\(|DateFormatter|sleep\(|executionTimeAllowance/)
   }
+  const prior = source.replace(setup, setup.replace('date: "2001-01-01"', 'date: "2000-01-01"'))
   for (const name of uiCases)
     assert.equal(swiftSelectionInput(source, name) === swiftSelectionInput(prior, name), !targets.includes(name), name)
   // 夹具中历史名称样本应排除，但真实保存草稿的原始日期跨午夜后仍在范围内。

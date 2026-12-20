@@ -14,7 +14,7 @@ sources:
 
 # 我的账单设计系统
 
-> 本文是“我的账单”前端视觉、交互、响应式、组件复用和页面设计约束的长期事实源。实际代码和自动化测试是机器事实源，并与本文同步维护
+> 本文规定“我的账单”的页面布局、视觉样式、交互、响应式行为和组件复用方式。调整这些规则时，同步更新代码和自动化测试
 
 实现入口：[App 主题 token](app/src/styles/tokens.css)、[页面登记](app/src/app/pageRegistry.ts)、[路由](app/src/router/index.ts)。原生机制分别见[启动入口](agent-works/architecture/architecture-decisions.md#机制离线-ios-原生入口)和[页面适配与原生外观](agent-works/architecture/architecture-decisions.md#机制页面适配与原生外观)；工程检查和终端复测见[开发验证规范](agent-works/testing/guide.md)。旧 Web、管理端及 PWA 已退役
 
@@ -87,7 +87,7 @@ sources:
 规则：
 
 - 页面与组件只消费语义 token，禁止维护私有明暗 hex 值
-- 阻止首屏闪烁的同步脚本可在构建产物中内联由主题 token 生成的值；它们不得成为另一套人工维护的颜色事实源
+- 为防止首屏闪烁，同步脚本可在构建时内联由主题 token 生成的颜色值，禁止另行手写一套颜色
 - 警告强调与文字分开消费 token：草稿警告图标使用亮橙填充、深色前景描边，文字消费警告文字；不得通过降低透明度把亮橙变成灰橙
 - Action Blue 是唯一操作色；不得把收入红、支出绿或警告橙色用于普通按钮、导航和焦点
 - 收入强调色 `--color-income-accent` 与支出强调色 `--color-expense-accent` 是跨主题稳定的图表和非文字业务 token，不允许在夜晚模式换色或互换。文字必须消费对应的 `income-text` / `expense-text` 主题 token，并同时使用“收入/支出”文字和正负号，禁止只靠色彩区分收支
@@ -149,7 +149,8 @@ iOS 安装版通过共享 LedgerAppearance 桥实时接收系统 Dynamic Type；
 排版规则：
 
 - 所有输入值（含金额、单价、数量）、文本选项、日期及字段说明统一左对齐；数值使用等宽数字。列表金额列和报表指标值保持右对齐，方便逐行比较。输入、选择和日期控件共用内部文字留白，单行内容垂直居中
-- 货币符号与金额整数部分保持同一基线；小数不得通过更小字号造成难读。金额、单价、数量、百分比等数值实际为整数时不显示全零小数位；有小数时保留既有精度。展示格式化统一复用十进制字符串能力，不改变计算、存储或导出口径，不在用户输入期间改写尚未完成的小数
+- 货币符号与金额整数部分保持同一基线，小数不得通过更小字号造成难读。金额、单价、数量、百分比及报表说明统一复用[十进制格式化](app/src/domain/money.ts)，只去掉小数末尾的零和空余的小数点。例如 `3.5000 → 3.5`、`3.0500 → 3.05`、`100.00 → 100`。保留整数位、有效小数、正负方向和货币展示的千分位，不改变计算、舍入、存储及导出精度
+- 编辑回填、模板、商品最近价、自动计算和合法草稿按同一规则显示，输入框不带币种符号或千分位。输入期间保留原文，失焦时由[字段校验](app/src/composables/useFormState.ts)先校验再精简合法值。金额最多 2 位、单价最多 4 位、数量最多 3 位小数。未完成、超精度及其他非法输入在失焦和草稿恢复时保留原文，按[表单状态与校验时机](#表单状态与校验时机)提示。格式变化不改变手动实付、商品联动或保存重试的业务语义
 - 按钮、字段标签和错误提示不得小于 12px
 - 标题用于定位，不用大字制造无业务意义的视觉气势。分区标题共用 `.section-title` 的字级、600 字重与紧缩字距，通过分区留白和 hairline 区分常规 14px/400 字段标签。一般任务分组可由 SectionTitle 配语义线条图标，28px 中性珍珠底板只包裹图标，使用 1px 边界与 8px 圆角，文字独立排布；图标 aria-hidden，不使用操作蓝、不添加按钮角色、悬停或焦点。票据由名称、主金额和细分隔线表达层级，保留仅供辅助技术读取的分组标题；分类摘要采用商品下方的蓝色 14px/400 编辑入口；支付/收款、时间和补充信息使用无底板的 17px 语义线条图标，与信息行对齐。主要金额标签可保留 600 强调。保留 h2/strong 语义，抽屉任务标题和页面 h1 使用各自层级
 - 手机端商品名、收入名称及下钻上下文等主要业务内容必须自然换行，不得用省略号隐藏关键信息；已应用筛选条件按 AppliedFilterBar 契约单行省略并由对应字段编辑承接完整值。宽视口高密表格可单行省略并由详情承接完整内容。账单备注最多两行截断
@@ -175,11 +176,11 @@ iOS 安装版通过共享 LedgerAppearance 桥实时接收系统 Dynamic Type；
 
 ## 4. 组件样式
 
-以下清单定位当前复用组件的职责与接入规则，较长契约在对应主题中维护。八类本地字典维护共享 `DictionaryToolbar`、`DictionaryItemList` 和 `DictionaryListFooter`，字典列表和历史筛选候选共享 `AppPagination`；请求代次与状态处理共享 `useLatestRequest`。个人字典成功变更通过统一字典事件通知候选组件刷新，取消不发出事件。共享入口及事实源见 [§4.1](#41-组件复用与事实源)
+以下清单定位当前复用组件的职责与接入规则，较长契约在对应主题中维护。八类本地字典维护共享 `DictionaryToolbar`、`DictionaryItemList` 和 `DictionaryListFooter`，字典列表和历史筛选候选共享 `AppPagination`；请求代次与状态处理共享 `useLatestRequest`。个人字典成功变更通过统一字典事件通知候选组件刷新，取消不发出事件。复用方式见[组件与共享入口](#41-组件与共享入口)
 
 内容列表共享 `content-list` 的非滚动裁切规则，避免裁切容器在 grid/flex 中把行压缩掉；选项、日常模板与明细末尾反馈使用 `list-end-note` 居中样式，有明确分页动作时不重复说明操作
 
-### 4.1 组件复用与事实源
+### 4.1 组件与共享入口
 
 - 主题、草稿、筛选和未保存内容的共享入口分别见[主题模式](#21-主题模式)、[页面缓存与恢复](#53-页面缓存与恢复)、[搜索与高级筛选](#434-搜索与高级筛选)及[四态反馈](#44-四态反馈)
 - 搜索防抖复用 [useDebouncedQuery](app/src/composables/useDebouncedQuery.ts)，请求取消、代次和四态复用 [useLatestRequest](app/src/composables/useLatestRequest.ts)；明细分页与报表快照分别由 [useIncrementalLedgerQuery](app/src/composables/useIncrementalLedgerQuery.ts) 和 [useReportData](app/src/composables/useReportData.ts) 承接。未保存内容统一通过 [unsavedChanges](app/src/composables/unsavedChanges.ts) 登记和确认，关闭子表单只处理当前作用域，可能丢失内容的离开检查全部草稿；页面不另建同类交互底座
@@ -419,7 +420,7 @@ App 焦点视觉统一由 `app/src/styles/focus.css` 承接，尺寸和颜色消
 
 ### 4.7 统一动效
 
-App 动效数值的唯一事实源为 `app/src/styles/tokens.css` 的 `--motion-*`；效果由 `motion.css`、`AppTransition` 和对应共享 composable 承接。页面不得维护私有时长、缓动或弹层动画。进入减速、退出短促、选中位置平滑移动，不使用弹簧、弹跳、晃动或逐项延迟
+App 动效数值只在 [tokens.css](app/src/styles/tokens.css) 的 `--motion-*` 变量中定义。效果由 `motion.css`、`AppTransition` 和对应共享 composable 承接。页面不得维护私有时长、缓动或弹层动画。进入减速、退出短促、选中位置平滑移动，不使用弹簧、弹跳、晃动或逐项延迟
 
 | 场景 | 统一行为与消费入口 |
 |---|---|

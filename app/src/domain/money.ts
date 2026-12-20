@@ -96,18 +96,22 @@ export function calculateExpenseTotal(unitPrice: string, quantity: string): stri
   return total
 }
 
-/** 整数展示省略全零小数；有小数时保留原有精度，不参与金额计算。 */
+/** 只去掉完整十进制数的小数尾零。整数位、有效小数及未完成的输入保持原样。 */
 export function formatDecimalDisplay(value: string): string {
-  return value.replace(/\.0+$/, '')
+  if (!value.endsWith('0') || !value.includes('.')) return value
+  const unsigned = value.startsWith('-') ? value.slice(1) : value
+  if (!DECIMAL_PATTERN.test(unsigned)) return value
+  let end = value.length
+  while (value[end - 1] === '0') end--
+  if (value[end - 1] === '.') end--
+  return value.slice(0, end)
 }
 
 export function formatCny(value: string, scale = 2): string {
   const negative = value.startsWith('-')
   const unsigned = negative ? value.slice(1) : value
-  const scaled = decimalToScaledInteger(unsigned, scale)
-  // 金额沿用分精度；单价保留传入的小数位，避免展示额外补零。
-  const decimal = formatDecimalDisplay(scale === 2 ? scaledIntegerToDecimal(scaled, scale) : unsigned)
-  const [integer, fraction] = decimal.split('.')
+  decimalToScaledInteger(unsigned, scale)
+  const [integer, fraction] = formatDecimalDisplay(unsigned).split('.')
   return `${negative ? '-' : ''}¥${groupThousands(integer)}${fraction ? `.${fraction}` : ''}`
 }
 

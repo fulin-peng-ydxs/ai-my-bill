@@ -471,6 +471,20 @@ test('回收续签拒绝 App 链接，原包与外部目录不受影响', async 
 })
 
 
+test('预览后未完成安装登记损坏，旧续签包也停止回收', async t => {
+  const p = await renewalPair(t)
+  const plan = planArtifactCleanup(p.root)
+  assert.equal(plan.renewals.selected.length, 1)
+  p.write('.local/ios/maintenance/dev-install-invalid.json', {})
+  const preview = planArtifactCleanup(p.root)
+  assert.deepEqual(preview.renewals.selected, [])
+  assert.ok(preview.warnings.some(w => w.includes('安装登记')))
+  const result = await applyArtifactCleanup(p.root, plan)
+  assert.deepEqual(result.reclaimedRenewals, [])
+  assert.ok(result.errors.some(row => row.error.includes('安装登记')))
+  assert.ok(fs.existsSync(path.join(p.first, 'App.app/main')))
+})
+
 test('共享续签入口拒绝遗漏引用读取器，并保护同一权威读取器中的文档与迟到引用', async t => {
   const p = await renewalPair(t), relative = path.relative(p.root, p.first)
   assert.throws(() => planRenewalCleanup(p.root), /权威引用读取器/)

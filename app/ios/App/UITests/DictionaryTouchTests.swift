@@ -776,7 +776,7 @@ final class DictionaryTouchTests: XCTestCase {
         return field
     }
 
-    private func replaceEntryField(_ id: String, _ label: String, _ value: String) {
+    private func replaceEntryField(_ id: String, _ label: String, _ value: String, afterBlur: String? = nil) {
         let field = entryField(id, label)
         guard let old = field.value as? String else {
             XCTFail("无法读取\(label)的原值")
@@ -791,7 +791,7 @@ final class DictionaryTouchTests: XCTestCase {
         app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(1, old.count)) + value)
         // 结束原生编辑后再核对 AX 值，避免编辑中的 WebKit 快照仍显示旧值；不重复输入。
         dismissEntryKeyboard()
-        expectValue(field, value)
+        expectValue(field, afterBlur ?? value)
     }
 
     private func dismissEntryKeyboard() {
@@ -840,8 +840,8 @@ final class DictionaryTouchTests: XCTestCase {
         tap("支出")
         tap("选择或新增商品")
         tap("测试苹果")
-        replaceEntryField("expense-quantity", "数量", "1.25")
-        replaceEntryField("expense-paid-amount", "实付金额", "15.00")
+        replaceEntryField("expense-quantity", "数量", "1.250", afterBlur: "1.25")
+        replaceEntryField("expense-paid-amount", "实付金额", "15.00", afterBlur: "15")
         dismissEntryKeyboard()
         tap("保存支出")
         // 原页面持续结果卡证明保存完成；短暂 toast 可能在 WebKit 快照返回前消失。
@@ -853,21 +853,33 @@ final class DictionaryTouchTests: XCTestCase {
         // setUp 从已终止状态启动并激活 WebKit；这一步与保存、字段回读各自受 60 秒限制。
         XCTAssertEqual(app.state, .runningForeground)
         appears("记一笔")
+        // 上一进程的输入会话随终止失效。先在新 WebView 核对空搜索键盘，再进行明细回填和下一笔输入。
+        test00DebugKeyboardReady()
+    }
+
+    private func ensureEntryReadbackDates() throws {
+        // 检查点可能跨日。连续回读时明细保留上一笔的范围，相同条件下“应用筛选”禁用。
+        let applied = app.buttons["修改日期，当前2001-01-01 至 2099-12-31"]
+        XCTAssertTrue(app.buttons["筛选"].waitForExistence(timeout: 3))
+        if !applied.exists {
+            tap("筛选")
+            selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
+            try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
+            try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
+            XCTAssertTrue(app.buttons["应用筛选"].isEnabled)
+            tap("应用筛选")
+        }
+        XCTAssertTrue(applied.waitForExistence(timeout: 3))
     }
 
     func test15ExpenseWriteReopen() throws {
         tap("明细")
-        // 检查点保留原输入日期；回读不以执行当天筛掉已正确保存的账目。
-        tap("筛选")
-        selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
-        try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
-        try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
-        tap("应用筛选")
-        XCTAssertTrue(app.buttons["修改日期，当前2001-01-01 至 2099-12-31"].waitForExistence(timeout: 3))
+        try ensureEntryReadbackDates()
         tapLedgerRow("测试苹果", kind: "支出")
         appears("编辑支出")
         expectValue(entryField("expense-paid-amount", "实付金额"), "15")
         expectValue(entryField("expense-unit-price", "单价"), "12.3456")
+        expectValue(entryField("expense-quantity", "数量"), "1.25")
         // 完整入口与 entry-cycle 连续执行下一条；明确关闭原编辑抽屉，交回底部导航。
         tap("关闭")
         disappears(matching("编辑支出").firstMatch)
@@ -890,7 +902,7 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test16IncomeBSaveContinue() {
-        replaceEntryField("income-amount", "收入金额", "1000.00")
+        replaceEntryField("income-amount", "收入金额", "1000.00", afterBlur: "1000")
         dismissEntryKeyboard()
         tap("保存并继续")
         // 成功提示仅停留两秒，XCTest 的点按后空闲等待可能晚于提示关闭。
@@ -924,13 +936,7 @@ final class DictionaryTouchTests: XCTestCase {
 
     func test16IncomeContinueEdit() throws {
         tap("明细")
-        // 检查点保留原输入日期；回读不以执行当天筛掉已正确保存的账目。
-        tap("筛选")
-        selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
-        try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
-        try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
-        tap("应用筛选")
-        XCTAssertTrue(app.buttons["修改日期，当前2001-01-01 至 2099-12-31"].waitForExistence(timeout: 3))
+        try ensureEntryReadbackDates()
         tapLedgerRow("测试工资", kind: "收入")
         appears("编辑收入")
         tap("补充信息")

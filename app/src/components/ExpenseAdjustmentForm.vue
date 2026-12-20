@@ -54,7 +54,7 @@ const validation = computed(() => {
   if (unicodeCodePointLength(form.note.trim()) > 500) issues.note = '备注最多 500 个字符。'
   return issues
 })
-const { valid, fieldErrors, errors, edit, touch, resetValidation } = useFieldValidation<keyof typeof form>(
+const { valid, fieldErrors, errors, edit, touch, finishDecimal, resetValidation } = useFieldValidation<keyof typeof form>(
   validation, key => key === 'amount' && overRemaining.value,
 )
 const { canSave, beginSubmit, endSubmit, resetSubmission } = useFormState({ submitting, valid, dirty })
@@ -135,7 +135,7 @@ async function submit(): Promise<void> {
             placeholder="0"
             :aria-invalid="Boolean(fieldErrors.amount) || undefined"
             @input="change('amount')"
-            @focusout="touch('amount')"
+            @focusout="finishDecimal(form, 'amount')"
           >
         </FormField>
         <FormField

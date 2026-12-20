@@ -16,9 +16,29 @@ export async function shell() {
   requireValue(nav.map(item => item.textContent?.trim()).join(',') === '记一笔,报表,明细,我的', '导航名称或顺序变化')
   requireValue(nav.every(item => item.querySelector('svg')), '导航原图标缺失')
 
+  const price = document.querySelector<HTMLInputElement>('#expense-unit-price')
+  const quantity = document.querySelector<HTMLInputElement>('#expense-quantity')
+  requireValue(price && quantity, '缺少量价输入框')
+  price.focus()
+  type('#expense-unit-price', '3.5000')
+  await nextTick()
+  requireValue(price.value === '3.5000', '输入时提前改写单价')
+  price.blur()
+  await waitFor(() => price.value === '3.5' && document.querySelector<HTMLInputElement>('#expense-paid-amount')?.value === '3.5'
+    && [...document.querySelectorAll('.entry-receipt span')].some(span => span.textContent?.trim() === '计算金额 ¥3.5'), '单价失焦或计算金额未按有效小数展示')
+  price.focus()
   type('#expense-unit-price', '12.3456')
+  quantity.focus()
+  requireValue(document.activeElement === quantity, '数量输入框未聚焦')
   type('#expense-quantity', '1.250')
   await waitFor(() => document.querySelector('.entry-receipt')?.textContent?.includes('15.43') === true, '原票据金额未计算')
+  requireValue(quantity.value === '1.250', '输入时提前改写数量')
+  requireValue(document.activeElement === quantity, '数量输入期间焦点已离开')
+  let left = false
+  quantity.addEventListener('focusout', () => { left = true }, { once: true })
+  quantity.blur()
+  requireValue(left, '数量未触发失焦事件')
+  await waitFor(() => quantity.value === '1.25', `数量失焦后保留多余尾零，校验状态 ${quantity.getAttribute('aria-invalid')}`)
   const headings: string[] = []
   for (const [path, heading] of [['/reports','收支报表'], ['/ledger','收支明细'], ['/me','我的'], ['/entry','记一笔']]) {
     click(`.bottom-navigation a[href="${path}"]`)
@@ -30,7 +50,7 @@ export async function shell() {
     requireValue(document.documentElement.scrollWidth <= innerWidth + 1, `${path} 横向溢出`)
   }
   requireValue(document.querySelector<HTMLInputElement>('#expense-unit-price')?.value === '12.3456', '返回丢失单价')
-  requireValue(document.querySelector<HTMLInputElement>('#expense-quantity')?.value === '1.250', '返回丢失数量')
+  requireValue(document.querySelector<HTMLInputElement>('#expense-quantity')?.value === '1.25', '返回丢失数量')
 
   await router.push('/me')
   await waitFor(() => !!document.querySelector('.settings-page'), '设置未就绪')
