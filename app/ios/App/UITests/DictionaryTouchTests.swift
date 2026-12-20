@@ -1113,7 +1113,6 @@ final class DictionaryTouchTests: XCTestCase {
         tapLedgerRow("生命周期苹果", kind: "支出")
         tap("更多操作")
         tap("记录退款/报销")
-        // 本套固定 14 Pro Max 竖屏；iOS 27 数字输入栏用右端勾选图标，无“完成”文字。
         let amount = entryField("adjustment-amount", "调整金额")
         guard let old = amount.value as? String, old.isEmpty || old == amount.placeholderValue else {
             XCTFail("金额不可读或不为空，不能视为已清空")
@@ -1123,8 +1122,7 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         amount.typeText("3")
         XCTAssertLessThan(app.frame.width, app.frame.height)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.965)).tap()
-        disappears(app.keyboards.firstMatch)
+        dismissEntryKeyboard()
         expectValue(amount, "3")
         tap("保存调整")
         disappears(app.textFields.matching(NSPredicate(format: "identifier == %@ OR label == %@", "adjustment-amount", "调整金额")).firstMatch)
@@ -1139,7 +1137,6 @@ final class DictionaryTouchTests: XCTestCase {
         tapLedgerRow("生命周期苹果", kind: "支出")
         tap("更多操作")
         tap("记录退款/报销")
-        // 本套固定 14 Pro Max 竖屏；iOS 27 数字输入栏用右端勾选图标，无“完成”文字。
         let amount = entryField("adjustment-amount", "调整金额")
         guard let old = amount.value as? String, old.isEmpty || old == amount.placeholderValue else {
             XCTFail("金额不可读或不为空，不能视为已清空")
@@ -1149,8 +1146,7 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         amount.typeText("13")
         XCTAssertLessThan(app.frame.width, app.frame.height)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.965)).tap()
-        disappears(app.keyboards.firstMatch)
+        dismissEntryKeyboard()
         expectValue(amount, "13")
         appears("当前最多还可调整")
         XCTAssertTrue(app.buttons["保存调整"].exists)
