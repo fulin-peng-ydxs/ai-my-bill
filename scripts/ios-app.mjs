@@ -55,7 +55,7 @@ import { errorMessage } from './lib/ios-errors.mjs'
 import { partialMeasurement, finishPartialMeasurement, registerPartial } from './lib/ios-local-partials.mjs'
 import { resolveSimctl } from './lib/ios-simctl.mjs'
 import { assertBootStatus } from './lib/ios-boot-proof.mjs'
-import { registerArtifact, registerResultBundles, leaseArtifact, leaseArtifactInputs, closeArtifactSession, finishArtifact, releaseArtifact, maintainArtifacts, assertArtifactSpace, planArtifactCleanup } from './lib/ios-artifacts.mjs'
+import { registerArtifact, registerResultBundles, leaseArtifact, leaseArtifactInputs, closeArtifactSession, finishArtifact, releaseArtifact, compactReports, maintainArtifacts, assertArtifactSpace, planArtifactCleanup } from './lib/ios-artifacts.mjs'
 import { historicalArtifactInventory, initializeHistoricalArtifacts } from './lib/ios-artifact-initialization.mjs'
 import { cachedLayer, layerInputs, assetOutputs, installationMatches,
   inspectInstallation, recordInstallation, forgetInstallation } from './lib/ios-cache.mjs'
@@ -1144,7 +1144,8 @@ try {
   const mode = args[0] ?? 'common'
   if (mode === 'artifacts') {
     const action = args[1]
-    if (action === 'inventory' && args.length === 2) {
+    if (action === 'compact' && args.length === 2) console.log(JSON.stringify(compactReports(root), null, 2))
+    else if (action === 'inventory' && args.length === 2) {
       console.log(JSON.stringify(historicalArtifactInventory(root), null, 2))
     } else if (action === 'initialize' && (args.length === 3 || args.length === 4 && args[3] === '--catalog-only')) {
       if (process.env.GITHUB_ACTIONS === 'true') throw new Error('远端不初始化本机历史产物。')
@@ -1157,7 +1158,7 @@ try {
         await selectDeveloperTools()
         console.log(JSON.stringify(await maintainArtifacts(root, { force: true, closeSession: closeDebugSession }), null, 2))
       }
-    } else throw new Error('用法：artifacts plan|gc|inventory|initialize INVENTORY_JSON')
+    } else throw new Error('用法：artifacts plan|gc|compact|inventory|initialize INVENTORY_JSON')
   } else {
     if (mode !== 'debug' || args[1] !== 'list') {
       const budget = totalBudgetFor(mode)

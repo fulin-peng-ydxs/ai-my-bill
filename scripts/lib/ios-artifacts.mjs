@@ -5,6 +5,8 @@ import os from 'node:os'
 import { writeJson, inputHash } from './ios-verification.mjs'
 import { equivalentCaseInputs, equivalentSuiteInputs } from './ios-equivalent-evidence.mjs'
 import { measurementInputs } from './ios-evidence-inputs.mjs'
+import { compactRegisteredReports, reportPayload } from './ios-report-storage.mjs'
+import { withValidationAnalysis } from './ios-validation-policy.mjs'
 import { assertMeasurement } from './ios-local-measurement.mjs'
 import { assertCapacityMeasurement } from './ios-capacity-registration.mjs'
 import { planRenewalCleanup, applyRenewalCleanup } from './ios-renewal-cleanup.mjs'
@@ -312,7 +314,12 @@ function size(file, until, count = { n: 0 }) {
   const stat = fs.lstatSync(file)
   // Never follow interior links. Recursive rm unlinks them; referenced external files are untouched.
   if (stat.isSymbolicLink()) return stat.size
-  if (stat.isFile()) return stat.size
+  if (stat.isFile()) {
+    // 仅报告按分配块计费。共享块保守地逐路径计算，容量准入及其他产物仍按原大小。
+    if (count.reports && stat.blocks > 0 && stat.blocks * 512 < stat.size && reportPayload(file))
+      return stat.blocks * 512
+    return stat.size
+  }
   if (!stat.isDirectory()) throw new Error('产物含特殊文件，保留对象。')
   return fs.readdirSync(file).reduce((n, name) => n + size(path.join(file, name), until, count), 0)
 }
@@ -366,23 +373,34 @@ function logOwners(root, records) {
   return file => ancestors(file, false).map(parent => logs.get(parent)).find(Boolean)
 }
 
+// restoreCommonChecks 每次复用都会再加一层序号，collectEvidence 另加角色和序号。
+// 只识别这两种复制目录中的已知测试载荷，其他 JSON（包括 coverage-proof）仍需追踪。
+function testPayload(file, base) {
+  const name = path.basename(file)
+  return name === 'coverage' || reportPayload(file.startsWith(base + path.sep) ? file : name)
+}
+
 /** All durable failure/attempt indexes and acceptance references are protection roots.
  * Unknown/malformed roots stop deletion; gc never rewrites them to make an old success usable.
  */
 function protectionRoots(root, records, obsolete) {
   const base = path.join(root, '.local/ios/tmp/ai-agent'), roots = new Set(), hard = new Set()
+  const installations = new Map()
   const ownerOf = logOwners(root, records)
   const obsoleteAttachments = new Set(records.filter(row => ['xcresult', 'attachment'].includes(row.kind) &&
     ancestors(row.path, false).some(parent => obsolete.has(parent))).map(row => path.join(root, row.path)))
   const obsoleteAttachment = file => ancestors(file).some(parent => obsoleteAttachments.has(parent))
+  const prefix = path.join(root, '.local/ios') + path.sep
+  const boundaries = new Set(['.local/ios', '.local/ios/tmp', '.local/ios/tmp/ai-agent', '.local/ios/releases', '.local/ios/candidates']
+    .map(relative => path.join(root, relative)))
   const visit = (value, omitObsoleteAttachments = false) => {
     if (typeof value === 'string') {
+      // 普通字段名、状态和摘要不可能指向 iOS 子路径。
+      if (!value.includes(path.sep)) return
       const original = /^(?:ios-[A-Za-z0-9-]+|native-[A-Za-z0-9]+)\//.test(value) &&
         !value.split('/').some(part => part === '..')
       const file = original ? path.resolve(base, value) : path.isAbsolute(value) ? value : path.resolve(root, value)
-      const boundary = ['.local/ios', '.local/ios/tmp', '.local/ios/tmp/ai-agent', '.local/ios/releases', '.local/ios/candidates']
-        .some(relative => file === path.join(root, relative))
-      if (!boundary && file.startsWith(path.join(root, '.local/ios') + path.sep) &&
+      if (file.startsWith(prefix) && !boundaries.has(file) &&
           !(omitObsoleteAttachments && obsoleteAttachment(file))) {
         roots.add(file)
         if (!omitObsoleteAttachments) hard.add(file)
@@ -397,8 +415,19 @@ function protectionRoots(root, records, obsolete) {
   const maintenance = directory(root)
   if (fs.existsSync(maintenance)) {
     for (const name of fs.readdirSync(maintenance)) {
-      if (name === 'installed-apps.json' || /^dev-install-[A-Za-z0-9]+\.json$/.test(name))
-        visit(plain(path.join(maintenance, name)))
+      const installed = name === 'installed-apps.json'
+      if (!installed && !/^dev-install-[A-Za-z0-9]+\.json$/.test(name)) continue
+      const data = plain(path.join(maintenance, name))
+      visit(data)
+      // 只标注登记直接指向的开发包。引用仍按统一路径规则保护，不据此推断手机状态。
+      const entries = installed ? data?.records : [data]
+      if (!Array.isArray(entries)) continue
+      for (const entry of entries) {
+        if (typeof entry?.build !== 'string') continue
+        const reasons = installations.get(entry.build) ?? new Set()
+        reasons.add(installed ? 'installation-record' : 'pending-installation')
+        installations.set(entry.build, reasons)
+      }
     }
   }
   for (const reference of documentedArtifacts(root)) visit(reference)
@@ -423,11 +452,10 @@ function protectionRoots(root, records, obsolete) {
     if (visited.has(file) && (!force || visited.get(file)) || !fs.existsSync(file)) return
     if (file.split(path.sep).some(part => /\.(?:app|xcarchive|xcresult|framework|dSYM)$/.test(part) ||
       ['DerivedData', 'SourcePackages', 'ui-baseline'].includes(part))) return
-    // V8/Vitest payloads contain source maps and assertion data, not artifact-reference manifests.
-    // The referenced run directory itself remains protected; do not parse megabytes of coverage as pointers.
-    if (['coverage', 'coverage-final.json', 'coverage-summary.json', 'vitest.json', 'app-tests.json'].includes(path.basename(file))) return
     const stat = fs.lstatSync(file)
     if (stat.isSymbolicLink() || fs.realpathSync(file) !== file) throw new Error('证据引用包含链接，保留产物。')
+    // 保留载荷路径对所属运行的保护，不将断言和源码映射当成引用清单。
+    if (testPayload(file, base)) return
     // Logs/screenshots are protected by their owning run, but cannot add JSON reference edges.
     if (stat.isFile() && !file.endsWith('.json')) return
     if (Date.now() > until || visited.size > 10000 || depth > 8)
@@ -455,7 +483,7 @@ function protectionRoots(root, records, obsolete) {
   for (const file of roots) scan(file)
   // A hard reference may be discovered after a soft scan of the same manifest.
   for (const file of hard) scan(file, 0, true)
-  return { references: roots, hard }
+  return { references: roots, hard, installations }
 }
 
 /** Obsolescence only releases supplemental bulk, never reports, logs or failure routing.
@@ -466,6 +494,10 @@ function protectionRoots(root, records, obsolete) {
 // failures and object identities are always read again. Source changes select a new cache.
 const obsolescenceAliases = new Map()
 function obsoleteSuccesses(root, records) {
+  return withValidationAnalysis(root, () => resolveObsoleteSuccesses(root, records))
+}
+
+function resolveObsoleteSuccesses(root, records) {
   const obsolete = new Set()
   let current, measured, compatibilityInput
   const globalInput = () => current ??= inputHash(root)
@@ -579,9 +611,23 @@ function legacyLocations(root, known) {
   return legacy
 }
 
-export function planArtifactCleanup(root, { now = Date.now(), pressure = false } = {}) {
-  const policy = artifactPolicy(root), index = load(root), obsolete = obsoleteSuccesses(root, index.records)
-  const { references, hard } = protectionRoots(root, index.records, obsolete)
+export function planArtifactCleanup(root, options) {
+  return cleanupPlan(root, load(root), artifactPolicy(root), options)
+}
+
+function underDiskPressure(root, policy) {
+  const { bavail, bsize } = fs.statfsSync(root)
+  return bavail * bsize < policy.lowSpaceGiB * GiB
+}
+
+function protect(row, reason) {
+  row.protected = true
+  row.protectionReasons.push(reason)
+}
+
+function cleanupPlan(root, index, policy, { now = Date.now(), pressure = underDiskPressure(root, policy) } = {}) {
+  const obsolete = obsoleteSuccesses(root, index.records)
+  const { references, hard, installations } = protectionRoots(root, index.records, obsolete)
   const rows = [], warnings = [], until = Date.now() + 5000
   const failureFile = path.join(root, '.local/ios/tmp/ai-agent/ios-verification-state.json')
   const failures = fs.existsSync(failureFile) ? Object.values(plain(failureFile).localFailures ?? {}) : []
@@ -616,9 +662,11 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
   const ownerOf = logOwners(root, index.records)
   for (const record of index.records.filter(r => r.state !== 'deleted')) {
     const absolute = ownedPath(root, record.path)
-    const row = { ...record, bytes: 0, protected: record.pinned || record.state === 'active' }
+    const row = { ...record, bytes: 0, protected: false, protectionReasons: [] }
+    if (record.pinned) protect(row, record.legacy ? 'unregistered' : 'pinned')
+    if (record.state === 'active') protect(row, 'active')
     let retainFailure = record.failed && !['cache', 'session'].includes(record.kind)
-    if (record.kind === 'log' && obsolete.has(record.path)) row.protected = true // keep original metadata and logs
+    if (record.kind === 'log' && obsolete.has(record.path)) protect(row, 'original-log')
     // Closing a simulator keeps its report tree; referenced reports do not pin the device itself.
     // Rebuildable caches are released by the existing close contract, even when old reports
     // contain compiler paths. Live leases, not historical path strings, protect those binaries.
@@ -626,14 +674,15 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
     const owner = supplemental && ownerOf(absolute)
     const referenced = record.kind !== 'cache' && (referencePaths.descendant(absolute) ||
       !supplemental && referencePaths.ancestor(absolute))
-    if (record.kind !== 'session') row.protected ||= referenced
-    if (supplemental) row.protected ||= hardPaths.ancestor(absolute)
-    if (owner?.state === 'active') row.protected = true
+    if ((record.kind !== 'session' && referenced) || (supplemental && hardPaths.ancestor(absolute))) {
+      for (const reason of installations.get(record.path) ?? ['reference']) protect(row, reason)
+    }
+    if (owner?.state === 'active') protect(row, 'active-owner')
     if (owner?.failed) retainFailure = true
     // Success bundles follow the same all-target obsolescence proof as screenshots.
     // Failed xcresult keeps its separate, formally repaired + 30 day retention path.
     if (record.kind === 'attachment' || record.kind === 'xcresult' && !retainFailure) {
-      row.protected ||= !owner || !obsolete.has(owner.path)
+      if (!owner || !obsolete.has(owner.path)) protect(row, 'unconfirmed-obsolescence')
     }
     if (record.kind === 'xcresult' && retainFailure && !row.protected) {
       const original = path.dirname(absolute)
@@ -652,7 +701,7 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
         row.pruneOnly = true
       }
     }
-    row.protected ||= retainFailure
+    if (retainFailure) protect(row, 'failure')
     try {
       if (record.state !== 'retiring') {
         const stat = fs.lstatSync(absolute)
@@ -665,10 +714,10 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
             throw new Error('模拟器归属不符。')
           const device = path.join(os.homedir(), 'Library/Developer/CoreSimulator/Devices', context.simulatorId)
           row.bytes = fs.existsSync(device) ? size(device, until) : 0
-        } else row.bytes = size(absolute, until)
+        } else row.bytes = size(absolute, until, { n: 0, reports: ['log', 'attachment'].includes(record.kind) })
       }
     } catch (error) {
-      row.protected = true;
+      protect(row, 'inspection-failed')
       warnings.push(record.path + ': ' + error.message)
     }
     rows.push(row)
@@ -684,9 +733,11 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
   }
   for (const parent of parents.values()) {
     parent.row.bytes = Math.max(0, parent.row.bytes - parent.bytes)
-    parent.row.protected ||= parent.protected
+    if (parent.protected) protect(parent.row, 'protected-child')
   }
-  const selected = new Set(rows.filter(r => r.state === 'retiring').map(r => r.id))
+  // 压力只放宽闲置时间和容量条件。普通规划也展示这个范围，避免把暂未入选误认为受保护。
+  for (const row of rows) row.eligibleUnderPressure = !row.protected && ['ready', 'retiring'].includes(row.state)
+  const selected = new Set(rows.filter(r => r.state === 'retiring' && r.eligibleUnderPressure).map(r => r.id))
   for (const kind of ['cache', 'session', 'log', 'xcresult', 'candidate']) {
     const group = rows.filter(r => (r.kind === kind || kind === 'log' && r.kind === 'attachment') &&
       r.state !== 'retiring').sort((a, b) => a.usedAt - b.usedAt)
@@ -695,7 +746,7 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
     const target = (rules.targetGiB ?? rules.limitGiB ?? Infinity) * GiB
     const over = bytes > (rules.limitGiB ?? Infinity) * GiB || (kind === 'session' && count > rules.maxCount)
     for (const row of group) {
-      if (row.protected || row.state !== 'ready') continue
+      if (!row.eligibleUnderPressure) continue
       const retentionDays = row.pruneOnly ? policy.candidate.failedDays : row.resolvedAt ? rules.resolvedFailureDays : rules.idleDays
       const expired = now - Math.max(row.usedAt, row.resolvedAt ?? 0) >= retentionDays * day
       if (!expired && !pressure && !(over && (bytes > target || kind === 'session' && count > rules.maxCount))) continue
@@ -720,8 +771,100 @@ export function planArtifactCleanup(root, { now = Date.now(), pressure = false }
   }
   if (releaseBytes >= policy.releaseWarningGiB * GiB) warnings.push('候选及发布制品达到预警容量；原正式交付包不会自动删除。')
   const renewals = planRenewalCleanup(root, { references: () => [...references, ...hard], now })
-  return { schema: 1, rows, selected: rows.filter(r => selected.has(r.id)),
+  return { schema: 1, pressure, rows, selected: rows.filter(r => selected.has(r.id)),
     renewals, warnings: [...warnings, ...renewals.warnings], releaseBytes }
+}
+
+// 已自然到期的独立日志和附件不依赖前一项释放的容量。其他对象仍逐项重算，
+// 包括仅因磁盘压力入选的对象、会话、父目录、失败修复和中断续作。
+function retirementBatch(queue, plan, policy, now) {
+  const parents = new Set(plan.rows.flatMap(row => ancestors(row.path, false)))
+  const batch = []
+  for (const row of queue) {
+    const rules = row.kind === 'xcresult' ? policy.xcresult : policy.log
+    if (!['log', 'attachment', 'xcresult'].includes(row.kind) || row.state !== 'ready' ||
+        row.failed || row.resolvedAt || parents.has(row.path) || now - row.usedAt < rules.idleDays * day)
+      return batch.length ? batch : [row]
+    batch.push(row)
+  }
+  return batch
+}
+
+function isolateArtifact(root, fresh) {
+  const original = ownedPath(root, fresh.path)
+  const retired = path.join(path.dirname(original), '.gc-retiring-' + fresh.id)
+  if (fs.existsSync(original)) {
+    if (fs.existsSync(retired)) throw new Error('清理提交点冲突，保留两个路径。')
+    const stat = fs.lstatSync(original)
+    if (stat.ino !== fresh.ino || stat.dev !== fresh.dev) throw new Error('清理前产物被替换。')
+    fs.renameSync(original, retired)
+  }
+  return { fresh, original, retired }
+}
+
+function removeIsolated({ fresh, original, retired }) {
+  if (fs.existsSync(retired)) {
+    const stat = fs.lstatSync(retired)
+    if (stat.ino !== fresh.ino || stat.dev !== fresh.dev || fs.realpathSync(retired) !== retired) throw new Error('退役产物归属不符。')
+    size(retired, Date.now() + 5000) // Reject links before recursive deletion, including after an interrupted attempt.
+    if (fresh.pruneOnly) {
+      // Failed staging is never a formal package: keep its original failure/logs, discard only reproducible bulk.
+      for (const name of ['App.app', 'App.xcarchive', 'Export', 'Unpacked'])
+        fs.rmSync(path.join(retired, name), { recursive: true, force: true })
+      fs.renameSync(retired, original)
+    } else fs.rmSync(retired, { recursive: true })
+  }
+}
+
+/** 一次登记整批退役意图，先逐项核对身份并隔离，再删除。中断后仍按原有 retiring 路径续作。 */
+function retireArtifacts(root, batch, snapshot, until, deleted, errors) {
+  const retiring = new Map(batch.map(row => [row.id, row]))
+  withIndex(root, index => {
+    // 完整复查期间不长持登记锁。任何并发租约、归属或状态变化都使本次复查失效。
+    if (JSON.stringify(index) !== snapshot) throw new Error('复查期间产物登记变化，保留本批产物。')
+    for (const row of index.records) if (retiring.has(row.id)) {
+      row.state = 'retiring'
+      if (retiring.get(row.id).pruneOnly) row.pruneOnly = true
+    }
+  })
+  const isolated = [], completed = new Set()
+  let started = 0
+  for (const row of batch) {
+    if (Date.now() >= until) break
+    started++
+    try { isolated.push(isolateArtifact(root, row)) }
+    catch (error) { errors.push({ path: row.path, error: error.message }) }
+  }
+  let deferred = 0
+  for (const item of isolated) {
+    // 已隔离的对象超出预算时保留退役登记，下次从隔离路径续作。
+    if (Date.now() >= until) {
+      deferred++
+      continue
+    }
+    const row = item.fresh
+    try {
+      removeIsolated(item)
+      completed.add(row.id)
+    } catch (error) { errors.push({ path: row.path, error: error.message }) }
+  }
+  withIndex(root, index => {
+    const pending = new Set(batch.slice(started).filter(row => row.state === 'ready').map(row => row.id))
+    const removedParent = batch.length === 1 && completed.size && !batch[0].pruneOnly ? batch[0].path + '/' : undefined
+    for (const row of index.records) {
+      if (pending.has(row.id)) {
+        row.state = 'ready'
+        delete row.pruneOnly
+      }
+      if (completed.has(row.id) && row.pruneOnly) {
+        row.state = 'ready'
+        row.pruned = true
+        delete row.pruneOnly
+      } else if (completed.has(row.id) || removedParent && row.path.startsWith(removedParent)) row.state = 'deleted'
+    }
+  })
+  for (const row of batch) if (completed.has(row.id)) deleted.push(row.path)
+  return started - deferred
 }
 
 /** Call under the existing native command lock. Retiring intent precedes rename and survives partial rm. */
@@ -731,55 +874,39 @@ export async function applyArtifactCleanup(root, plan, { closeSession } = {}) {
   const deleted = [], errors = []
   let processed = 0
   const until = Date.now() + 10000
-  for (const selected of plan.selected.slice(0, 20)) {
-    if (Date.now() >= until) break
-    processed++
+  let queue = plan.selected.slice(0, 20)
+  while (queue.length && Date.now() < until) {
     try {
-      // Recheck live references and registrations immediately before each operation.
-      const stat = fs.statfsSync(root), pressure = stat.bavail * stat.bsize < artifactPolicy(root).lowSpaceGiB * GiB
-      const fresh = planArtifactCleanup(root, { pressure }).selected.find(r => r.id === selected.id)
-      if (!fresh || fresh.protected || !['ready', 'retiring'].includes(fresh.state)) continue
+      const policy = artifactPolicy(root)
+      const index = load(root), snapshot = JSON.stringify(index), now = Date.now()
+      const live = cleanupPlan(root, index, policy, { now })
+      if (Date.now() >= until) break
+      const eligible = new Map(live.selected.map(row => [row.id, row]))
+      const remaining = queue.map(row => eligible.get(row.id))
+        .filter(row => row && !row.protected && ['ready', 'retiring'].includes(row.state))
+      processed += queue.length - remaining.length
+      queue = remaining
+      if (!queue.length) break
+      const batch = retirementBatch(queue, live, policy, now)
+      const fresh = batch[0]
       if (fresh.kind === 'session') {
         if (!closeSession) throw new Error('缺少受管模拟器关闭器。')
         await closeSession(ownedPath(root, fresh.path))
         withIndex(root, index => { index.records.find(r => r.id === fresh.id).state = 'deleted' })
+        deleted.push(fresh.path)
       } else {
-        const original = ownedPath(root, fresh.path)
-        const retired = path.join(path.dirname(original), '.gc-retiring-' + fresh.id)
-        withIndex(root, index => {
-          const row = index.records.find(r => r.id === fresh.id)
-          row.state = 'retiring'
-          if (fresh.pruneOnly) row.pruneOnly = true
-        })
-        if (fs.existsSync(original)) {
-          if (fs.existsSync(retired)) throw new Error('清理提交点冲突，保留两个路径。')
-          const stat = fs.lstatSync(original)
-          if (stat.ino !== fresh.ino || stat.dev !== fresh.dev) throw new Error('清理前产物被替换。')
-          fs.renameSync(original, retired)
+        const count = retireArtifacts(root, batch, snapshot, until, deleted, errors)
+        if (count < batch.length) {
+          processed += count
+          break
         }
-        if (fs.existsSync(retired)) {
-          const stat = fs.lstatSync(retired)
-          if (stat.ino !== fresh.ino || stat.dev !== fresh.dev || fs.realpathSync(retired) !== retired) throw new Error('退役产物归属不符。')
-          size(retired, Date.now() + 5000) // Reject links before recursive deletion, including after an interrupted attempt.
-          if (fresh.pruneOnly) {
-            // Failed staging is never a formal package: keep its original failure/logs, discard only reproducible bulk.
-            for (const name of ['App.app', 'App.xcarchive', 'Export', 'Unpacked'])
-              fs.rmSync(path.join(retired, name), { recursive: true, force: true })
-            fs.renameSync(retired, original)
-          } else fs.rmSync(retired, { recursive: true })
-        }
-        withIndex(root, index => {
-          for (const row of index.records) if (row.id === fresh.id || !fresh.pruneOnly && row.path.startsWith(fresh.path + '/')) {
-            row.state = fresh.pruneOnly ? 'ready' : 'deleted'
-            if (fresh.pruneOnly) {
-              row.pruned = true;
-              delete row.pruneOnly
-            }
-          }
-        })
       }
-      deleted.push(fresh.path)
-    } catch (error) { errors.push({ path: selected.path, error: error.message }) }
+      processed += batch.length
+      queue = queue.slice(batch.length)
+    } catch (error) {
+      errors.push({ path: queue[0].path, error: error.message })
+      break
+    }
   }
   const renewals = applyRenewalCleanup(root, plan.renewals ?? { selected: [] }, { until, limit: 20 - processed,
     references: () => { const roots = artifactProtection(root); return [...roots.references, ...roots.hard] } })
@@ -833,16 +960,25 @@ export function assertArtifactSpace(root, { estimateBytes = 0, release = false, 
   return { sessionCount, sessionBytes, releaseBytes }
 }
 
+export function compactReports(root) {
+  if (process.platform !== 'darwin' || process.env.GITHUB_ACTIONS === 'true')
+    throw new Error('报告压缩仅用于本机 Mac。')
+  const lock = path.join(root, '.local/ios/tmp/ai-agent/ios-command.lock')
+  if (plain(path.join(lock, 'owner.json')).pid !== process.pid) throw new Error('报告压缩需要本轮原生命令锁。')
+  return compactRegisteredReports(root, lock, load(root), action => withIndex(root, action))
+}
+
 /** Daily maintenance is lazy, local and serialized; no background service or remote deletion. */
 export async function maintainArtifacts(root, options = {}) {
   const policy = artifactPolicy(root), state = path.join(directory(root), 'last-cleanup.json')
-  const stat = fs.statfsSync(root), pressure = stat.bavail * stat.bsize < policy.lowSpaceGiB * GiB
+  const pressure = underDiskPressure(root, policy)
   const dateKey = at => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at))
   if (!options.force && fs.existsSync(state) && dateKey(plain(state).attemptedAt ?? plain(state).at) === dateKey(Date.now()) && !pressure) return { skipped: true }
   fs.mkdirSync(directory(root), { recursive: true, mode: 0o700 })
   const attemptedAt = Date.now()
   writeJson(state, { attemptedAt, at: 0, status: 'running' })
   try {
+    if (process.platform === 'darwin' && process.env.GITHUB_ACTIONS !== 'true' && !options.force && fs.existsSync(indexPath(root))) compactReports(root)
     const plan = planArtifactCleanup(root, { pressure })
     const result = await applyArtifactCleanup(root, plan, options)
     writeJson(state, { attemptedAt, at: result.errors.length || result.remaining ? 0 : Date.now(),

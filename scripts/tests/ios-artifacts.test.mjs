@@ -4,12 +4,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { registerArtifact, finishArtifact, releaseArtifact, closeArtifactSession, leaseArtifact, planArtifactCleanup, applyArtifactCleanup,
+import { registerArtifact, finishArtifact, releaseArtifact, closeArtifactSession, leaseArtifact, planArtifactCleanup, applyArtifactCleanup, compactReports,
   maintainArtifacts, assertArtifactSpace, leaseArtifactInputs, registerResultBundles } from '../lib/ios-artifacts.mjs'
 import { resultsDirectory } from '../lib/ios-ci-run.mjs'
 import { inputHash, controlInputs } from '../lib/ios-verification.mjs'
 import { equivalentCaseInputs } from '../lib/ios-equivalent-evidence.mjs'
 import { measurementInputs } from '../lib/ios-evidence-inputs.mjs'
+import { validationInput, withValidationAnalysis } from '../lib/ios-validation-policy.mjs'
 
 const day = 86400000
 function hashableProject(p) {
@@ -58,6 +59,125 @@ test('产物清理：只登记本轮归属，活动/失败/有效引用保留，
   assert.deepEqual(result.errors, [])
   for (const row of [pinned, active, failed, referenced]) assert.ok(fs.existsSync(row.directory))
   assert.equal(fs.readFileSync(file, 'utf8'), state)
+})
+
+test('多次复用及 CI 复制的测试数据不消耗引用额度，副本所属目录和相邻清单的引用仍受保护', t => {
+  const p = fixture(t)
+  const run = p.managed('reuse')
+  const unrelated = p.managed('unrelated')
+  const external = p.managed('external')
+  const alias = '.local/ios/deliveries/common-reuse/3-app-tests.json'
+  p.write(alias, JSON.stringify({ original: external.relative }))
+  const reports = ['common-reuse/3-app-tests.json', 'common-reuse/3-3-app-tests.json',
+    'reports/primary-4-3-app-tests.json', 'reports/repair-2-5-vitest.json',
+    'reports/precondition-1-coverage-final.json']
+  const payload = JSON.stringify({ testResults: unrelated.relative, padding: 'x'.repeat(7 * 1024 ** 2) })
+  for (const name of reports) p.write(run.relative + '/' + name, payload)
+  const manifests = ['common-reuse/coverage/coverage-proof.json', 'common-reuse/3-result.json',
+    'reports/primary-4-coverage-proof.json', 'other/3-app-tests.json', 'reports/unknown-1-app-tests.json']
+  for (const [index, name] of manifests.entries()) {
+    const original = p.managed('original' + index)
+    p.write(run.relative + '/' + name, JSON.stringify({ [original.relative]: true }))
+  }
+  const copies = [...reports, ...manifests].map(name => run.relative + '/' + name)
+  p.write('.local/ios/deliveries/refs.json', JSON.stringify([alias, ...copies]))
+  assert.deepEqual(planArtifactCleanup(p.root).selected.map(row => row.id), [unrelated.id])
+  p.write(run.relative + '/common-reuse/3-result.json', '{')
+  assert.throws(() => planArtifactCleanup(p.root), SyntaxError)
+  for (const name of manifests) p.write(run.relative + '/' + name, payload)
+  assert.throws(() => planArtifactCleanup(p.root), /证据引用元数据超限/)
+})
+
+const localMac = process.platform === 'darwin' && process.env.GITHUB_ACTIONS !== 'true'
+
+test('报告压缩：原始字节、失败状态和时间不变，复用副本独立且重复执行不换身份', t => {
+  const p = fixture(t)
+  const run = p.managed('compressed', { active: true })
+  const data = JSON.stringify({ results: 'report'.repeat(30000) })
+  const first = p.write(run.relative + '/app-tests.json', data)
+  const second = p.write(run.relative + '/common-reuse/3-3-app-tests.json', data)
+  const attachment = p.write(run.relative + '/reports/primary-2-coverage-final.json', data)
+  const untouched = p.write(run.relative + '/coverage/coverage-proof.json', data)
+  const identity = file => fs.statSync(file, { bigint: true })
+  const original = identity(first), proof = identity(untouched)
+  if (!localMac) {
+    assert.throws(() => compactReports(p.root), /本机 Mac/)
+    assert.equal(identity(first).ino, original.ino)
+    return
+  }
+  assert.equal(compactReports(p.root).reports, 0)
+  registerResultBundles(p.root, run.relative, true)
+  finishArtifact(p.root, run.id, { failed: true })
+  const before = planArtifactCleanup(p.root)
+  const result = compactReports(p.root)
+  assert.deepEqual(result, { reports: 3, compressed: 1, clones: 2 })
+  assert.equal(identity(first).mtimeNs, original.mtimeNs)
+  assert.equal(identity(untouched).ino, proof.ino)
+  const after = planArtifactCleanup(p.root)
+  const facts = plan => plan.rows.map(r => [r.id, r.failed, r.protected, r.usedAt, r.state])
+  assert.deepEqual(facts(after), facts(before))
+  assert.deepEqual(after.warnings, [])
+  assert.ok(after.rows.find(row => row.id === run.id).bytes < before.rows.find(row => row.id === run.id).bytes)
+  const files = [first, second, attachment]
+  const ids = files.map(file => identity(file).ino)
+  assert.equal(new Set(ids).size, 3)
+  assert.equal(compactReports(p.root).clones, 0)
+  assert.deepEqual(files.map(file => identity(file).ino), ids)
+  for (const file of files) assert.equal(fs.readFileSync(file, 'utf8'), data)
+  fs.writeFileSync(first, '{}')
+  assert.equal(fs.readFileSync(second, 'utf8'), data)
+  assert.equal(fs.readFileSync(attachment, 'utf8'), data)
+})
+
+test('每日维护保留推送快验绑定文件，过期后才可压缩，未登记目录不参与', async t => {
+  const p = fixture(t), run = p.managed('pinnedReport', { active: true, protected: true })
+  const data = JSON.stringify({ coverage: 'test'.repeat(20000) })
+  const file = p.write(run.relative + '/app-tests.json', data)
+  const original = fs.statSync(file).ino
+  const outside = p.write('.local/ios/tmp/ai-agent/ios-check-external/app-tests.json', data)
+  const other = fs.statSync(outside).ino
+  finishArtifact(p.root, run.id, { failed: false, protected: true })
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: p.root }).status, 0)
+  const manifest = [{ kind: 'lstat', file: path.relative(p.root, file) }]
+  const readiness = validUntil => p.write('.git/codex/push-readiness.json', JSON.stringify({ payload: { validUntil, manifest } }))
+  readiness(Date.now() + day)
+  const first = await maintainArtifacts(p.root)
+  assert.deepEqual(first.errors, [])
+  assert.equal(fs.statSync(file).ino, original)
+  readiness(Date.now() - day)
+  fs.unlinkSync(path.join(p.root, '.local/ios/maintenance/last-cleanup.json'))
+  const second = await maintainArtifacts(p.root)
+  assert.deepEqual(second.errors, [])
+  assert.equal(fs.statSync(file).ino !== original, localMac)
+  assert.equal(fs.statSync(outside).ino, other)
+  assert.equal(fs.readFileSync(file, 'utf8'), data)
+})
+
+test('报告压缩：切换附件后断点续作，只接纳预登记身份和原摘要', t => {
+  const p = fixture(t), run = p.managed('recover', { active: true })
+  const data = JSON.stringify({ coverage: 'x'.repeat(150000) })
+  const file = p.write(run.relative + '/reports/primary-1-coverage-final.json', data)
+  registerResultBundles(p.root, run.relative, false)
+  finishArtifact(p.root, run.id, { failed: false })
+  if (!localMac) {
+    assert.throws(() => compactReports(p.root), /本机 Mac/)
+    assert.equal(fs.readFileSync(file, 'utf8'), data)
+    return
+  }
+  const rename = fs.renameSync
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to)
+    if (to === file) throw new Error('interrupted')
+  })
+  assert.throws(() => compactReports(p.root), /interrupted/)
+  fault.mock.restore()
+  assert.equal(fs.readFileSync(file, 'utf8'), data)
+  fs.renameSync(file, file + '.original')
+  fs.writeFileSync(file, data)
+  assert.throws(() => compactReports(p.root), /身份或摘要变化/)
+  fs.renameSync(file + '.original', file)
+  compactReports(p.root)
+  assert.deepEqual(planArtifactCleanup(p.root).warnings, [])
 })
 
 test('正式报告的传递引用保护原始日志，损坏登记不能指向真实账本', async t => {
@@ -162,6 +282,56 @@ test('产物维护：每天最多一次、压力可提前触发；过期受管�
   statfs.mock.restore()
 })
 
+test('磁盘压力：只读规划与自动维护选中同一未受保护的开发包，临界值不触发', async t => {
+  const p = fixture(t)
+  const relative = `.local/ios/candidates/${'a'.repeat(40)}/worktree-0.2.0-4-personal/external`
+  const binary = p.write(relative + '/App.app/main')
+  registerArtifact(p.root, relative, { kind: 'candidate', active: false })
+  const index = path.join(p.root, '.local/ios/maintenance/artifacts.json')
+  const original = fs.readFileSync(index)
+  const threshold = JSON.parse(fs.readFileSync(path.join(p.root, 'config/ios-artifacts.json'))).lowSpaceGiB
+  let freeGiB = threshold
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: freeGiB * 1024 ** 2, bsize: 1024 }))
+  const normal = planArtifactCleanup(p.root)
+  assert.deepEqual(normal.selected, [])
+  assert.deepEqual((await maintainArtifacts(p.root)).deleted, [])
+  freeGiB = 15
+  const low = planArtifactCleanup(p.root)
+  assert.ok(fs.existsSync(binary))
+  assert.deepEqual(fs.readFileSync(index), original)
+  const result = await maintainArtifacts(p.root)
+  assert.deepEqual(result.deleted, [relative])
+  assert.equal(fs.existsSync(binary), false)
+  assert.deepEqual(low.selected.map(row => row.path), result.deleted)
+  assert.equal(normal.pressure, false)
+  assert.equal(low.pressure, true)
+  for (const plan of [normal, low]) {
+    assert.equal(plan.rows[0].eligibleUnderPressure, true)
+    assert.equal(plan.rows[0].protected, false)
+    assert.deepEqual(plan.rows[0].protectionReasons, [])
+  }
+})
+
+test('磁盘压力：执行前重新核对空间和新增的安装引用，不执行过期计划', async t => {
+  const p = fixture(t)
+  const relative = `.local/ios/candidates/${'b'.repeat(40)}/worktree-0.2.0-4-personal/current`
+  const binary = p.write(relative + '/App.app/main')
+  registerArtifact(p.root, relative, { kind: 'candidate', active: false })
+  const stat = t.mock.method(fs, 'statfsSync', () => ({ bavail: 15 * 1024 ** 3, bsize: 1 }))
+  const low = planArtifactCleanup(p.root)
+  assert.equal(low.selected.length, 1)
+  stat.mock.restore()
+  assert.deepEqual((await applyArtifactCleanup(p.root, low)).deleted, [])
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: 15 * 1024 ** 3, bsize: 1 }))
+  p.write('.local/ios/maintenance/dev-install-pending.json', JSON.stringify({ build: relative }))
+  assert.deepEqual((await applyArtifactCleanup(p.root, low)).deleted, [])
+  assert.ok(fs.existsSync(binary))
+  const row = planArtifactCleanup(p.root).rows[0]
+  assert.equal(row.protected, true)
+  assert.equal(row.eligibleUnderPressure, false)
+  assert.ok(row.protectionReasons.includes('pending-installation'))
+})
+
 test('失败候选满七天只回收大文件，原失败记录和日志逐字保留，重复维护幂等', async t => {
   const p = fixture(t), source = 'a'.repeat(40)
   const relative = `.local/ios/candidates/${source}/0.2.0-4-personal/.pending-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`
@@ -260,6 +430,114 @@ test('执行时重算到期与容量，不执行预览中的未来删除，也�
   const id = registerArtifact(p.root, cache, { kind: 'cache', active: false })
   p.write('.local/ios/tmp/ai-agent/ios-verification-state.json', JSON.stringify({ compilerPath: cache + '/Build/Products/Capacitor.framework/Modules/metadata.json' }))
   assert.ok(planArtifactCleanup(p.root, { now: Date.now() + 20 * day }).selected.some(r => r.id === id))
+})
+
+test('历史核对只在一次同步分析中共享全量生产输入，页面、驱动和下一轮独立计算', t => {
+  const p = fixture(t)
+  const source = p.write('app/src/main.ts', 'original')
+  const read = fs.readFileSync
+  let reads = 0
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === source) reads++
+    return read(file, ...args)
+  })
+  const full = () => validationInput(p.root, 'production')
+  const first = withValidationAnalysis(p.root, () => {
+    const result = full()
+    assert.equal(full(), result)
+    assert.equal(reads, 1)
+    const page = { files: new Set(), globals: new Map() }
+    assert.notEqual(validationInput(p.root, 'production', '', page), result)
+    assert.notEqual(validationInput(p.root, 'native-driver'), result)
+    return result
+  })
+  reads = 0
+  fs.writeFileSync(source, 'second')
+  assert.throws(() => withValidationAnalysis(p.root, () => {
+    assert.notEqual(full(), first)
+    throw new Error('stop analysis')
+  }), /stop analysis/)
+  fs.writeFileSync(source, 'original')
+  assert.equal(full(), first)
+  assert.equal(reads, 2)
+})
+
+test('独立到期对象共享一次复查，预览后的引用、租约和身份替换仍拦截清理', async t => {
+  const p = fixture(t)
+  const first = p.managed('first'), second = p.managed('second')
+  const held = p.managed('held'), leased = p.managed('leased'), swapped = p.managed('swapped')
+  const plan = planArtifactCleanup(p.root)
+  p.write('.local/ios/deliveries/hold.json', JSON.stringify({ run: held.relative }))
+  leaseArtifact(p.root, leased.relative)
+  fs.renameSync(swapped.directory, swapped.directory + '-original')
+  p.write(swapped.relative + '/keep')
+  const read = fs.readFileSync
+  let scans = 0
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (String(file).endsWith('/deliveries/hold.json')) scans++
+    return read(file, ...args)
+  })
+  const result = await applyArtifactCleanup(p.root, plan)
+  assert.deepEqual(result.deleted, [first.relative, second.relative])
+  assert.deepEqual(result.errors, [])
+  assert.equal(scans, 1)
+  for (const row of [held, leased, swapped]) assert.ok(fs.existsSync(row.directory))
+})
+
+test('批量复查期间登记发生变化，提交退役意图前停止，不覆盖新租约', async t => {
+  const p = fixture(t)
+  const first = p.managed('first'), second = p.managed('second')
+  const plan = planArtifactCleanup(p.root)
+  const read = fs.readFileSync
+  const trigger = p.write('.local/ios/deliveries/trigger.json', '{}')
+  let lease
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === trigger && !lease) lease = leaseArtifact(p.root, second.relative)
+    return read(file, ...args)
+  })
+  const result = await applyArtifactCleanup(p.root, plan)
+  assert.deepEqual(result.deleted, [])
+  assert.match(result.errors[0].error, /登记变化/)
+  assert.equal(result.remaining, 2)
+  assert.deepEqual(planArtifactCleanup(p.root).selected.map(row => row.id), [first.id])
+  assert.ok(fs.existsSync(second.directory))
+  releaseArtifact(p.root, lease)
+})
+
+test('隔离后批次用时耗尽，剩余对象保留退役意图并可续作', async t => {
+  const p = fixture(t)
+  const first = p.managed('first'), second = p.managed('second')
+  const plan = planArtifactCleanup(p.root)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const remove = fs.rmSync
+  t.mock.method(fs, 'rmSync', (file, ...args) => {
+    if (String(file).endsWith('.gc-retiring-' + first.id)) now += 10001
+    return remove(file, ...args)
+  })
+  const result = await applyArtifactCleanup(p.root, plan)
+  assert.deepEqual(result.deleted, [first.relative])
+  assert.equal(result.remaining, 1)
+  const retry = planArtifactCleanup(p.root)
+  assert.deepEqual(retry.selected.map(row => row.state), ['retiring'])
+  assert.deepEqual((await applyArtifactCleanup(p.root, retry)).deleted, [second.relative])
+})
+
+test('批量隔离后单项删除失败，仅续作未完成对象，其他项正常登记', async t => {
+  const p = fixture(t)
+  const first = p.managed('first'), second = p.managed('second')
+  const remove = fs.rmSync
+  const failure = t.mock.method(fs, 'rmSync', (file, ...args) => {
+    if (String(file).endsWith('.gc-retiring-' + first.id)) throw new Error('interrupted')
+    return remove(file, ...args)
+  })
+  const result = await applyArtifactCleanup(p.root, planArtifactCleanup(p.root))
+  assert.deepEqual(result.deleted, [second.relative])
+  assert.deepEqual(result.errors, [{ path: first.relative, error: 'interrupted' }])
+  failure.mock.restore()
+  const retry = planArtifactCleanup(p.root)
+  assert.deepEqual(retry.selected.map(row => row.state), ['retiring'])
+  assert.deepEqual((await applyArtifactCleanup(p.root, retry)).deleted, [first.relative])
 })
 
 test('有界清理未完成保留进度，普通命令不反复扫描，显式 gc 可继续', async t => {
@@ -415,15 +693,44 @@ test('真实 release accept 入口先保护当前过期候选，即使后续参�
   assert.equal(JSON.parse(fs.readFileSync(indexFile)).records[0].state, 'ready')
 })
 
-test('无关轻量检查不续租闲置构建缓存，真实 CLI 不调度全图维护且仍可完成检查', t => {
-  const p = fixture(t)
+function prepareAppCommand(p) {
   fs.rmSync(path.dirname(p.lock), { recursive: true })
-  hashableProject(p)
   for (const file of ['scripts/lib', 'scripts/ios-app.mjs', 'app/native-tests/scenarios.json']) {
     const target = path.join(p.root, file)
     fs.mkdirSync(path.dirname(target), { recursive: true })
     fs.cpSync(new URL('../../' + file, import.meta.url), target, { recursive: true })
   }
+}
+
+test('磁盘压力：真实 plan 命令按项目阈值报告风险与保护原因，不写登记或触发回收', t => {
+  const p = fixture(t)
+  prepareAppCommand(p)
+  const policy = JSON.parse(fs.readFileSync(path.join(p.root, 'config/ios-artifacts.json')))
+  p.write('config/ios-artifacts.json', JSON.stringify({ ...policy, lowSpaceGiB: 30 }))
+  p.write('space.mjs', "import fs from 'node:fs'\nfs.statfsSync = () => ({ bavail: 25 * 1024 ** 3, bsize: 1 })")
+  const base = `.local/ios/candidates/${'a'.repeat(40)}/worktree-0.2.0-4-personal/`
+  for (const name of ['external', 'leased']) {
+    p.write(base + name + '/App.app/main')
+    registerArtifact(p.root, base + name, { kind: 'candidate', active: name === 'leased' })
+  }
+  const index = path.join(p.root, '.local/ios/maintenance/artifacts.json')
+  const original = fs.readFileSync(index)
+  const run = spawnSync(process.execPath, ['--import', './space.mjs', 'scripts/ios-app.mjs', 'artifacts', 'plan'],
+    { cwd: p.root, encoding: 'utf8', timeout: 15000 })
+  assert.equal(run.status, 0, run.stderr)
+  const plan = JSON.parse(run.stdout)
+  assert.equal(plan.pressure, true)
+  assert.deepEqual(plan.selected.map(row => row.path), [base + 'external'])
+  assert.deepEqual(plan.rows.find(row => row.path === base + 'leased').protectionReasons, ['active'])
+  assert.deepEqual(fs.readFileSync(index), original)
+  assert.equal(fs.existsSync(path.join(p.root, '.local/ios/maintenance/last-cleanup.json')), false)
+  assert.ok(fs.existsSync(path.join(p.root, base + 'external/App.app/main')))
+})
+
+test('无关轻量检查不续租闲置构建缓存，真实 CLI 不调度全图维护且仍可完成检查', t => {
+  const p = fixture(t)
+  hashableProject(p)
+  prepareAppCommand(p)
   p.write('package.json', '{"type":"module"}')
   p.write('app/package.json', '{"type":"module"}')
   p.write('scripts/verify-ios-resources.mjs', 'console.log("CONTROLLED_RESOURCE_CHECK")')

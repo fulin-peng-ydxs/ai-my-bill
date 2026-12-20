@@ -100,7 +100,8 @@ export async function initializeHistoricalArtifacts(root, inventory, options = {
   if (inventory.entries.some(entry => JSON.stringify(byPath.get(entry.path)) !== JSON.stringify(entry)))
     throw new Error('历史对象或占用状态变化，请重新盘点。')
   adoptHistoricalArtifacts(root, inventory.entries)
-  const plan = planArtifactCleanup(root)
+  // 首次纳管沿用常规回收范围，不因磁盘压力扩大本次初始化删除集合。
+  const plan = planArtifactCleanup(root, { pressure: false })
   if (options.catalogOnly) return { initialized: inventory.entries.length, selected: plan.selected,
     retained: current.retained, warnings: plan.warnings, catalogOnly: true }
   const result = await applyArtifactCleanup(root, plan, options)

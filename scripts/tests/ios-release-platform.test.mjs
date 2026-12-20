@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { generateKeyPairSync } from 'node:crypto'
 import { installDevelopmentBuild, installReviewCandidate, readInstallation, recordManualAcceptance } from '../lib/ios-manual-acceptance.mjs'
-import { planArtifactCleanup } from '../lib/ios-artifacts.mjs'
+import { maintainArtifacts, planArtifactCleanup } from '../lib/ios-artifacts.mjs'
 import { assertBuildNotReused, verifyDevelopmentBuild, verifyReleaseArchive } from '../lib/ios-release.mjs'
 import { buildRelease } from '../lib/ios-release-build.mjs'
 import { fixtureGit, releaseEnvironmentFixture } from './fixtures/ios-release.mjs'
@@ -114,7 +114,22 @@ test('开发安装签发独立回执，保护当前和未完成安装的包，�
   }), /locked/)
   assert.equal(fs.readFileSync(installed, 'utf8'), original)
   assert.equal(fs.existsSync(path.join(p.root, '.local/ios/acceptance')), false)
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: 15 * 1024 ** 3, bsize: 1 }))
   const plan = planArtifactCleanup(p.root, { now: Date.now() + 30 * 86400000 })
-  for (const target of [directory, next])
-    assert.equal(plan.rows.find(row => row.path === path.relative(p.root, target))?.protected, true)
+  assert.equal(plan.pressure, true)
+  for (const [target, reason] of [[directory, 'installation-record'], [next, 'pending-installation']]) {
+    const row = plan.rows.find(row => row.path === path.relative(p.root, target))
+    assert.equal(row.protected, true)
+    assert.ok(row.protectionReasons.includes(reason))
+    assert.equal(row.eligibleUnderPressure, false)
+    assert.ok(!plan.selected.includes(row))
+  }
+  const lock = path.join(p.root, '.local/ios/tmp/ai-agent/ios-command.lock')
+  fs.mkdirSync(lock, { recursive: true })
+  fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid: process.pid }))
+  const result = await maintainArtifacts(p.root, { force: true })
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.deleted, [])
+  for (const target of [directory, next]) verifyDevelopmentBuild(target)
+  assert.equal(fs.readFileSync(installed, 'utf8'), original)
 })
