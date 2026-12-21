@@ -169,8 +169,7 @@ final class DictionaryTouchTests: XCTestCase {
         // 已绘制时不追加触摸，保留既有就绪窗口与 60 秒单例总预算。
         if visualText("记一笔") == nil { activateWebContent() }
         appears("记一笔", timeout: 20)
-        // 优先复用可触摸的原生导航控件，仅 AX 尚未暴露控件时由既有点按器回退截图。
-        // 避免单独 OCR 漏识别导航文字，仍执行原生点按并保留原空闲等待。
+        // 来回导航均定位屏内可点按的底栏链接，避免 OCR 漏识别小字号标签。
         tap("明细")
         let notice = app.staticTexts["到期清理已延期：尚无时钟观测基线。"]
         let closeNotice = app.buttons["关闭提示"]
@@ -191,6 +190,9 @@ final class DictionaryTouchTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3), "搜索输入的原生键盘尚未就绪")
         completeKeyboardIntroductionIfPresent()
+        // UIKit 可先暴露辅助栏，再发布按键。等到第一个真实按键出现，仍须核对完整键盘。
+        let firstKey = keyboard.keys.firstMatch
+        XCTAssertTrue(firstKey.exists || firstKey.waitForExistence(timeout: 3), "搜索键盘按键尚未就绪")
         XCTAssertGreaterThan(keyboard.keys.count, 0, "仅输入辅助栏不能作为完整键盘就绪")
         XCTAssertTrue(field.waitForExistence(timeout: 3), "键盘就绪后搜索控件仍不可读取")
         // 前置只负责输入会话，输入/退格/Unicode/防抖由对应业务用例验证，避免重复提交搜索。
@@ -200,17 +202,25 @@ final class DictionaryTouchTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 3), .completed, "键盘准备改变了搜索：\(String(describing: field.value))")
         dismissNavigationSearchKeyboard()
-        tapVisibleText("记一笔")
+        tap("记一笔")
         print("DEBUG_NATIVE_KEYBOARD_READY")
     }
 
     private func completeKeyboardIntroductionIfPresent() {
-        // iOS 首次键盘可能覆盖滑行输入引导；底层 keys 仍存在，不能据此当作可操作键盘。
-        // 仅处理本轮录像确认的系统引导，不泛化点击任意 Continue 或处理业务弹窗。
-        if visualText("Speed up your typing", containing: true) != nil {
+        // 引导层下仍可能存在按键。只处理已确认的滑行输入引导，不能单凭 Continue 点按。
+        let introduction = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Speed up your typing")).firstMatch
+        let continueButton = app.buttons["Continue"]
+        if introduction.exists && continueButton.exists && continueButton.isHittable {
+            continueButton.tap()
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !introduction.exists }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
+            return
+        }
+        // 冷启动时 UIKit 可能尚未暴露引导控件，保留同一文案的画面核验。
+        if introduction.exists || visualText("Speed up your typing", containing: true) != nil {
             tapVisibleText("Continue")
             let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                self.visualText("Speed up your typing", containing: true) == nil
+                !introduction.exists && self.visualText("Speed up your typing", containing: true) == nil
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
         }
@@ -264,16 +274,7 @@ final class DictionaryTouchTests: XCTestCase {
             search.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(app.keyboards.firstMatch.exists || app.keyboards.firstMatch.waitForExistence(timeout: 3))
             if orientation == .portrait {
-                // 系统引导优先读原生 UIKit 文本/按钮；没有引导时不做整屏 OCR。
-                let introduction = app.staticTexts.matching(NSPredicate(format:"label CONTAINS[c] %@","Speed up your typing")).firstMatch
-                let continueButton = app.buttons["Continue"]
-                if introduction.exists && continueButton.exists {
-                    continueButton.tap()
-                    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !introduction.exists }, object: nil)
-                    XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
-                } else if introduction.exists || continueButton.exists {
-                    completeKeyboardIntroductionIfPresent()
-                }
+                completeKeyboardIntroductionIfPresent()
             }
             XCTAssertGreaterThan(app.keyboards.firstMatch.keys.count, 0)
             if orientation == .portrait {
