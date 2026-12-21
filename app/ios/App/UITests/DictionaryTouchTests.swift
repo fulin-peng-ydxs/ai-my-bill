@@ -201,6 +201,8 @@ final class DictionaryTouchTests: XCTestCase {
             return value.isEmpty || value == field.placeholderValue
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 3), .completed, "键盘准备改变了搜索：\(String(describing: field.value))")
+        // 冷启动时滑行输入引导可能晚于按键树出现，收起前再核对一次，不重复聚焦或输入。
+        completeKeyboardIntroductionIfPresent()
         dismissNavigationSearchKeyboard()
         tap("记一笔")
         print("DEBUG_NATIVE_KEYBOARD_READY")
@@ -216,14 +218,43 @@ final class DictionaryTouchTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
             return
         }
-        // 冷启动时 UIKit 可能尚未暴露引导控件，保留同一文案的画面核验。
-        if introduction.exists || visualText("Speed up your typing", containing: true) != nil {
-            tapVisibleText("Continue")
-            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                !introduction.exists && self.visualText("Speed up your typing", containing: true) == nil
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
+        // 引导可能不属于 App 的无障碍树。只点同一画面内、位于引导文案下方的按钮。
+        let prompt = keyboardIntroductionOnScreen()
+        guard prompt.visible || introduction.exists else { return }
+        guard let button = prompt.button else {
+            XCTFail("滑行输入引导缺少可确认的继续按钮")
+            return
         }
+        app.coordinate(withNormalizedOffset: CGVector(dx: button.midX, dy: 1 - button.midY)).tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !introduction.exists && !self.keyboardIntroductionOnScreen().visible
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
+    }
+
+    private func keyboardIntroductionOnScreen() -> (visible: Bool, button: CGRect?) {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else {
+            XCTFail("无法读取键盘画面")
+            return (false, nil)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        do {
+            try VNImageRequestHandler(cgImage: image).perform([request])
+        } catch {
+            XCTFail("无法核对滑行输入引导：\(error)")
+            return (false, nil)
+        }
+        let lines = (request.results ?? []).filter { $0.boundingBox.maxY < 0.5 }
+        guard let title = lines.first(where: {
+            $0.topCandidates(1).first?.string.contains("Speed up your typing") == true
+        }) else { return (false, nil) }
+        let button = lines.first {
+            $0.topCandidates(1).first?.string == "Continue" && $0.boundingBox.maxY < title.boundingBox.minY
+        }
+        return (true, button?.boundingBox)
     }
 
     private func dismissNavigationSearchKeyboard() {
