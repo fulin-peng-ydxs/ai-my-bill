@@ -66,3 +66,19 @@ server/target/
 target/
 # AI 验证截图目录（任意含 screenshot(s) 的目录名，如 screenshots/、page-test-screenshots/）
 **/*screenshot*/
+
+# 仅保留原已入库的初始开发截图，新增截图仍忽略
+!/agent-works/development-process/initial-development/screenshot/
+/agent-works/development-process/initial-development/screenshot/*
+!/agent-works/development-process/initial-development/screenshot/mobile-toast-above-nav.jpg
+!/agent-works/development-process/initial-development/screenshot/t10-entry.jpg
+!/agent-works/development-process/initial-development/screenshot/t10-income-restored.jpg
+!/agent-works/development-process/initial-development/screenshot/t10-profile-dark.jpg
+!/agent-works/development-process/initial-development/screenshot/t18-ledger-export-desktop.png
+!/agent-works/development-process/initial-development/screenshot/t18-profile-export-desktop.png
+!/agent-works/development-process/initial-development/screenshot/t18-profile-export-mobile.png
+!/agent-works/development-process/initial-development/screenshot/t7-actions-no-deletion.jpg
+!/agent-works/development-process/initial-development/screenshot/t7-admin-no-deletion.jpg
+!/agent-works/development-process/initial-development/screenshot/t9-default-created-toast.jpg
+!/agent-works/development-process/initial-development/screenshot/t9-product-merge-confirm.jpg
+!/agent-works/development-process/initial-development/screenshot/user-admin-permission.jpg

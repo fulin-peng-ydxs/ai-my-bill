@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createPinia } from 'pinia'
 import { createApp, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,9 +7,9 @@ import type { DictionaryPage } from '../../../api/dictionaries'
 import DictionaryDetailView from './DictionaryDetailView.vue'
 import { LocalError } from '../../../domain/localError'
 
-const { list } = vi.hoisted(() => ({ list: vi.fn() }))
+const { list, remove } = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn() }))
 vi.mock('../../../api/dictionaries', async original => ({
-  ...await original<typeof import('../../../api/dictionaries')>(), listDictionaryItems: list,
+  ...await original<typeof import('../../../api/dictionaries')>(), listDictionaryItems: list, deleteDictionaryItem: remove,
 }))
 
 function page(index: number, total: number, name = '保留项'): DictionaryPage {
@@ -28,7 +29,7 @@ async function mountLastPage() {
   ] })
   await router.push('/me/dictionaries/product')
   const host = document.createElement('div'); document.body.append(host)
-  const app = createApp({ render: () => h(RouterView) }).use(router)
+  const app = createApp({ render: () => h(RouterView) }).use(createPinia()).use(router)
   cleanup = () => { app.unmount(); host.remove() }
   app.mount(host); await settle()
   const click = (label: string) => {
@@ -42,6 +43,27 @@ async function mountLastPage() {
 }
 
 describe('字典管理末页收敛', () => {
+  it('停用无引用项确认后才删除，删除末项回上一页', async () => {
+    const { host, click } = await mountLastPage()
+    const inactive = page(1, 21)
+    inactive.items[0].status = 'INACTIVE'
+    list.mockResolvedValueOnce(inactive)
+    click('刷新商品'); await settle()
+    // jsdom 没有原生模态层，仅在本用例补齐 dialog 的开关。
+    for (const dialog of host.querySelectorAll('dialog')) {
+      dialog.showModal = () => { dialog.open = true }
+      dialog.close = () => { dialog.open = false }
+    }
+    click('管理保留项'); await settle()
+    click('删除'); await settle()
+    expect(remove).not.toHaveBeenCalled()
+    expect(host.querySelector('#dictionary-delete-confirm')?.textContent).toContain('无法撤销')
+    list.mockImplementation(async (_t, _q, _s, _signal, index) => page(index, 20, '上一页'))
+    click('确认删除'); await settle()
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('上一页')
+  })
+
   it('总数减少后补读有效页，保留原列表和可继续操作的页码', async () => {
     const { host, click } = await mountLastPage()
     list.mockImplementation(async (_t, _q, _s, _signal, index) => page(index, 20))

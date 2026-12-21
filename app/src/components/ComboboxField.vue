@@ -65,6 +65,7 @@ onDeactivated(() => { close(false); searching.value = false; media?.removeEventL
 onBeforeUnmount(() => { cancelBlur(); media?.removeEventListener('change', syncMode) })
 
 function toggle(): void {
+  if (props.disabled) return
   if (props.open) close(true)
   else { restoreOnClose = true; emit('open', false) }
 }
@@ -83,7 +84,7 @@ function startSearch(): void {
   emit('open', true)
 }
 function openInput(): void {
-  if (!restoringFocus) { restoreOnClose = true; emit('open', true) }
+  if (!props.disabled && !restoringFocus) { restoreOnClose = true; emit('open', true) }
 }
 function scheduleSearchClose(requireBlur: boolean): void {
   cancelBlur()
@@ -231,7 +232,7 @@ watch(() => props.disabled, (disabled) => { if (disabled) close(false) })
         class="text-action dropdown-clear"
         :disabled="disabled || clearDisabled"
         aria-label="清除选择"
-        @click="emit('clear')"
+        @click="!disabled && !clearDisabled && emit('clear')"
       >
         清除
       </button>

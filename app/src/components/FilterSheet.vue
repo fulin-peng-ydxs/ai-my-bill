@@ -6,6 +6,7 @@ withDefaults(defineProps<{
   open: boolean
   title?: string
   busy?: boolean
+  canApply: boolean
   applyLabel?: string
 }>(), {
   title: '筛选',
@@ -23,6 +24,7 @@ defineEmits<{
   <AppDrawer
     :id="id"
     :open="open"
+    :busy="busy"
     :title="title"
     hide-footer-on-keyboard
     description="调整中的条件只有在应用后才会更新页面结果。"
@@ -31,7 +33,7 @@ defineEmits<{
     <form
       :id="`${id}-form`"
       class="filter-form"
-      @submit.prevent="$emit('apply')"
+      @submit.prevent="open && !busy && canApply && $emit('apply')"
     >
       <slot />
     </form>
@@ -48,7 +50,7 @@ defineEmits<{
         type="submit"
         class="primary-button"
         :form="`${id}-form`"
-        :disabled="busy"
+        :disabled="busy || !canApply"
       >
         {{ busy ? '正在应用…' : applyLabel }}
       </button>

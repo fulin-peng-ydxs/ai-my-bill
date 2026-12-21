@@ -2,7 +2,7 @@
 import { useId } from 'vue'
 import MoneyValue from './MoneyValue.vue'
 
-defineProps<{ title: string, amount: string, description: string, tone: 'expense' | 'income', undoing: boolean }>()
+defineProps<{ title: string, amount: string, description: string, tone: 'expense' | 'income', disabled?: boolean, undoing: boolean }>()
 defineEmits<{ undo: [] }>()
 const titleId = useId()
 </script>
@@ -30,7 +30,7 @@ const titleId = useId()
       <button
         type="button"
         class="text-action"
-        :disabled="undoing"
+        :disabled="undoing || disabled"
         @click="$emit('undo')"
       >
         {{ undoing ? '撤销中…' : '撤销' }}

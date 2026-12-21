@@ -84,7 +84,7 @@ const groups = computed(() => {
         type="button"
         class="secondary-button"
         :disabled="loadingMore"
-        @click="emit('more')"
+        @click="!loadingMore && emit('more')"
       >
         {{ loadingVisible ? '正在加载…' : '加载更多' }}
       </button>

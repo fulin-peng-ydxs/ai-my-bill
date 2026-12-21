@@ -19,12 +19,19 @@ const stamp = row => Number.isSafeInteger(row.startedAt) && row.startedAt > 0 &&
 const digest = value => /^[a-f0-9]{64}$/.test(value ?? '')
 
 function installed(root) {
-  const file = installedIndex(root), index = fs.existsSync(file) ? read(file) : { schema: 1, records: [] }
-  if (index.schema !== 1 || !Array.isArray(index.records) || index.records.length > 10000 ||
-      new Set(index.records.map(key)).size !== index.records.length || index.records.some(row =>
-        !/^[a-fA-F0-9-]{20,64}$/.test(row.deviceId ?? '') || row.appId !== 'com.mybill.offline' ||
-        !digest(row.artifactHash) || !stamp(row))) throw new Error('已安装 App 登记无效，保留续签包。')
+  const file = installedIndex(root)
+  if (!fs.existsSync(file)) return { schema: 1, records: [] }
+  const index = read(file)
+  assertInstalledIndex(index)
   return index
+}
+
+function assertInstalledIndex(index) {
+  if (index?.schema !== 1 || !Array.isArray(index.records) || !index.records.length || index.records.length > 10000 ||
+      index.records.some(row => !row) || new Set(index.records.map(key)).size !== index.records.length ||
+      index.records.some(row =>
+        !/^[a-fA-F0-9-]{20,64}$/.test(row.deviceId ?? '') || row.appId !== 'com.mybill.offline' ||
+        !digest(row.artifactHash) || !stamp(row))) throw new Error('已安装 App 登记无效。')
 }
 
 /** Only a completed real install/readiness producer calls this; replaying old closeout never moves the phone backwards. */
@@ -163,11 +170,13 @@ function verifyInstallationEvent(root, event) {
     const found = facts(directory, manifest)
     if (Object.keys(identity(found)).some(field => event[field] !== found[field]))
       throw new Error('替代续签安装登记与原件不一致。')
-  } else if (event.kind === 'candidate') {
-    if (!/^\.local\/ios\/acceptance\/install-[A-Za-z0-9]+\/installation\.json$/.test(event.proof?.file ?? ''))
+  } else if (event.kind === 'candidate' || event.kind === 'worktree') {
+    const development = event.kind === 'worktree'
+    const proofPath = development ? /^\.local\/ios\/maintenance\/dev-install-[A-Za-z0-9]+\/installation\.json$/ : /^\.local\/ios\/acceptance\/install-[A-Za-z0-9]+\/installation\.json$/
+    if (!proofPath.test(event.proof?.file ?? ''))
       throw new Error('当前候选安装缺少受管原件。')
     const file = path.join(root, event.proof.file), receipt = read(file), payload = receipt.payload
-    if (sha(fs.readFileSync(file)) !== event.proof.sha256 || payload?.status !== 'launched' ||
+    if (sha(fs.readFileSync(file)) !== event.proof.sha256 || payload?.status !== (development ? 'development-launched' : 'launched') ||
         payload.artifactHash !== event.artifactHash || payload.deviceHash !== sha(event.deviceId) ||
         payload.startedAt !== event.startedAt || payload.completedAt !== event.confirmedAt ||
         !verify(null, Buffer.from(JSON.stringify(payload)), createPublicKey(event.proof.publicKey), Buffer.from(receipt.signature ?? '', 'base64')))
@@ -176,15 +185,47 @@ function verifyInstallationEvent(root, event) {
   return event
 }
 
+// 当前设备登记和历史替代证明的生命周期不同。只对当前开发安装要求包目录仍与回执匹配。
+export function assertCurrentInstallations(root, index) {
+  assertInstalledIndex(index)
+  for (const event of index.records) assertCurrentInstallation(root, event)
+}
+
+function assertCurrentInstallation(root, event) {
+  if (event.kind === 'renewal') {
+    if (!archivePattern.test(event.archive ?? '')) throw new Error('续签安装路径无效。')
+    return
+  }
+  verifyInstallationEvent(root, event)
+  if (event.kind !== 'worktree') return
+  const directory = developmentDirectory(root, event.build)
+  const manifest = read(path.join(directory, 'release.json'))
+  const candidate = read(path.join(directory, 'candidate.json'))
+  if (manifest.stage !== 'worktree' || manifest.artifactId !== path.basename(directory) ||
+      manifest.artifactHash !== event.artifactHash || candidate.artifactHash !== event.artifactHash ||
+      candidate.deviceId !== event.deviceId || candidate.appId !== event.appId || candidate.workingTree !== true)
+    throw new Error('开发安装与制品清单不匹配。')
+}
+
+export function developmentDirectory(root, build) {
+  if (typeof build !== 'string' ||
+      !/^\.local\/ios\/candidates\/[a-f0-9]{40}\/worktree-[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*-(?:personal|development|ad-hoc)\/[A-Za-z0-9-]+$/.test(build))
+    throw new Error('开发安装缺少有效的包路径。')
+  const directory = path.join(root, build)
+  if (!fs.existsSync(directory) || fs.realpathSync(directory) !== directory || !fs.lstatSync(directory).isDirectory())
+    throw new Error('开发安装包目录缺失或含链接。')
+  return directory
+}
+
 function installedEvents(root, checks) {
   return installed(root).records.map(event => {
+    assertCurrentInstallation(root, event)
     if (event.kind === 'renewal') {
       const item = checks.find(item => item.row.archive === event.archive)
       if (!item || Object.keys(identity(item.checked)).some(field => event[field] !== item.checked[field]))
         throw new Error('当前续签安装登记与原件不一致。')
       return renewalEvent(root, item.row, item.checked)
     }
-    verifyInstallationEvent(root, event)
     return { kind: event.kind, ...identity(event), proof: event.proof }
   })
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { useFeedback } from '../composables/useFeedback'
 import AppLoadingHint from '../components/AppLoadingHint.vue'
-import { formatCny } from '../domain/money'
+import { decimalToScaledInteger, formatCny } from '../domain/money'
 import { formatLedgerCounterparty } from '../domain/ledgerFormatting'
 import { pageScrollTop, scrollPageTo } from '../composables/pageScroll'
 import { usePageActivity } from '../composables/usePageActivity'
@@ -20,6 +21,7 @@ import DictionaryFilterPicker from '../components/DictionaryFilterPicker.vue'
 import { useDictionaryFilterLabels } from '../composables/useDictionaryFilterLabels'
 import PageWorkspace from '../components/PageWorkspace.vue'
 import PageHeading from '../components/PageHeading.vue'
+import { useFilterActions } from '../composables/useFilterActions'
 import { hasFilterChanges } from '../domain/filterChanges'
 import AppliedFilterBar, { type AppliedFilterSummary } from '../components/AppliedFilterBar.vue'
 import AppDialog from '../components/AppDialog.vue'
@@ -28,7 +30,7 @@ import AppAsyncRegion from '../components/AppAsyncRegion.vue'
 import AppToast from '../components/AppToast.vue'
 import DataExportAction from '../components/DataExportAction.vue'
 import FilterSheet from '../components/FilterSheet.vue'
-import DateTimeControl from '../components/DateTimeControl.vue'
+import FilterDateRange from '../components/FilterDateRange.vue'
 import ExpenseEntryForm from '../components/ExpenseEntryForm.vue'
 import ExpenseAdjustmentDetail from '../components/ExpenseAdjustmentDetail.vue'
 import ExpenseAdjustmentForm from '../components/ExpenseAdjustmentForm.vue'
@@ -65,14 +67,12 @@ const filters = ref<LedgerFilters>({ query: '', type: 'ALL', lifecycle: 'ACTIVE'
 const draft = ref<LedgerFilters>({ ...filters.value })
 const filterOpen = ref(false)
 const focusedFilter = ref<'range' | 'type' | 'fundingChannelId'>()
-const rangeError = ref('')
+const { canApply, dateErrors, touchDate } = useFilterActions(filterOpen, draft, filters)
 const contextItem = ref<LedgerItem>()
 const contextOpen = ref(false)
 const contextBusy = ref(false)
 const contextRefreshing = ref(false)
-const toastOpen = ref(false)
-const toastMessage = ref('')
-const toastKind = ref<'success' | 'error'>('success')
+const { toastOpen, toastMessage, toastKind, notificationKey, notify } = useFeedback()
 const editOpen = ref(false)
 const editBusy = ref(false)
 const editTarget = ref<LedgerItem>()
@@ -107,7 +107,6 @@ const filterTitle = computed(() => focusedFilter.value
 function openFilters(key?: string): void {
   focusedFilter.value = key as typeof focusedFilter.value
   draft.value = { ...filters.value }
-  rangeError.value = ''
   filterOpen.value = true
 }
 function showFilter(key: NonNullable<typeof focusedFilter.value>): boolean {
@@ -120,9 +119,7 @@ const exportRequest = computed(() => ({ scope: 'CURRENT_FILTERS' as const, ...fi
 
 function showExportNotice(message: string, kind: 'success' | 'error'): void {
   pendingUndo.value = undefined
-  toastMessage.value = message
-  toastKind.value = kind
-  toastOpen.value = true
+  notify(message, kind)
 }
 
 watch([() => route.fullPath, () => preferences.status], async () => {
@@ -153,18 +150,14 @@ function updateLifecycle(value: string): void {
 }
 
 function clearFilters(): void {
-  if (!isCurrentLedgerPage()) return
+  if (!isCurrentLedgerPage() || (!hasFilters.value && !drill.value)) return
   ledgerSearch.value?.cancelPending()
   searchText.value = ''
   void router.replace({ name: 'bill-details', query: ledgerRouteQuery(clearedLedgerFilters(defaultRange.value, filters.value.lifecycle)) })
 }
 
 function applyFilters(): void {
-  if (draft.value.range === 'CUSTOM' && (!draft.value.startDate || !draft.value.endDate || draft.value.endDate < draft.value.startDate)) {
-    rangeError.value = '请选择完整日期，且结束日期不能早于开始日期。'
-    return
-  }
-  rangeError.value = ''
+  if (!canApply.value) return
   filterOpen.value = false
   navigate({ ...draft.value, query: filters.value.query })
 }
@@ -172,7 +165,6 @@ function applyFilters(): void {
 function setDraftRange(value: LedgerDateRange): void {
   draft.value = { ...draft.value, range: value,
     ...(value === 'CUSTOM' ? {} : { startDate: undefined, endDate: undefined }) }
-  rangeError.value = ''
 }
 
 function openContext(item: LedgerItem): void {
@@ -180,6 +172,11 @@ function openContext(item: LedgerItem): void {
   contextOpen.value = true
 }
 
+const canAdjust = computed(() => {
+  const item = contextItem.value
+  return item?.entryType === 'EXPENSE' && item.lifecycleStatus === 'ACTIVE' &&
+    decimalToScaledInteger(item.amount, 2) > decimalToScaledInteger(item.effectiveAdjustmentAmount ?? '0', 2)
+})
 const contextActions = computed(() => {
   if (!contextItem.value) return []
   if (contextItem.value.lifecycleStatus === 'TRASHED') return [
@@ -192,7 +189,7 @@ const contextActions = computed(() => {
   ]
   return [
     { key: 'daily', label: contextBusy.value ? '正在保存…' : `保存为日常${contextItem.value.entryType === 'EXPENSE' ? '支出' : '收入'}`, disabled: contextBusy.value },
-    ...(contextItem.value.entryType === 'EXPENSE' ? [{ key: 'adjust', label: '记录退款/报销' }] : []),
+    ...(contextItem.value.entryType === 'EXPENSE' ? [{ key: 'adjust', label: canAdjust.value ? '记录退款/报销' : '已无可调整金额', disabled: !canAdjust.value }] : []),
     { key: 'trash', label: '移入回收站', danger: true },
   ]
 })
@@ -237,7 +234,7 @@ async function requestAdjustmentOpen(value: boolean): Promise<void> {
 async function adjustmentSaved(): Promise<void> {
   adjustmentOpen.value = false
   pendingUndo.value = undefined
-  toastKind.value = 'success'; toastMessage.value = '退款/报销调整已保存，原支出净额已更新。'; toastOpen.value = true
+  notify('退款/报销调整已保存，原支出净额已更新。')
   contextRefreshing.value = true
   try {
     await list.refresh()
@@ -247,18 +244,18 @@ async function adjustmentSaved(): Promise<void> {
 
 async function confirmRevoke(): Promise<void> {
   const detail = adjustmentRequest.data.value
-  if (!detail || revoking.value) return
+  if (!revokeConfirmOpen.value || detail?.status !== 'EFFECTIVE' || revoking.value) return
   revoking.value = true
   try {
     const request = { id: detail.id, version: detail.version }
     adjustmentRequest.data.value = await revokeExpenseAdjustment(detail.id, detail.version, revokeAttempt.keyFor(request))
     revokeAttempt.reset(); revokeConfirmOpen.value = false
     pendingUndo.value = undefined
-    toastKind.value = 'success'; toastMessage.value = '调整已撤销，原支出净额已恢复。'; toastOpen.value = true
+    notify('调整已撤销，原支出净额已恢复。')
     await list.refresh()
     refreshOverlayItems()
   } catch (cause) {
-    toastKind.value = 'error'; toastMessage.value = cause instanceof Error ? cause.message : '撤销调整失败，请重试。'; toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '撤销调整失败，请重试。', 'error')
   } finally { revoking.value = false }
 }
 
@@ -277,15 +274,14 @@ function manageDetail(source: 'edit' | 'trash' | 'adjustment'): void {
 async function editSaved(value: ExpenseResponse | IncomeResponse): Promise<void> {
   editOpen.value = false
   pendingUndo.value = undefined
-  toastKind.value = 'success'
-  toastMessage.value = `${'productName' in value ? '支出' : '收入'}修改已保存。`
-  toastOpen.value = true
+  notify(`${'productName' in value ? '支出' : '收入'}修改已保存。`)
   await list.refresh()
 }
 
 async function contextAction(key: string): Promise<void> {
-  if (!contextItem.value || contextBusy.value || contextRefreshing.value) return
-  if (key === 'adjust' && contextItem.value.entryType === 'EXPENSE') {
+  if (!contextOpen.value || !contextItem.value || contextBusy.value || contextRefreshing.value ||
+      lifecycleBusyId.value || !contextActions.value.some(action => action.key === key)) return
+  if (key === 'adjust' && canAdjust.value) {
     openAdjustmentForm(contextItem.value); return
   }
   if (key === 'detail' && contextItem.value.entryType === 'ADJUSTMENT') {
@@ -309,15 +305,11 @@ async function contextAction(key: string): Promise<void> {
   try {
     await upsertDailyTemplateFromLedger(item.id)
     pendingUndo.value = undefined
-    toastMessage.value = `“${item.title}”已保存为日常${item.entryType === 'EXPENSE' ? '支出' : '收入'}`
-    toastKind.value = 'success'
+    notify(`“${item.title}”已保存为日常${item.entryType === 'EXPENSE' ? '支出' : '收入'}`)
     if (contextItem.value?.id === item.id) contextOpen.value = false
-    toastOpen.value = true
   } catch (cause) {
     pendingUndo.value = undefined
-    toastMessage.value = cause instanceof Error ? cause.message : '保存为日常失败，请重试。'
-    toastKind.value = 'error'
-    toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '保存为日常失败，请重试。', 'error')
   } finally {
     contextBusy.value = false
   }
@@ -334,16 +326,14 @@ async function runLifecycle(item: Pick<LedgerItem, 'id' | 'entryType' | 'version
     closeRecordOverlays(item.id)
     if (action === 'trash' && result) {
       pendingUndo.value = result
-      toastMessage.value = '账目已移入回收站，相关统计已更新。'
+      notify('账目已移入回收站，相关统计已更新。')
     } else {
       pendingUndo.value = undefined
-      toastMessage.value = '账目已恢复，相关调整与统计已更新。'
+      notify('账目已恢复，相关调整与统计已更新。')
     }
-    toastKind.value = 'success'; toastOpen.value = true
     await list.refresh()
   } catch (cause) {
-    toastMessage.value = cause instanceof Error ? cause.message : '账目状态更新失败，请重试。'
-    toastKind.value = 'error'; toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '账目状态更新失败，请重试。', 'error')
   } finally { lifecycleBusyId.value = '' }
 }
 
@@ -355,7 +345,7 @@ async function undoTrash(): Promise<void> {
 
 async function confirmPurge(): Promise<void> {
   const item = purgeTarget.value
-  if (!item || lifecycleBusyId.value) return
+  if (!purgeConfirmOpen.value || !item || lifecycleBusyId.value) return
   lifecycleBusyId.value = item.id
   try {
     const request = { id: item.id, entryType: item.entryType, version: item.version, action: 'purge' }
@@ -363,10 +353,10 @@ async function confirmPurge(): Promise<void> {
     lifecycleAttempt.reset(); purgeConfirmOpen.value = false; purgeTarget.value = undefined
     closeRecordOverlays(item.id)
     pendingUndo.value = undefined
-    toastKind.value = 'success'; toastMessage.value = '账目已永久删除，无法恢复。'; toastOpen.value = true
+    notify('账目已永久删除，无法恢复。')
     await list.refresh()
   } catch (cause) {
-    toastKind.value = 'error'; toastMessage.value = cause instanceof Error ? cause.message : '永久删除失败，请重试。'; toastOpen.value = true
+    notify(cause instanceof Error ? cause.message : '永久删除失败，请重试。', 'error')
   } finally { lifecycleBusyId.value = '' }
 }
 
@@ -518,6 +508,7 @@ useRefreshOnReturn(() => list.refresh())
         v-model:open="filterOpen"
         :title="filterTitle"
         :apply-label="focusedFilter ? '确定' : '应用筛选'"
+        :can-apply="canApply"
         @apply="applyFilters"
       >
         <div :class="focusedFilter ? undefined : 'form-grid-two entry-short-fields'">
@@ -525,7 +516,6 @@ useRefreshOnReturn(() => list.refresh())
             v-if="showFilter('range')"
             field-id="ledger-range"
             label="日期范围"
-            :error="rangeError"
           >
             <select
               id="ledger-range"
@@ -560,35 +550,15 @@ useRefreshOnReturn(() => list.refresh())
             </select>
           </FormField>
         </div>
-        <div
+        <FilterDateRange
           v-if="showFilter('range') && draft.range === 'CUSTOM'"
+          v-model:start-date="draft.startDate"
+          v-model:end-date="draft.endDate"
+          prefix="ledger"
           class="custom-date-range"
-        >
-          <FormField
-            field-id="ledger-start-date"
-            label="开始日期"
-          >
-            <DateTimeControl
-              id="ledger-start-date"
-              v-model="draft.startDate"
-              :aria-describedby="rangeError ? 'ledger-range-error' : undefined"
-              :aria-invalid="Boolean(rangeError)"
-              type="date"
-            />
-          </FormField>
-          <FormField
-            field-id="ledger-end-date"
-            label="结束日期"
-          >
-            <DateTimeControl
-              id="ledger-end-date"
-              v-model="draft.endDate"
-              :aria-describedby="rangeError ? 'ledger-range-error' : undefined"
-              :aria-invalid="Boolean(rangeError)"
-              type="date"
-            />
-          </FormField>
-        </div>
+          :errors="dateErrors"
+          @touch="touchDate"
+        />
         <DictionaryFilterPicker
           v-if="showFilter('fundingChannelId')"
           id="ledger-funding"
@@ -752,6 +722,7 @@ useRefreshOnReturn(() => list.refresh())
         title="确认永久删除？"
         :description="purgeTarget?.linkedAdjustmentCount ? `原账目及关联的 ${purgeTarget.linkedAdjustmentCount} 条调整会在同一操作中永久删除，且无法恢复。` : '该记录将被永久删除，且无法恢复。'"
         confirm-label="永久删除"
+        :confirm-disabled="!purgeTarget"
         :busy="Boolean(lifecycleBusyId)"
         danger
         @confirm="confirmPurge"
@@ -762,6 +733,7 @@ useRefreshOnReturn(() => list.refresh())
         title="确认撤销这笔调整？"
         description="撤销后该金额不再冲减原支出，但调整记录会保留。"
         confirm-label="确认撤销"
+        :confirm-disabled="adjustmentRequest.data.value?.status !== 'EFFECTIVE'"
         :busy="revoking"
         danger
         @confirm="confirmRevoke"
@@ -770,6 +742,7 @@ useRefreshOnReturn(() => list.refresh())
         v-model:open="toastOpen"
         :message="toastMessage"
         :kind="toastKind"
+        :notification-key="notificationKey"
         :action-label="pendingUndo && toastKind === 'success' ? '撤销' : undefined"
         :action-disabled="Boolean(lifecycleBusyId)"
         @action="undoTrash"

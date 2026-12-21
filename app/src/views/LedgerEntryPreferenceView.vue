@@ -18,6 +18,7 @@ import { usePreferencesStore } from '../stores/preferences'
 
 const dictionariesOpen = useDictionaryPanel('entry')
 const preferences = usePreferencesStore()
+const activeForm = ref<{ busy: boolean, canReset: boolean, resetEntry: () => void }>()
 const formPanel = ref<globalThis.HTMLElement>()
 const formMotion = useContentMotion()
 watch(() => preferences.values.recentEntryType, async () => {
@@ -31,11 +32,13 @@ const templateStates = reactive<Record<EntryType, { selection?: DailyTemplateSel
 })
 
 function selectType(type: EntryType): void {
+  if (activeForm.value?.busy || type === preferences.values.recentEntryType) return
   void preferences.update({ recentEntryType: type }).catch(() => undefined)
 }
 
 async function applyTemplate(selection: DailyTemplateSelection): Promise<void> {
   // 偏好按字段排队；不等待旧偏好写入再迟到覆盖用户已经开始编辑的表单。
+  if (activeForm.value?.busy) return
   selectType(selection.entryType)
   await nextTick()
   const state = templateStates[selection.entryType]
@@ -57,13 +60,21 @@ function clearTemplate(type: EntryType): void {
   >
     <template #header>
       <PageHeading title="记一笔">
+        <button
+          type="button"
+          class="compact-action danger-text"
+          :disabled="!activeForm?.canReset"
+          @click="activeForm?.resetEntry()"
+        >清理</button>
         <DailyEntryPicker
+          :disabled="activeForm?.busy"
           :entry-type="preferences.values.recentEntryType"
           @select="applyTemplate"
         />
         <button
           type="button"
           class="compact-action"
+          :disabled="activeForm?.busy"
           aria-label="打开选项管理"
           title="选项管理"
           @click="dictionariesOpen = true"
@@ -77,7 +88,7 @@ function clearTemplate(type: EntryType): void {
       </PageHeading>
       <EntryTypeSwitch
         :model-value="preferences.values.recentEntryType"
-        :disabled="preferences.status === 'idle' || preferences.status === 'loading' || preferences.isSaving"
+        :disabled="activeForm?.busy || preferences.status === 'idle' || preferences.status === 'loading' || preferences.isSaving"
         @update:model-value="selectType"
       />
     </template>
@@ -97,6 +108,7 @@ function clearTemplate(type: EntryType): void {
       />
       <KeepAlive :max="2">
         <ExpenseEntryForm
+          ref="activeForm"
           v-if="preferences.values.recentEntryType === 'EXPENSE'"
           :default-funding-channel-id="preferences.values.defaultFundingChannelId"
           :template-selection="templateStates.EXPENSE.selection"
@@ -104,6 +116,7 @@ function clearTemplate(type: EntryType): void {
           @template-consumed="clearTemplate('EXPENSE')"
         />
         <IncomeEntryForm
+          ref="activeForm"
           v-else
           :default-funding-channel-id="preferences.values.defaultFundingChannelId"
           :template-selection="templateStates.INCOME.selection"

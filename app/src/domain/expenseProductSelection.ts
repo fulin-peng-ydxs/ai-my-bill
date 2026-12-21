@@ -1,5 +1,5 @@
 import type { ProductSuggestion } from '../api/expenses'
-import type { ExpenseFormState } from './ledgerEntryForm'
+import { formatEntryDecimal, type ExpenseFormState } from './ledgerEntryForm'
 import { calculateExpenseTotal, formatDecimalDisplay } from './money'
 
 const limits = { primaryCategoryId: 36, secondaryCategoryId: 36, unitId: 36, unitPrice: 32,
@@ -85,10 +85,10 @@ export function createExpenseProductSelection(form: ExpenseFormState) {
   }
 
   function clear(): void {
-    withdraw()
+    // 单独清除商品只解除关联，保留已填值，也不再让下一次选品撤回它们。
+    rollback = {}
     form.productId = ''
     form.productName = ''
-    recalculate()
   }
 
   /** 模板整体回填后的商品字段归模板所有，消费场景不随商品撤回。 */
@@ -111,6 +111,14 @@ export function createExpenseProductSelection(form: ExpenseFormState) {
     if (state.productId !== form.productId) return
     paidManual = state.paidManual
     rollback = state.rollback
+    // 旧草稿的联动记录可能仍带定点尾零，和表单一起恢复，保留原来的撤回边界。
+    for (const field of ['unitPrice', 'quantity'] as const) {
+      const entry = rollback[field]
+      if (entry) {
+        entry.applied = formatEntryDecimal(field, entry.applied)
+        entry.before = formatEntryDecimal(field, entry.before)
+      }
+    }
   }
   return { select, clear, touch, recalculate, reset, template, serialize, restore }
 }

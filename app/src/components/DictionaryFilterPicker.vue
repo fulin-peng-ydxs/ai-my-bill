@@ -46,10 +46,11 @@ function change(value: string): void { query.value = value; debounced.schedule(v
 function turnPage(next: number): void { page.value = next; load() }
 function close(): void { open.value = false; searching.value = false; debounced.cancel(); request.cancel() }
 function select(item?: DictionaryItem): void {
+  if (props.disabled || !open.value) return
   // 搜索与分页只是候选浏览；明确点选后才更改筛选草稿，取消保留原 ID。
   close()
   query.value = ''
-  emit('update:modelValue', item?.id)
+  if (item?.id !== props.modelValue) emit('update:modelValue', item?.id)
 }
 watch(() => [props.type, props.parentId, props.rootsOnly, props.disabled], () => {
   close(); query.value = ''; page.value = 0

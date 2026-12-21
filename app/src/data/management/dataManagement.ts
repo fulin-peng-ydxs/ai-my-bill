@@ -8,7 +8,7 @@ import { LocalError, throwIfCancelled } from '../../domain/localError'
 import { formatShanghaiBusinessDate } from '../../domain/businessTime'
 import type { ExportRequest } from '../../api/exports'
 import { writeCsv } from './csvExport'
-import { unicodeCodePointLength } from '../../domain/text'
+import { backupPasswordError } from '../../domain/backupPassword'
 
 export async function describeDatabase(sql: SqlSession): Promise<BackupManifest> {
   const meta = (await sql.query('SELECT * FROM ledger_meta WHERE singleton=1'))[0]
@@ -282,9 +282,8 @@ export class DataManagementService {
   }
 
   private password(password: string, creating = false) {
-    const length = new TextEncoder().encode(password).length
-    if (creating && unicodeCodePointLength(password) < 8) throw new LocalError('BACKUP_PASSWORD_INVALID','备份密码至少需要 8 个字符。')
-    if (length < 8 || length > 1024) throw new LocalError('BACKUP_PASSWORD_INVALID','备份密码长度不符合要求，请检查或缩短后重试。')
+    const error = backupPasswordError(password, creating)
+    if (error) throw new LocalError('BACKUP_PASSWORD_INVALID', error)
   }
 }
 

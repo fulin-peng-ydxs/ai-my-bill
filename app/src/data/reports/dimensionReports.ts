@@ -1,7 +1,7 @@
 import type { ExpenseReport, ExpenseReportDimension, IncomeReport, IncomeReportDimension } from '../../api/reports'
 import type { LedgerFilters } from '../../api/ledgerEntries'
 import { addBusinessDays, businessDayCount } from '../../domain/businessDates'
-import { fromSqliteInteger, scaledIntegerToDecimal } from '../../domain/money'
+import { formatCny, formatDecimalDisplay, fromSqliteInteger, scaledIntegerToDecimal } from '../../domain/money'
 import { LocalError, throwIfCancelled } from '../../domain/localError'
 import { fieldError } from '../dictionaries/repository'
 import { compileLedgerFilter, type LedgerRowCursor } from '../entries/querySql'
@@ -14,7 +14,7 @@ type Point = ExpenseReport['points'][number]
 const expenseDimensions = ['CATEGORY', 'PRODUCT', 'FUNDING_CHANNEL', 'PURCHASE_CHANNEL', 'LOCATION', 'HABIT', 'PRICE', 'FREQUENCY', 'QUALITY']
 const incomeDimensions = ['CATEGORY', 'FUNDING_CHANNEL', 'PAYER', 'NAME', 'FREQUENCY']
 const money = (value: bigint) => scaledIntegerToDecimal(value, 2)
-const decimal = (value: bigint, scale: number) => scaledIntegerToDecimal(value, scale).replace(/\.?0+$/, '') || '0'
+const decimal = (value: bigint, scale = 2) => formatDecimalDisplay(scaledIntegerToDecimal(value, scale))
 const text = (row: Row, key: string) => row[key] == null ? undefined : String(row[key])
 const amount = (row: Row) => fromSqliteInteger(row.amount_text)
 const cost = (row: Row): Fraction | undefined => row.quantity_text == null || fromSqliteInteger(row.quantity_text) <= 0n
@@ -193,15 +193,15 @@ function grouped(rows: Row[], dimension: Dimension, income: boolean, primary: bo
     const point = g.point, count = BigInt(point.itemCount)
     // 精确累加与排名结束后再格式化，避免每笔记录都创建随后被覆盖的金额字符串。
     point.amount = money(g.average ? halfUp(g.total, g.average) : dimension === 'FREQUENCY' ? count * 100n : g.total)
-    if (income) point.detail = dimension === 'FREQUENCY' ? `累计收入 ¥${money(g.total)} · 最近记录 ${g.last}`
+    if (income) point.detail = dimension === 'FREQUENCY' ? `累计收入 ${formatCny(money(g.total))} · 最近记录 ${g.last}`
       : `${count} 条收入明细${dimension === 'NAME' ? ` · 最近记录 ${g.last}` : ''}`
     else if (dimension === 'PRODUCT' || dimension === 'PRICE') {
       const average = g.priceCount ? money(halfUp(g.price, BigInt(g.priceCount) * 100n)) : '资料不足'
-      const latest = g.latestPrice === undefined ? '资料不足' : money(halfUp(g.latestPrice, 100n))
+      const latest = g.latestPrice === undefined ? '资料不足' : decimal(halfUp(g.latestPrice, 100n))
       if (dimension === 'PRICE') point.amount = g.priceCount ? average : '0.00'
       point.detail = dimension === 'PRODUCT'
-        ? `数量 ${g.quantityCount === point.itemCount ? decimal(g.quantity, 3) : '资料不足'} ${g.unit ?? ''} · 平均填写单价 ${average} · 最近 ${latest}`
-        : `最低 ${g.min === undefined ? '资料不足' : money(halfUp(g.min, 100n))} · 最高 ${g.max === undefined ? '资料不足' : money(halfUp(g.max, 100n))} · 最近 ${latest} · 平均实际单位成本 ${g.actual.count ? money(g.actual.cents()) : '资料不足'}`
+        ? `数量 ${g.quantityCount === point.itemCount ? decimal(g.quantity, 3) : '资料不足'} ${g.unit ?? ''} · 平均填写单价 ${formatDecimalDisplay(average)} · 最近 ${latest}`
+        : `最低 ${g.min === undefined ? '资料不足' : decimal(halfUp(g.min, 100n))} · 最高 ${g.max === undefined ? '资料不足' : decimal(halfUp(g.max, 100n))} · 最近 ${latest} · 平均实际单位成本 ${g.actual.count ? decimal(g.actual.cents()) : '资料不足'}`
     } else if (dimension === 'HABIT') {
       if (point.value === 'AVERAGE:ENTRY') point.amount = money(halfUp(g.total, count))
       point.detail = point.value === 'AVERAGE:DAY' ? `按所选日期内全部自然日计算 · ${count} 条消费明细`
@@ -262,7 +262,7 @@ function quality(rows: Row[], candidates: Set<string>, signal?: AbortSignal): Po
         if (actual && state && state.count >= 3) {
           const median = state.median()
           if (actual.n * median.d * 2n > median.n * actual.d * 3n)
-            offer(row, '异常高价线索', `实际单位成本 ${money(halfUp(actual.n * 100n, actual.d))} · 历史中位数 ${money(halfUp(median.n * 100n, median.d))}`)
+            offer(row, '异常高价线索', `实际单位成本 ${decimal(halfUp(actual.n * 100n, actual.d))} · 历史中位数 ${decimal(halfUp(median.n * 100n, median.d))}`)
         }
         if (duplicates.has(duplicateKey) && time - duplicates.get(duplicateKey)! <= 10 * 60000)
           offer(row, '疑似重复线索', '同商品、实付金额和资金渠道在 10 分钟内重复出现')

@@ -3,7 +3,7 @@ import { computed, inject, onActivated, onDeactivated, ref } from 'vue'
 import { pageActionTarget } from '../composables/pageActionTarget'
 import { useKeyboardViewport } from '../composables/useKeyboardViewport'
 
-const props = withDefaults(defineProps<{ submitting: boolean, primaryLabel: string, continueVisible?: boolean, viewportPinned?: boolean, formId?: string }>(), {
+const props = withDefaults(defineProps<{ submitting: boolean, disabled: boolean, primaryLabel: string, continueVisible?: boolean, viewportPinned?: boolean, formId?: string }>(), {
   continueVisible: true,
   viewportPinned: false,
   formId: undefined,
@@ -35,8 +35,8 @@ const teleportTarget = computed(() => target?.value ?? 'body')
         v-if="continueVisible"
         type="button"
         class="secondary-button"
-        :disabled="submitting"
-        @click="$emit('continue')"
+        :disabled="disabled || submitting"
+        @click="!disabled && !submitting && $emit('continue')"
       >
         {{ submitting ? '保存中…' : '保存并继续' }}
       </button>
@@ -44,7 +44,7 @@ const teleportTarget = computed(() => target?.value ?? 'body')
         type="submit"
         :form="formId"
         class="primary-button"
-        :disabled="submitting"
+        :disabled="disabled || submitting"
       >
         {{ submitting ? '保存中…' : primaryLabel }}
       </button>

@@ -169,8 +169,7 @@ final class DictionaryTouchTests: XCTestCase {
         // 已绘制时不追加触摸，保留既有就绪窗口与 60 秒单例总预算。
         if visualText("记一笔") == nil { activateWebContent() }
         appears("记一笔", timeout: 20)
-        // 优先复用可触摸的原生导航控件，仅 AX 尚未暴露控件时由既有点按器回退截图。
-        // 避免单独 OCR 漏识别导航文字，仍执行原生点按并保留原空闲等待。
+        // 来回导航均定位屏内可点按的底栏链接，避免 OCR 漏识别小字号标签。
         tap("明细")
         let notice = app.staticTexts["到期清理已延期：尚无时钟观测基线。"]
         let closeNotice = app.buttons["关闭提示"]
@@ -191,29 +190,86 @@ final class DictionaryTouchTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3), "搜索输入的原生键盘尚未就绪")
         completeKeyboardIntroductionIfPresent()
+        // UIKit 可先暴露辅助栏，再发布按键。等到第一个真实按键出现，仍须核对完整键盘。
+        let firstKey = keyboard.keys.firstMatch
+        XCTAssertTrue(firstKey.exists || firstKey.waitForExistence(timeout: 3), "搜索键盘按键尚未就绪")
         XCTAssertGreaterThan(keyboard.keys.count, 0, "仅输入辅助栏不能作为完整键盘就绪")
         XCTAssertTrue(field.waitForExistence(timeout: 3), "键盘就绪后搜索控件仍不可读取")
         // 前置只负责输入会话，输入/退格/Unicode/防抖由对应业务用例验证，避免重复提交搜索。
-        let empty = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard let value = field.value as? String else { return false }
-            return value.isEmpty || value == field.placeholderValue
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 3), .completed, "键盘准备改变了搜索：\(String(describing: field.value))")
+        expectEmptySearch("键盘准备改变了搜索")
+        // 冷启动时滑行输入引导可能晚于按键树出现，收起前再核对一次，不重复聚焦或输入。
+        completeKeyboardIntroductionIfPresent()
         dismissNavigationSearchKeyboard()
-        tapVisibleText("记一笔")
+        tap("记一笔")
         print("DEBUG_NATIVE_KEYBOARD_READY")
     }
 
-    private func completeKeyboardIntroductionIfPresent() {
-        // iOS 首次键盘可能覆盖滑行输入引导；底层 keys 仍存在，不能据此当作可操作键盘。
-        // 仅处理本轮录像确认的系统引导，不泛化点击任意 Continue 或处理业务弹窗。
-        if visualText("Speed up your typing", containing: true) != nil {
-            tapVisibleText("Continue")
-            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                self.visualText("Speed up your typing", containing: true) == nil
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
+    private func expectEmptySearch(_ message: String) {
+        // 键盘切换时 WebKit 可能替换搜索节点。每轮只取一次新快照，值与占位符必须属于同一帧。
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        var observed = "窗口内未取得有效快照"
+        let matches = NSPredicate { _, _ in
+            guard ProcessInfo.processInfo.systemUptime < deadline,
+                  let snapshot = try? self.app.searchFields.firstMatch.snapshot(),
+                  let value = snapshot.value as? String else { return false }
+            let empty = value.isEmpty || value == snapshot.placeholderValue
+            guard ProcessInfo.processInfo.systemUptime <= deadline else { return false }
+            observed = value
+            return empty
         }
+        if matches.evaluate(with: nil) { return }
+        let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        let ready = XCTNSPredicateExpectation(predicate: matches, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: remaining), .completed, "\(message)：\(observed)")
+    }
+
+    private func completeKeyboardIntroductionIfPresent() {
+        // 引导层下仍可能存在按键。只处理已确认的滑行输入引导，不能单凭 Continue 点按。
+        let introduction = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "Speed up your typing")).firstMatch
+        let continueButton = app.buttons["Continue"]
+        if introduction.exists && continueButton.exists && continueButton.isHittable {
+            continueButton.tap()
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !introduction.exists }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
+            return
+        }
+        // 引导可能不属于 App 的无障碍树。只点同一画面内、位于引导文案下方的按钮。
+        let prompt = keyboardIntroductionOnScreen()
+        guard prompt.visible || introduction.exists else { return }
+        guard let button = prompt.button else {
+            XCTFail("滑行输入引导缺少可确认的继续按钮")
+            return
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: button.midX, dy: 1 - button.midY)).tap()
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !introduction.exists && !self.keyboardIntroductionOnScreen().visible
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
+    }
+
+    private func keyboardIntroductionOnScreen() -> (visible: Bool, button: CGRect?) {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else {
+            XCTFail("无法读取键盘画面")
+            return (false, nil)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        do {
+            try VNImageRequestHandler(cgImage: image).perform([request])
+        } catch {
+            XCTFail("无法核对滑行输入引导：\(error)")
+            return (false, nil)
+        }
+        let lines = (request.results ?? []).filter { $0.boundingBox.maxY < 0.5 }
+        guard let title = lines.first(where: {
+            $0.topCandidates(1).first?.string.contains("Speed up your typing") == true
+        }) else { return (false, nil) }
+        let button = lines.first {
+            $0.topCandidates(1).first?.string == "Continue" && $0.boundingBox.maxY < title.boundingBox.minY
+        }
+        return (true, button?.boundingBox)
     }
 
     private func dismissNavigationSearchKeyboard() {
@@ -264,16 +320,7 @@ final class DictionaryTouchTests: XCTestCase {
             search.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(app.keyboards.firstMatch.exists || app.keyboards.firstMatch.waitForExistence(timeout: 3))
             if orientation == .portrait {
-                // 系统引导优先读原生 UIKit 文本/按钮；没有引导时不做整屏 OCR。
-                let introduction = app.staticTexts.matching(NSPredicate(format:"label CONTAINS[c] %@","Speed up your typing")).firstMatch
-                let continueButton = app.buttons["Continue"]
-                if introduction.exists && continueButton.exists {
-                    continueButton.tap()
-                    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !introduction.exists }, object: nil)
-                    XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 3), .completed, "首次键盘引导未关闭")
-                } else if introduction.exists || continueButton.exists {
-                    completeKeyboardIntroductionIfPresent()
-                }
+                completeKeyboardIntroductionIfPresent()
             }
             XCTAssertGreaterThan(app.keyboards.firstMatch.keys.count, 0)
             if orientation == .portrait {
@@ -287,13 +334,7 @@ final class DictionaryTouchTests: XCTestCase {
             if orientation == .portrait {
                 expectValue(search,"中文输入")
             } else {
-                var observed = "尚未读取"
-                let empty = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-                    guard let value = search.value as? String else { return false }
-                    observed = value
-                    return value.isEmpty || value == search.placeholderValue
-                },object:nil)
-                XCTAssertEqual(XCTWaiter.wait(for:[empty],timeout:3),.completed,"横屏退格后搜索未清空：\(observed)")
+                expectEmptySearch("横屏退格后搜索未清空")
             }
             tap("记一笔")
             if orientation == .portrait {
@@ -569,6 +610,8 @@ final class DictionaryTouchTests: XCTestCase {
         openKind("商品")
         tap("管理Touch Created")
         tap("修改名称")
+        XCTAssertTrue(app.buttons["保存名称"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["保存名称"].isEnabled)
         let field = nameField()
         guard let old = field.value as? String else { XCTFail("名称原值不可读取"); return }
         // 聚焦输入正文，避免靠右边界的点按不能建立原生输入会话。
@@ -692,32 +735,32 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     private func dismissNativeKeyboard() {
-        if app.keyboards.firstMatch.exists {
-            let buttons = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"]))
-            var done: XCUIElement?
-            let tappable: (XCUIElement) -> Bool = { element in
-                guard element.exists else { return false }
-                let frame = element.frame
-                // 旧 AX 节点可能仍 exists，但没有有效激活点；先校验几何再询问 hittability。
-                return !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&
-                    frame.intersects(self.app.frame) && element.isHittable
+        guard app.keyboards.firstMatch.exists else { return }
+        let buttons = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"]))
+        var target: CGRect?
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let screen = self.app.frame
+            // UIKit 可能返回有效边界却缺少激活点，查询 isHittable 本身就会导致 XCTest 失败。
+            // 从同一快照核对按钮可用性与屏内范围，首项是旧节点时再查其他候选。
+            let usableFrame: (XCUIElement) -> CGRect? = { button in
+                guard button.exists, let snapshot = try? button.snapshot(), snapshot.isEnabled else { return nil }
+                let frame = snapshot.frame
+                guard !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&
+                    screen.contains(frame) else { return nil }
+                return frame
             }
-            // WebKit 可保留上一编辑器的同名 AX 节点；必须命中当前可触摸的键盘控件。
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                // 正常键盘优先取首个匹配，避免全量 AX 枚举耗尽条件等待。
-                // 首项若是不可触摸的旧节点，仍筛选全部候选，不放宽可触摸判据。
-                let first = buttons.firstMatch
-                if tappable(first) {
-                    done = first
-                    return true
-                }
-                done = buttons.allElementsBoundByIndex.last(where: tappable)
-                return done != nil
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "原生键盘缺少可触摸的完成按钮")
-            done?.tap()
-            disappears(app.keyboards.firstMatch)
-        }
+            target = usableFrame(buttons.firstMatch)
+            if target == nil {
+                target = buttons.allElementsBoundByIndex.reversed().lazy.compactMap(usableFrame).first
+            }
+            return target != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "原生键盘缺少屏内可用的完成按钮")
+        guard let target else { return }
+        let screen = app.frame
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: target.midX - screen.minX, dy: target.midY - screen.minY)).tap()
+        disappears(app.keyboards.firstMatch)
     }
 
     private func searchAndGoToLastPage(kind: String, prefix: String) {
@@ -774,7 +817,7 @@ final class DictionaryTouchTests: XCTestCase {
         return field
     }
 
-    private func replaceEntryField(_ id: String, _ label: String, _ value: String) {
+    private func replaceEntryField(_ id: String, _ label: String, _ value: String, afterBlur: String? = nil) {
         let field = entryField(id, label)
         guard let old = field.value as? String else {
             XCTFail("无法读取\(label)的原值")
@@ -789,7 +832,7 @@ final class DictionaryTouchTests: XCTestCase {
         app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: max(1, old.count)) + value)
         // 结束原生编辑后再核对 AX 值，避免编辑中的 WebKit 快照仍显示旧值；不重复输入。
         dismissEntryKeyboard()
-        expectValue(field, value)
+        expectValue(field, afterBlur ?? value)
     }
 
     private func dismissEntryKeyboard() {
@@ -838,8 +881,8 @@ final class DictionaryTouchTests: XCTestCase {
         tap("支出")
         tap("选择或新增商品")
         tap("测试苹果")
-        replaceEntryField("expense-quantity", "数量", "1.25")
-        replaceEntryField("expense-paid-amount", "实付金额", "15.00")
+        replaceEntryField("expense-quantity", "数量", "1.250", afterBlur: "1.25")
+        replaceEntryField("expense-paid-amount", "实付金额", "15.00", afterBlur: "15")
         dismissEntryKeyboard()
         tap("保存支出")
         // 原页面持续结果卡证明保存完成；短暂 toast 可能在 WebKit 快照返回前消失。
@@ -851,21 +894,33 @@ final class DictionaryTouchTests: XCTestCase {
         // setUp 从已终止状态启动并激活 WebKit；这一步与保存、字段回读各自受 60 秒限制。
         XCTAssertEqual(app.state, .runningForeground)
         appears("记一笔")
+        // 上一进程的输入会话随终止失效。先在新 WebView 核对空搜索键盘，再进行明细回填和下一笔输入。
+        test00DebugKeyboardReady()
+    }
+
+    private func ensureEntryReadbackDates() throws {
+        // 检查点可能跨日。连续回读时明细保留上一笔的范围，相同条件下“应用筛选”禁用。
+        let applied = app.buttons["修改日期，当前2001-01-01 至 2099-12-31"]
+        XCTAssertTrue(app.buttons["筛选"].waitForExistence(timeout: 3))
+        if !applied.exists {
+            tap("筛选")
+            selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
+            try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
+            try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
+            XCTAssertTrue(app.buttons["应用筛选"].isEnabled)
+            tap("应用筛选")
+        }
+        XCTAssertTrue(applied.waitForExistence(timeout: 3))
     }
 
     func test15ExpenseWriteReopen() throws {
         tap("明细")
-        // 检查点保留原输入日期；回读不以执行当天筛掉已正确保存的账目。
-        tap("筛选")
-        selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
-        try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
-        try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
-        tap("应用筛选")
-        XCTAssertTrue(app.buttons["修改日期，当前2001-01-01 至 2099-12-31"].waitForExistence(timeout: 3))
+        try ensureEntryReadbackDates()
         tapLedgerRow("测试苹果", kind: "支出")
         appears("编辑支出")
         expectValue(entryField("expense-paid-amount", "实付金额"), "15")
         expectValue(entryField("expense-unit-price", "单价"), "12.3456")
+        expectValue(entryField("expense-quantity", "数量"), "1.25")
         // 完整入口与 entry-cycle 连续执行下一条；明确关闭原编辑抽屉，交回底部导航。
         tap("关闭")
         disappears(matching("编辑支出").firstMatch)
@@ -888,10 +943,10 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     func test16IncomeBSaveContinue() {
-        replaceEntryField("income-amount", "收入金额", "1000.00")
+        replaceEntryField("income-amount", "收入金额", "1000.00", afterBlur: "1000")
         dismissEntryKeyboard()
         tap("保存并继续")
-        // 成功提示仅停留五秒，XCTest 的点按后空闲等待可能晚于提示关闭。
+        // 成功提示仅停留两秒，XCTest 的点按后空闲等待可能晚于提示关闭。
         // 触摸验收核对同一保存的持久摘要与撤销入口；提示及自动关闭由组件回归验证。
         expectSavedSummary("测试工资 · +¥1,000", "合成公司 · 工资 · 测试现金")
         let amount = entryField("income-amount", "收入金额")
@@ -922,13 +977,7 @@ final class DictionaryTouchTests: XCTestCase {
 
     func test16IncomeContinueEdit() throws {
         tap("明细")
-        // 检查点保留原输入日期；回读不以执行当天筛掉已正确保存的账目。
-        tap("筛选")
-        selectReportControl("ledger-range", label: "日期范围", option: "指定日期")
-        try setReportDate("ledger-start-date", label: "开始日期", date: "2001-01-01")
-        try setReportDate("ledger-end-date", label: "结束日期", date: "2099-12-31")
-        tap("应用筛选")
-        XCTAssertTrue(app.buttons["修改日期，当前2001-01-01 至 2099-12-31"].waitForExistence(timeout: 3))
+        try ensureEntryReadbackDates()
         tapLedgerRow("测试工资", kind: "收入")
         appears("编辑收入")
         tap("补充信息")
@@ -1105,7 +1154,6 @@ final class DictionaryTouchTests: XCTestCase {
         tapLedgerRow("生命周期苹果", kind: "支出")
         tap("更多操作")
         tap("记录退款/报销")
-        // 本套固定 14 Pro Max 竖屏；iOS 27 数字输入栏用右端勾选图标，无“完成”文字。
         let amount = entryField("adjustment-amount", "调整金额")
         guard let old = amount.value as? String, old.isEmpty || old == amount.placeholderValue else {
             XCTFail("金额不可读或不为空，不能视为已清空")
@@ -1115,8 +1163,7 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         amount.typeText("3")
         XCTAssertLessThan(app.frame.width, app.frame.height)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.965)).tap()
-        disappears(app.keyboards.firstMatch)
+        dismissEntryKeyboard()
         expectValue(amount, "3")
         tap("保存调整")
         disappears(app.textFields.matching(NSPredicate(format: "identifier == %@ OR label == %@", "adjustment-amount", "调整金额")).firstMatch)
@@ -1131,7 +1178,6 @@ final class DictionaryTouchTests: XCTestCase {
         tapLedgerRow("生命周期苹果", kind: "支出")
         tap("更多操作")
         tap("记录退款/报销")
-        // 本套固定 14 Pro Max 竖屏；iOS 27 数字输入栏用右端勾选图标，无“完成”文字。
         let amount = entryField("adjustment-amount", "调整金额")
         guard let old = amount.value as? String, old.isEmpty || old == amount.placeholderValue else {
             XCTFail("金额不可读或不为空，不能视为已清空")
@@ -1141,19 +1187,20 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         amount.typeText("13")
         XCTAssertLessThan(app.frame.width, app.frame.height)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.965)).tap()
-        disappears(app.keyboards.firstMatch)
+        dismissEntryKeyboard()
         expectValue(amount, "13")
-        tap("保存调整")
         appears("当前最多还可调整")
+        XCTAssertTrue(app.buttons["保存调整"].exists)
+        XCTAssertFalse(app.buttons["保存调整"].isEnabled)
         tap("关闭")
         tap("放弃并离开")
         // 关闭原上下文层，返回原编辑层；原实付保护继续生效。
         tap("关闭")
         replaceEntryField("expense-paid-amount", "实付金额", "2")
         dismissEntryKeyboard()
-        tap("保存修改")
         appears("实付金额不能低于已生效退款/报销合计")
+        XCTAssertTrue(app.buttons["保存修改"].exists)
+        XCTAssertFalse(app.buttons["保存修改"].isEnabled)
         tap("关闭")
         tap("放弃并离开")
         print("LIFECYCLE_TOUCH_LIMITS_PRESERVED")
@@ -1839,10 +1886,22 @@ final class DictionaryTouchTests: XCTestCase {
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5),app.debugDescription)
         let expectLength = { (expected: Int) in
-            let start = ProcessInfo.processInfo.systemUptime
-            let observed = (field.value as? String ?? "").count
-            XCTAssertLessThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 3, "安全输入回读超出原窗口")
-            XCTAssertEqual(observed, expected, "安全输入尚未完整交付；仅记录长度，不输出口令")
+            // 安全输入的掩码可能晚于输入事件刷新。只重新读取长度，不重发输入或输出口令。
+            let deadline = ProcessInfo.processInfo.systemUptime + 3
+            var observed: Int?
+            let matches = NSPredicate { _, _ in
+                guard ProcessInfo.processInfo.systemUptime < deadline,
+                      let snapshot = try? self.app.secureTextFields.firstMatch.snapshot() else { return false }
+                let length = (snapshot.value as? String ?? "").count
+                guard ProcessInfo.processInfo.systemUptime <= deadline else { return false }
+                observed = length
+                return length == expected
+            }
+            if matches.evaluate(with: nil) { return }
+            let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+            let ready = XCTNSPredicateExpectation(predicate: matches, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: remaining), .completed,
+                           "安全输入回读超出原窗口，期望长度 \(expected)，实际长度 \(String(describing: observed))")
         }
         expectLength(0)
         field.tap()
@@ -1902,7 +1961,7 @@ final class DictionaryTouchTests: XCTestCase {
         let file = app.cells.matching(NSPredicate(format: "label CONTAINS %@",Self.dataFileStem)).firstMatch
         XCTAssertTrue(file.waitForExistence(timeout: 8),app.debugDescription)
         file.tap()
-        appears("校验备份")
+        XCTAssertTrue(app.buttons["校验备份"].waitForExistence(timeout: 10))
     }
     func test44DataCsv() {
         // 明细和我的都含同名导出入口；复用可见控件选择器，避免缓存页面的首个 AX 节点。
@@ -2006,7 +2065,7 @@ final class DictionaryTouchTests: XCTestCase {
         let file = app.cells.matching(NSPredicate(format: "label CONTAINS %@", Self.dataFileStem)).firstMatch
         XCTAssertTrue(file.waitForExistence(timeout: 8), app.debugDescription)
         file.tap()
-        appears("校验备份")
+        XCTAssertTrue(app.buttons["校验备份"].waitForExistence(timeout: 10))
         password("T12-safe-password")
         tap("校验备份")
         appears("确认恢复范围")

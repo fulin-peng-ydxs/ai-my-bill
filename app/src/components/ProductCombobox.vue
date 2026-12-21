@@ -68,6 +68,7 @@ function changeQuery(value: string): void {
 }
 
 function select(item: ProductSuggestion): void {
+  if (props.disabled || !listOpen.value) return
   debounced.cancel()
   request.cancel()
   query.value = item.name

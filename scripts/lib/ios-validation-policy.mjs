@@ -152,11 +152,32 @@ export function latestDeliveryBaseline(root, { verifyArchive = verifyReleaseArch
   return baseline
 }
 
+// 历史清理在一次同步只读分析中同时核对局部用例和整套 CI。
+// 仅共享同一仓库的全量生产输入，页面依赖范围仍由每个用例独立解析。
+const analyses = []
+export function withValidationAnalysis(root, read) {
+  analyses.push({ root })
+  try {
+    const result = read()
+    if (typeof result?.then === 'function') throw new Error('验证输入分析只支持同步读取。')
+    return result
+  } finally {
+    analyses.pop()
+  }
+}
+
 /** Exact, bounded input sets. Tool implementation is certified separately; a
  * change to success/ownership/readback semantics must bump validationScope.
  * We deliberately do not infer semantic equivalence between historical sources.
  */
 export function validationInput(root, kind, definition = '', scope) {
+  const analysis = analyses.at(-1)
+  if (analysis && analysis.root === root && kind === 'production' && definition === '' && !scope)
+    return analysis.production ??= computeValidationInput(root, kind, definition, scope)
+  return computeValidationInput(root, kind, definition, scope)
+}
+
+function computeValidationInput(root, kind, definition, scope) {
   // Tool tests read App/Swift/SQL/config consumers too. Keep their existing
   // conservative source boundary; narrowing execution modules is separate.
   if (kind === 'scripts') return createHash('sha256')

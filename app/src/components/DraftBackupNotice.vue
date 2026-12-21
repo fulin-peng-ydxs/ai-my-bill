@@ -4,7 +4,7 @@ import { TriangleAlert } from 'lucide-vue-next'
 import { pageNoticeTarget } from '../composables/pageActionTarget'
 import AppDialog from './AppDialog.vue'
 
-const props = defineProps<{ message?: string, retry: () => Promise<void> }>()
+const props = defineProps<{ message?: string, canRetry: boolean, retry: () => Promise<void> }>()
 const busy = ref(false)
 const open = ref(false)
 const dialogId = useId()
@@ -13,9 +13,8 @@ const active = ref(true)
 onActivated(() => { active.value = true })
 onDeactivated(() => { active.value = false; open.value = false })
 watch(() => props.message, (message) => { if (!message) open.value = false })
-const canRetry = false
 async function retryBackup(): Promise<void> {
-  if (busy.value) return
+  if (!open.value || !props.canRetry || !props.message || busy.value) return
   busy.value = true
   try { await props.retry() } finally { busy.value = false }
 }

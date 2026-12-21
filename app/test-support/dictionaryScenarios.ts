@@ -46,6 +46,15 @@ export async function dictionaryCrudScenario(database: LedgerDatabase, type: Dic
   await service.changeStatus(type, item.id, 'ACTIVE')
   check((await service.list(type, '', { candidates: true })).items.some(row => row.id === item.id), `${type} 恢复后候选缺失`)
   check((await service.summaries()).items.find(row => row.type === type)!.active > 0, `${type} 索引数量不符`)
+  const dataset = await database.read(async sql => String((await sql.query('SELECT dataset_id FROM ledger_meta'))[0].dataset_id))
+  const remove = () => service.remove(dataset, type, item.id, renamed.name)
+  await rejected(remove, 'DICTIONARY_ITEM_CHANGED')
+  await service.changeStatus(type, item.id, 'INACTIVE')
+  await rejected(() => service.remove('stale', type, item.id, renamed.name), 'DATASET_CHANGED')
+  await rejected(() => service.remove(dataset, type, item.id, name), 'DICTIONARY_ITEM_CHANGED')
+  await remove()
+  await rejected(() => service.get(type, item.id), 'DICTIONARY_ITEM_NOT_FOUND')
+  check((await service.list(type, renamed.name)).total === 0, '删除后列表仍有该项')
   return item
 }
 
@@ -186,6 +195,8 @@ export async function dictionaryReferencesScenario(database: LedgerDatabase) {
   await rejected(() => database.write(sql => sql.run('UPDATE product_details SET default_unit_id=? WHERE product_id=?', [funding.id, source.id])))
   await dictionaries.rename('funding-channel', funding.id, '新资金渠道')
   await dictionaries.changeStatus('payer', payer.id, 'INACTIVE')
+  const dataset = await database.read(async sql => String((await sql.query('SELECT dataset_id FROM ledger_meta'))[0].dataset_id))
+  await rejected(() => dictionaries.remove(dataset, 'payer', payer.id, payer.name), 'DICTIONARY_ITEM_REFERENCED')
   check(!(await dictionaries.list('payer', '', { candidates: true })).items.some(row => row.id === payer.id), '付款方停用后仍可新选')
   const rows = await database.read(sql => sql.query('SELECT funding_channel_name_snapshot,payer_name_snapshot FROM ledger_entry ORDER BY entry_type'))
   check(rows[0].funding_channel_name_snapshot === '历史现金' && rows[1].payer_name_snapshot === '历史付款方', '改名或停用覆盖历史快照')

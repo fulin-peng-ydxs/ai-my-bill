@@ -23,6 +23,11 @@ export const usePreferencesStore = defineStore('preferences', {
     requestError: undefined as RequestError | undefined,
   }),
   getters: {
+    canReset(): boolean {
+      return Boolean(this.datasetId) && this.status === 'ready' && !this.isSaving &&
+        (Object.keys(DEFAULT_PREFERENCES) as PreferenceField[]).some(field =>
+          this.values[field] !== DEFAULT_PREFERENCES[field] || this.confirmedValues[field] !== DEFAULT_PREFERENCES[field])
+    },
     isSaving: state => Object.values(state.fieldStates).some(value => value === 'saving'),
   },
   actions: {
@@ -58,7 +63,10 @@ export const usePreferencesStore = defineStore('preferences', {
       if (!dataset) {
         return Promise.reject(new Error('账本尚未就绪。'))
       }
-      const fields = Object.keys(patch) as PreferenceField[]
+      const fields = (Object.keys(patch) as PreferenceField[]).filter(field =>
+        this.fieldStates[field] === 'error' || patch[field] !== this.values[field])
+      if (!fields.length) return Promise.resolve()
+      patch = Object.fromEntries(fields.map(field => [field, patch[field]]))
       const revisions = Object.fromEntries(fields.map(field => [field, (this.fieldRevisions[field] ?? 0) + 1]))
       fields.forEach(field => {
         this.fieldRevisions[field] = revisions[field]
@@ -112,7 +120,7 @@ export const usePreferencesStore = defineStore('preferences', {
     async reset() {
       const dataset = this.datasetId
       const generation = this.generation
-      if (!dataset || this.isSaving) {
+      if (!this.canReset) {
         return
       }
       const before = { ...this.values }

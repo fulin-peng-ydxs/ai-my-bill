@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useActionState, useFieldValidation } from '../../../composables/useFormState'
+import { useFeedback } from '../../../composables/useFeedback'
+import { useBootstrapStore } from '../../../stores/bootstrap'
 import PageWorkspace from '../../../components/PageWorkspace.vue'
 import { scrollPageTo } from '../../../composables/pageScroll'
 import { useRefreshOnReturn } from '../../../composables/useRefreshOnReturn'
@@ -9,6 +12,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   changeDictionaryItemStatus,
   createDictionaryItem,
+  deleteDictionaryItem,
   listDictionaryItems,
   listDictionaryCandidates,
   mergeProduct,
@@ -35,10 +39,11 @@ import GlobalLedgerSearch from '../../../components/GlobalLedgerSearch.vue'
 import { useLatestRequest } from '../../../composables/useLatestRequest'
 import { dictionaryIndexTarget } from '../../../domain/dictionaryNavigation'
 import type { ReorderMove } from '../../../components/ReorderList.vue'
-import { DICTIONARY_PAGE_SIZE, dictionaryDefinition } from '../../../domain/dictionaries'
+import { DICTIONARY_PAGE_SIZE, dictionaryDefinition, normalizeDictionaryName } from '../../../domain/dictionaries'
 
 type EditorMode = 'create' | 'rename'
 
+const datasetId = useBootstrapStore().datasetId
 const route = useRoute()
 const router = useRouter()
 const definition = computed(() => dictionaryDefinition(route.params.type))
@@ -49,18 +54,18 @@ const pageIndex = ref(0)
 const selected = ref<DictionaryItem>()
 const actionsOpen = ref(false)
 const statusConfirmOpen = ref(false)
+const deleteConfirmOpen = ref(false)
+const deleteError = ref('')
 const editorOpen = ref(false)
 const editorMode = ref<EditorMode>('create')
 const editorName = ref('')
 const editorParentId = ref('')
+const editorFailure = ref<RequestError>()
 const activeRoots = ref<DictionaryItem[]>([])
 const parentOptionsStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const parentOptionsError = ref<RequestError>()
-const editorError = ref('')
 const busy = ref(false)
-const toastOpen = ref(false)
-const toastMessage = ref('')
-const toastKind = ref<'success' | 'error'>('success')
+const { toastOpen, toastMessage, toastKind, notificationKey, notify } = useFeedback()
 const mergeOpen = ref(false)
 const mergeQuery = ref('')
 const mergeCandidates = ref<DictionaryItem[]>([])
@@ -74,6 +79,7 @@ const mergeConfirmOpen = ref(false)
 const { data, status, error, staleWarning, refreshing, execute, cancel } = useLatestRequest<Awaited<ReturnType<typeof listDictionaryItems>>>(() => {
   selected.value = undefined
   actionsOpen.value = false
+  deleteConfirmOpen.value = false
   statusConfirmOpen.value = false
   editorOpen.value = false
   mergeOpen.value = false
@@ -113,6 +119,7 @@ async function load(intent: 'replace' | 'refresh' = 'replace'): Promise<void> {
 }
 
 function turnPage(page: number): void {
+  if (busy.value || refreshing.value || pageIndex.value === page) return
   pageIndex.value = page
   // 在当前点按内归零，避免 iOS 在等长结果替换后仍停在新一页末尾。
   scrollPageTo(0)
@@ -126,11 +133,11 @@ function search(value: string): void {
 }
 
 async function openCreate(): Promise<void> {
-  if (!definition.value) return
+  if (!definition.value || busy.value || editorOpen.value || isAccessDenied(error.value)) return
   editorMode.value = 'create'
   editorName.value = ''
   editorParentId.value = ''
-  editorError.value = ''
+  resetEditorFeedback()
   activeRoots.value = []
   parentOptionsStatus.value = definition.value.hierarchical ? 'loading' : 'idle'
   parentOptionsError.value = undefined
@@ -167,52 +174,71 @@ async function createParentRoot(name: string): Promise<DictionaryChoice> {
   return item
 }
 
-function canSubmitEditor(): boolean {
+const { valid, fieldErrors, errors, edit, touch, resetValidation } = useFieldValidation<'name' | 'parentId'>(computed(() => {
+  const name = editorName.value.trim()
+  return { name: !name ? '请输入名称。' : [...name].length > maxNameLength.value ? '名称过长，请缩短后重试。' : undefined }
+}))
+const { enabled: canSubmitEditor, begin: beginEditor, finish: finishEditor } = useActionState(() => {
+  const name = editorName.value.trim()
+  if (!editorOpen.value || !definition.value || !valid.value) return false
+  if (editorMode.value === 'rename') return Boolean(selected.value &&
+    normalizeDictionaryName(name) !== normalizeDictionaryName(selected.value.name))
   return !(definition.value?.hierarchical && editorMode.value === 'create'
     && parentOptionsStatus.value !== 'ready')
+}, busy)
+
+function resetEditorFeedback() {
+  resetValidation()
+  editorFailure.value = undefined
+}
+
+function changeParent(id: string) {
+  editorParentId.value = id
+  edit('parentId')
 }
 
 async function submitEditor(): Promise<void> {
-  if (!definition.value || !canSubmitEditor()) return
-  editorError.value = ''
+  if (!definition.value || !beginEditor()) return
+  resetEditorFeedback()
   const name = editorName.value.trim()
-  if (!name || [...name].length > maxNameLength.value) {
-    editorError.value = `请输入 1-${maxNameLength.value} 个字符。`
-    return
-  }
-  busy.value = true
   try {
     if (editorMode.value === 'create') {
       await createDictionaryItem(definition.value.type, name, editorParentId.value || undefined)
-      showToast('已新增')
+      notify('已新增')
     } else if (selected.value) {
       selected.value = await renameDictionaryItem(definition.value.type, selected.value.id, name)
-      showToast('名称已更新')
+      notify('名称已更新')
     }
     editorOpen.value = false
     await load('refresh')
   } catch (cause) {
     const requestError = normalizeRequestError(cause)
-    editorError.value = requestError.fieldErrors.name?.[0] ?? requestError.fieldErrors.parentId?.[0] ?? requestError.message
+    errors.name = requestError.fieldErrors.name?.[0]
+    if (editorMode.value === 'create' && definition.value?.hierarchical) {
+      errors.parentId = requestError.fieldErrors.parentId?.[0]
+    }
+    if (!errors.name && !errors.parentId) editorFailure.value = requestError
   } finally {
-    busy.value = false
+    finishEditor()
   }
 }
 
 function openActions(item: DictionaryListItem): void {
+  if (busy.value || refreshing.value) return
   selected.value = items.value.find((candidate) => candidate.id === item.id)
-  actionsOpen.value = true
+  actionsOpen.value = Boolean(selected.value)
 }
 
 function openRename(): void {
-  if (!selected.value) return
+  if (!selected.value || busy.value || editorOpen.value) return
   editorMode.value = 'rename'
   editorName.value = selected.value.name
-  editorError.value = ''
+  resetEditorFeedback()
   editorOpen.value = true
 }
 
 async function openMerge(): Promise<void> {
+  if (!selected.value || busy.value || mergeOpen.value || definition.value?.type !== 'product') return
   mergeQuery.value = ''
   mergeTargetId.value = ''
   mergePreview.value = undefined
@@ -221,8 +247,10 @@ async function openMerge(): Promise<void> {
   await loadMergeCandidates('')
 }
 
+let mergeRevision = 0
 async function loadMergeCandidates(query: string): Promise<void> {
-  if (!selected.value) return
+  if (!mergeOpen.value || !selected.value || mergeBusy.value) return
+  const revision = ++mergeRevision
   mergeCandidateStatus.value = 'loading'
   mergeError.value = ''
   mergeCandidateError.value = undefined
@@ -230,19 +258,23 @@ async function loadMergeCandidates(query: string): Promise<void> {
   mergePreview.value = undefined
   try {
     const page = await listDictionaryCandidates('product', query)
+    if (revision !== mergeRevision || !mergeOpen.value) return
     mergeCandidates.value = page.items.filter((item) => item.id !== selected.value?.id)
     mergeCandidateStatus.value = 'ready'
   } catch (cause) {
+    if (revision !== mergeRevision || !mergeOpen.value) return
     mergeCandidateStatus.value = 'error'
     mergeCandidateError.value = normalizeRequestError(cause)
   }
 }
 
+const canPreview = computed(() => mergeOpen.value && !mergeBusy.value && !!selected.value &&
+  mergeCandidateStatus.value === 'ready' && mergeCandidates.value.some(item => item.id === mergeTargetId.value))
+const canMerge = computed(() => canPreview.value && mergePreview.value?.source.id === selected.value?.id &&
+  mergePreview.value?.target.id === mergeTargetId.value)
+
 async function loadMergePreview(): Promise<void> {
-  if (!selected.value || !mergeTargetId.value) {
-    mergeError.value = '请选择要保留的商品。'
-    return
-  }
+  if (!selected.value || !canPreview.value) return
   mergeBusy.value = true
   mergeError.value = ''
   try {
@@ -256,7 +288,7 @@ async function loadMergePreview(): Promise<void> {
 }
 
 async function confirmMerge(): Promise<void> {
-  if (!selected.value || !mergeTargetId.value || !mergePreview.value) return
+  if (!mergeConfirmOpen.value || !selected.value || !canMerge.value) return
   mergeBusy.value = true
   try {
     await mergeProduct(selected.value.id, mergeTargetId.value)
@@ -264,12 +296,12 @@ async function confirmMerge(): Promise<void> {
     mergeOpen.value = false
     actionsOpen.value = false
     selected.value = undefined
-    showToast('商品已合并，历史名称快照保持不变')
+    notify('商品已合并，历史名称快照保持不变')
     await load('refresh')
   } catch (cause) {
     mergeConfirmOpen.value = false
     mergeError.value = normalizeRequestError(cause).message
-    showToast(mergeError.value, 'error')
+    notify(mergeError.value, 'error')
   } finally {
     mergeBusy.value = false
   }
@@ -277,17 +309,18 @@ async function confirmMerge(): Promise<void> {
 
 
 async function mutateSelected(): Promise<void> {
-  if (!definition.value || !selected.value || busy.value) return
+  if (!definition.value || !selected.value || busy.value || !actionsOpen.value ||
+      (selected.value.status === 'ACTIVE') !== statusConfirmOpen.value) return
   busy.value = true
   try {
     const next = selected.value.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'
     selected.value = await changeDictionaryItemStatus(definition.value.type, selected.value.id, next)
-    showToast(next === 'ACTIVE' ? '已恢复，可用于新记录' : '已停用，历史引用保持不变')
+    notify(next === 'ACTIVE' ? '已恢复，可用于新记录' : '已停用，历史引用保持不变')
     statusConfirmOpen.value = false
     actionsOpen.value = false
     await load('refresh')
   } catch (cause) {
-    showToast(normalizeRequestError(cause).message, 'error')
+    notify(normalizeRequestError(cause).message, 'error')
   } finally { busy.value = false }
 }
 
@@ -300,12 +333,35 @@ async function reorder(move: ReorderMove): Promise<void> {
     await moveDictionaryItem(type, move.id, move.direction, move.targetId)
     if (definition.value?.type !== type) return
     await load('refresh')
-    showToast('顺序已更新')
+    notify('顺序已更新')
   } catch (cause) {
     if (definition.value?.type !== type) return
-    showToast(normalizeRequestError(cause).message, 'error')
+    notify(normalizeRequestError(cause).message, 'error')
     if (definition.value?.type !== type) return
     await load('refresh')
+  } finally { busy.value = false }
+}
+
+function openDelete(): void {
+  if (!actionsOpen.value || busy.value || selected.value?.status !== 'INACTIVE' || selected.value.referenced) return
+  deleteError.value = ''
+  deleteConfirmOpen.value = true
+}
+
+async function deleteSelected(): Promise<void> {
+  const item = selected.value
+  if (!deleteConfirmOpen.value || !item || item.status !== 'INACTIVE' || item.referenced || busy.value) return
+  busy.value = true
+  deleteError.value = ''
+  try {
+    await deleteDictionaryItem(datasetId, item)
+    deleteConfirmOpen.value = false
+    actionsOpen.value = false
+    selected.value = undefined
+    notify('已删除')
+    await load('refresh')
+  } catch (cause) {
+    deleteError.value = normalizeRequestError(cause).message
   } finally { busy.value = false }
 }
 
@@ -316,19 +372,14 @@ function requestStatusChange(): void {
   } else void mutateSelected()
 }
 
-function showToast(message: string, kind: 'success' | 'error' = 'success'): void {
-  toastMessage.value = message
-  toastKind.value = kind
-  toastOpen.value = true
-}
 
 function handleEmptyAction(): void {
   if (appliedQuery.value || statusFilter.value) {
     queryDraft.value = ''
     appliedQuery.value = ''
-    statusFilter.value = ''
     pageIndex.value = 0
-    void load()
+    if (statusFilter.value) statusFilter.value = ''
+    else void load()
   } else {
     void openCreate()
   }
@@ -393,6 +444,7 @@ useRefreshOnReturn(() => load('refresh'))
         <button
           type="button"
           class="primary-button dictionary-add-button"
+          :disabled="busy || editorOpen || isAccessDenied(error)"
           @click="openCreate"
         >
           <Plus
@@ -409,7 +461,7 @@ useRefreshOnReturn(() => load('refresh'))
         :total="status === 'ready' || status === 'empty' ? data?.total : undefined"
         :page="pageIndex"
         :shown="status === 'ready' ? items.length : undefined"
-        :refreshing="refreshing || status === 'loading' || isAccessDenied(error)"
+        :refreshing="busy || refreshing || status === 'loading' || isAccessDenied(error)"
         @search="search"
         @refresh="load('refresh')"
       />
@@ -442,7 +494,7 @@ useRefreshOnReturn(() => load('refresh'))
         :page="pageIndex"
         :total="data?.total ?? 0"
         :label="definition.label"
-        :busy="refreshing"
+        :busy="busy || refreshing"
         @update:page="turnPage"
       />
     </AppAsyncRegion>
@@ -453,7 +505,7 @@ useRefreshOnReturn(() => load('refresh'))
         v-model:open="actionsOpen"
         :busy="busy || mergeBusy"
         :title="selected?.name ?? `${definition.label}操作`"
-        :description="selected?.referenced ? '此项已被引用；改名或停用不会改写历史名称快照。' : '管理操作只影响本机账本。'"
+        :description="selected?.referenced ? '此项仍被引用，无法删除。改名或停用会保留历史名称。' : '管理操作只影响本机账本。'"
       >
         <div
           v-if="selected"
@@ -474,6 +526,15 @@ useRefreshOnReturn(() => load('refresh'))
             {{ selected.status === 'ACTIVE' ? '停用' : '恢复' }}
           </button>
           <button
+            v-if="selected.status === 'INACTIVE' && !selected.referenced"
+            type="button"
+            class="danger-text"
+            :disabled="busy"
+            @click="openDelete"
+          >
+            删除
+          </button>
+          <button
             v-if="definition.type === 'product'"
             type="button"
             class="danger-text"
@@ -486,11 +547,26 @@ useRefreshOnReturn(() => load('refresh'))
       </AppDrawer>
 
       <AppDialog
+        id="dictionary-delete-confirm"
+        v-model:open="deleteConfirmOpen"
+        :title="`删除“${selected?.name ?? '此选项'}”？`"
+        description="删除后不会进入回收站，无法撤销。"
+        confirm-label="确认删除"
+        :confirm-disabled="selected?.status !== 'INACTIVE' || selected.referenced"
+        danger
+        :busy="busy"
+        @confirm="deleteSelected"
+      >
+        <p v-if="deleteError" class="field-error" role="alert">{{ deleteError }}</p>
+      </AppDialog>
+
+      <AppDialog
         id="dictionary-status-confirm"
         v-model:open="statusConfirmOpen"
         :title="`停用${selected?.name ?? '此选项'}？`"
         description="停用后不再作为新记录的候选；已有账目、历史名称和引用保持不变，可随时恢复。"
         confirm-label="停用"
+        :confirm-disabled="selected?.status !== 'ACTIVE'"
         :busy="busy"
         @confirm="mutateSelected"
       />
@@ -539,6 +615,7 @@ useRefreshOnReturn(() => load('refresh'))
             <template #default="{ describedBy }">
               <select
                 id="merge-target"
+                :disabled="mergeBusy"
                 v-model="mergeTargetId"
                 :aria-describedby="describedBy"
                 @change="mergePreview = undefined; mergeError = ''"
@@ -560,7 +637,7 @@ useRefreshOnReturn(() => load('refresh'))
             v-if="mergeCandidateStatus === 'ready' && mergeCandidates.length > 0"
             type="button"
             class="secondary-button"
-            :disabled="mergeBusy || !mergeTargetId"
+            :disabled="!canPreview"
             @click="loadMergePreview"
           >
             {{ mergeBusy ? '正在计算影响…' : '预览合并影响' }}
@@ -578,8 +655,8 @@ useRefreshOnReturn(() => load('refresh'))
             v-if="mergePreview"
             type="button"
             class="danger-button"
-            :disabled="mergeBusy"
-            @click="mergeConfirmOpen = true"
+            :disabled="!canMerge"
+            @click="canMerge && (mergeConfirmOpen = true)"
           >
             继续合并
           </button>
@@ -592,6 +669,7 @@ useRefreshOnReturn(() => load('refresh'))
         title="确认合并商品？"
         :description="mergePreview ? `${mergePreview.source.name}会合并到${mergePreview.target.name}。此操作不能在页面中撤销。` : ''"
         confirm-label="确认合并"
+        :confirm-disabled="!canMerge"
         danger
         :busy="mergeBusy"
         @confirm="confirmMerge"
@@ -604,7 +682,7 @@ useRefreshOnReturn(() => load('refresh'))
         :description="editorDescription"
         :confirm-label="editorMode === 'create' ? '新增' : '保存名称'"
         :busy="busy"
-        :confirm-disabled="!canSubmitEditor()"
+        :confirm-disabled="!canSubmitEditor"
         @confirm="submitEditor"
       >
         <div class="dictionary-editor-form">
@@ -623,12 +701,16 @@ useRefreshOnReturn(() => load('refresh'))
             field-id="dictionary-name"
             label="名称"
             :help="`最多 ${maxNameLength} 个字符；等价名称不会重复创建。`"
-            :error="editorError"
+            :error="fieldErrors.name"
           >
             <template #default="{ describedBy }">
               <input
                 id="dictionary-name"
                 v-model="editorName"
+                :disabled="busy"
+                :aria-invalid="Boolean(fieldErrors.name) || undefined"
+                @input="edit('name')"
+                @focusout="touch('name')"
                 :maxlength="maxNameLength"
                 autocomplete="off"
                 :aria-describedby="describedBy"
@@ -639,16 +721,24 @@ useRefreshOnReturn(() => load('refresh'))
           <DictionaryCombobox
             v-if="definition.hierarchical && editorMode === 'create' && parentOptionsStatus === 'ready'"
             input-id="dictionary-parent"
+            :disabled="busy"
             :clear-on-input="false"
             type="expense-category"
             label="父分类"
             optional
             :items="activeRoots"
             :model-value="editorParentId"
+            :error="fieldErrors.parentId"
             :load-items="searchParentRoots"
             :create-item="createParentRoot"
-            @select="editorParentId = $event.id"
-            @clear="editorParentId = ''"
+            @select="changeParent($event.id)"
+            @clear="changeParent('')"
+          />
+          <AppRequestError
+            v-if="editorFailure"
+            title="字典项保存失败"
+            :error="editorFailure"
+            :show-retry="false"
           />
         </div>
       </AppDialog>
@@ -657,6 +747,7 @@ useRefreshOnReturn(() => load('refresh'))
         v-model:open="toastOpen"
         :message="toastMessage"
         :kind="toastKind"
+        :notification-key="notificationKey"
       />
     </template>
   </PageWorkspace>

@@ -7,11 +7,12 @@ import { generateKeyPairSync, sign, createHash } from 'node:crypto'
 import { recordInstalledApplication, renewalReclamation, planRenewalCleanup, applyRenewalCleanup } from '../lib/ios-renewal-cleanup.mjs'
 import { historicalArtifactInventory, initializeHistoricalArtifacts } from '../lib/ios-artifact-initialization.mjs'
 import { retainSignatureRenewal } from '../lib/ios-signature-maintenance.mjs'
-import { registerArtifact, finishArtifact, planArtifactCleanup, applyArtifactCleanup, artifactProtection } from '../lib/ios-artifacts.mjs'
+import { registerArtifact, finishArtifact, planArtifactCleanup, applyArtifactCleanup, artifactProtection, maintainArtifacts } from '../lib/ios-artifacts.mjs'
 import { archiveFiles, verifyReleaseArchive } from '../lib/ios-release.mjs'
 import { hashPaths } from '../lib/ios-debug.mjs'
 
 function fixture(t) {
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: 100 * 1024 ** 3, bsize: 1 }))
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-artifact-init-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const write = (name, value) => {
@@ -25,6 +26,46 @@ function fixture(t) {
   return { root, write }
 }
 const idle = { opened: [], isAlive: () => false }
+
+function historicalReport(t) {
+  const p = fixture(t)
+  t.mock.method(fs, 'statfsSync', () => ({ bavail: 15 * 1024 ** 3, bsize: 1 }))
+  const relative = '.local/ios/tmp/ai-agent/ios-ci-history'
+  const id = 'a'.repeat(64)
+  p.write(relative + '/ci-plan.json', { schema: 1, suites: [], id })
+  const report = p.write(relative + '/ci-result.json', { plan: id, status: 'passed' })
+  const index = path.join(p.root, '.local/ios/maintenance/artifacts.json')
+  const inventory = historicalArtifactInventory(p.root, idle)
+  assert.equal(fs.existsSync(index), false)
+  return { ...p, inventory, index, relative, report }
+}
+
+test('历史纳管：仅登记也会写入索引，后续自动维护按实际空间回收', async t => {
+  const { root, inventory, index, relative, report } = historicalReport(t)
+  const catalog = await initializeHistoricalArtifacts(root, inventory, { ...idle, catalogOnly: true })
+  assert.equal(catalog.catalogOnly, true)
+  assert.deepEqual(catalog.selected, [])
+  assert.ok(fs.existsSync(report))
+  const [row] = JSON.parse(fs.readFileSync(index)).records
+  assert.equal(row.path, relative)
+  assert.equal(row.initialized, true)
+  assert.equal(row.pinned, false)
+  assert.equal(row.usedAt, inventory.entries[0].usedAt)
+  assert.deepEqual(planArtifactCleanup(root).selected.map(item => item.path), [relative])
+  const result = await maintainArtifacts(root)
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.deleted, [relative])
+  assert.equal(fs.existsSync(report), false)
+})
+
+test('历史纳管：低空间不扩大初始化的常规回收范围', async t => {
+  const { root, inventory, relative, report } = historicalReport(t)
+  const initialized = await initializeHistoricalArtifacts(root, inventory, idle)
+  assert.deepEqual(initialized.errors, [])
+  assert.deepEqual(initialized.deleted, [])
+  assert.ok(fs.existsSync(report))
+  assert.deepEqual(planArtifactCleanup(root).selected.map(item => item.path), [relative])
+})
 
 test('历史初始化只纳管协议匹配、无占用的原件，未知/链接/活动目录保留', async t => {
   const p = fixture(t), base = '.local/ios/tmp/ai-agent/'
@@ -429,6 +470,20 @@ test('回收续签拒绝 App 链接，原包与外部目录不受影响', async 
   assert.ok(fs.existsSync(path.join(p.original, 'App.app/main')))
 })
 
+
+test('预览后未完成安装登记损坏，旧续签包也停止回收', async t => {
+  const p = await renewalPair(t)
+  const plan = planArtifactCleanup(p.root)
+  assert.equal(plan.renewals.selected.length, 1)
+  p.write('.local/ios/maintenance/dev-install-invalid.json', {})
+  const preview = planArtifactCleanup(p.root)
+  assert.deepEqual(preview.renewals.selected, [])
+  assert.ok(preview.warnings.some(w => w.includes('安装登记')))
+  const result = await applyArtifactCleanup(p.root, plan)
+  assert.deepEqual(result.reclaimedRenewals, [])
+  assert.ok(result.errors.some(row => row.error.includes('安装登记')))
+  assert.ok(fs.existsSync(path.join(p.first, 'App.app/main')))
+})
 
 test('共享续签入口拒绝遗漏引用读取器，并保护同一权威读取器中的文档与迟到引用', async t => {
   const p = await renewalPair(t), relative = path.relative(p.root, p.first)

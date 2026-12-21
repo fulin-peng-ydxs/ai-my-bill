@@ -1,4 +1,5 @@
 import type { SqlSession } from '../ledgerDatabase'
+import { DRAFT_TTL_MS } from '../../domain/ledgerDraft'
 import { LocalError } from '../../domain/localError'
 import { dictionaryDisplayName, normalizedDictionaryName, unicodeCodePointLength } from '../../domain/text'
 import { dictionaryKinds, type DictionaryItem, type DictionaryType } from './types'
@@ -17,14 +18,27 @@ const referenceFields = ['product_id', 'primary_category_id', 'secondary_categor
   'funding_channel_id', 'purchase_channel_id', 'location_label_id', 'income_category_id', 'payer_id'] as const
 const recentFields = ['merged_into_id', 'default_primary_category_id', 'default_secondary_category_id',
   'default_unit_id', 'last_funding_channel_id', 'last_purchase_channel_id'] as const
-export const referencedSql = `(
+// 付款方和商品自身的扩展行随主体删除。子分类、有效草稿（含换商品时可恢复的旧值）也会使用字典 ID。
+const draftReferences = `OR EXISTS(SELECT 1 FROM ledger_draft draft, json_each(draft.data_json) field
+    WHERE julianday(draft.updated_at) > julianday('now') - ${DRAFT_TTL_MS / 86400000}
+    AND ((field.key GLOB '*Id' AND field.value=d.id)
+      OR (field.key='productSelectionState' AND EXISTS(
+        SELECT 1 FROM json_each(CASE WHEN json_valid(field.value) THEN field.value ELSE '{}' END, '$.rollback') prior
+        WHERE prior.key GLOB '*Id' AND json_extract(CASE WHEN prior.type='object' THEN prior.value END,'$.before')=d.id))))`
+
+// v5 才引入草稿表。旧版本连 SQL 预编译都不能引用该表。
+export function referencedSql(sql: SqlSession): string {
+  return `(
   EXISTS(SELECT 1 FROM ledger_entry l WHERE ${referenceFields.map(field => `l.${field}=d.id`).join(' OR ')})
   OR EXISTS(SELECT 1 FROM daily_entry_template t WHERE ${referenceFields.map(field => `t.${field}=d.id`).join(' OR ')})
   OR EXISTS(SELECT 1 FROM product_details r WHERE ${recentFields.map(field => `r.${field}=d.id`).join(' OR ')})
+  OR EXISTS(SELECT 1 FROM dictionary_item child WHERE child.parent_id=d.id)
   OR EXISTS(SELECT 1 FROM preference f WHERE f.key='defaultFundingChannelId' AND json_extract(f.value,'$')=d.id)
   OR EXISTS(SELECT 1 FROM product_merge_event e WHERE e.source_product_id=d.id OR e.target_product_id=d.id)
-  OR EXISTS(SELECT 1 FROM payer_details r WHERE r.payer_id=d.id OR r.last_income_category_id=d.id OR r.last_funding_channel_id=d.id)
+  OR EXISTS(SELECT 1 FROM payer_details r WHERE r.last_income_category_id=d.id OR r.last_funding_channel_id=d.id)
+  ${sql.schemaVersion >= 5 ? draftReferences : ''}
 )`
+}
 export const dictionaryFromSql = `FROM dictionary_item d
   LEFT JOIN dictionary_item parent ON parent.id=d.parent_id
   LEFT JOIN product_details product ON product.product_id=d.id`
@@ -85,7 +99,7 @@ export function projectDictionary(type: DictionaryType, row: DictionaryRow): Dic
 
 export async function requireDictionary(sql: SqlSession, type: DictionaryType, id: string): Promise<DictionaryRow> {
   requireId(id)
-  const rows = await sql.query(`SELECT d.*, parent.name AS parent_name, ${referencedSql} AS referenced
+  const rows = await sql.query(`SELECT d.*, parent.name AS parent_name, ${referencedSql(sql)} AS referenced
     ${dictionaryFromSql} WHERE d.kind=? AND d.id=? AND ${visibleSql}`, [requireType(type), id])
   if (!rows.length) {
     throw new LocalError('DICTIONARY_ITEM_NOT_FOUND', '字典项不存在。')

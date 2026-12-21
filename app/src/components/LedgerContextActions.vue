@@ -39,7 +39,7 @@ defineEmits<{
         type="button"
         :class="{ 'danger-text': action.danger }"
         :disabled="busy || action.disabled"
-        @click="$emit('select', action.key)"
+        @click="open && !busy && !action.disabled && $emit('select', action.key)"
       >
         {{ action.label }}
       </button>

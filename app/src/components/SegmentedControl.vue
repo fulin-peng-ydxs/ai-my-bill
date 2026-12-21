@@ -37,7 +37,7 @@ const emit = defineEmits<{
       type="button"
       :aria-pressed="modelValue === option.value"
       :disabled="option.disabled"
-      @click="emit('update:modelValue', option.value)"
+      @click="!option.disabled && option.value !== modelValue && emit('update:modelValue', option.value)"
     >
       {{ option.label }}
     </button>

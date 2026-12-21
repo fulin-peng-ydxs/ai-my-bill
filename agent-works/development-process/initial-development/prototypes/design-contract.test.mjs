@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { css, htmlFiles, readPrototype } from "./contract-test.helpers.mjs";
 
-// 归档检查以本目录的原型契约为基线，不随当前 DESIGN.md 的文案或组件登记变化。
+// 归档检查以初始开发的原型契约为基线，不随当前 DESIGN.md 的文案或组件登记变化。
 const expenseEntry = readPrototype("expense-entry.html");
 const billDetails = readPrototype("bill-details.html");
 const reports = readPrototype("reports.html");

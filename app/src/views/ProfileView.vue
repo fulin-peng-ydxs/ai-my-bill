@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useFeedback } from '../composables/useFeedback'
 import { computed, ref, watch } from 'vue'
 import AppDrawer from '../components/AppDrawer.vue'
 import AppDialog from '../components/AppDialog.vue'
@@ -32,9 +33,7 @@ const drawerOpen = ref(false)
 const activeSetting = ref('appearance')
 const resetOpen = ref(false)
 const resetError = ref<RequestError>()
-const toastOpen = ref(false)
-const toastMessage = ref('')
-const toastKind = ref<'success' | 'error'>('success')
+const { toastOpen, toastMessage, toastKind, notificationKey, notify } = useFeedback()
 const fullExportRequest = { scope: 'ALL_DATA' as const }
 const fundingRequest = useLatestRequest<Awaited<ReturnType<typeof listDictionaryCandidates>>>()
 const fundingOptions = computed(() => fundingRequest.data.value?.items ?? [])
@@ -80,6 +79,7 @@ function openSetting(key: string) {
   drawerOpen.value = true
 }
 function updatePreference(value: Partial<PreferenceRequest>) {
+  if (preferencesStore.isSaving) return
   void preferencesStore.update(value).catch(() => undefined)
 }
 function selectDefaultFunding(item: { id: string }) {
@@ -91,21 +91,19 @@ async function retryPreferences() {
 async function retryActive() {
   await retryPreferences()
 }
+function openReset() {
+  resetError.value = undefined
+  resetOpen.value = true
+}
 async function confirmReset() {
+  if (!resetOpen.value || !preferencesStore.canReset) return
   try {
     await preferencesStore.reset()
     resetOpen.value = false
-    toastKind.value = 'success'
-    toastMessage.value = '偏好已恢复默认。'
-    toastOpen.value = true
+    notify('偏好已恢复默认。')
   } catch (error) {
     resetError.value = normalizeRequestError(error)
   }
-}
-function showExportNotice(message: string, kind: 'success' | 'error') {
-  toastMessage.value = message
-  toastKind.value = kind
-  toastOpen.value = true
 }
 </script>
 
@@ -143,8 +141,8 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         <button
           type="button"
           class="text-action reset-preferences-action"
-          :disabled="preferencesStore.isSaving"
-          @click="resetError = undefined; resetOpen = true"
+          :disabled="!preferencesStore.canReset"
+          @click="preferencesStore.canReset && openReset()"
         >
           恢复默认偏好
         </button>
@@ -160,7 +158,7 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         <DataExportAction
           :request="fullExportRequest"
           presentation="setting"
-          @notify="showExportNotice"
+          @notify="notify"
         />
         <DataManagementActions />
       </SettingsDisclosureList>
@@ -297,7 +295,7 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         description="资金渠道、明细范围、报表范围、最近记账类型和主题都会恢复默认。"
         confirm-label="确认恢复"
         :busy="preferencesStore.isSaving"
-        :confirm-disabled="Boolean(resetError && !canRetryRequest(resetError))"
+        :confirm-disabled="!preferencesStore.canReset || Boolean(resetError && !canRetryRequest(resetError))"
         @confirm="confirmReset"
       >
         <AppRequestError
@@ -311,6 +309,7 @@ function showExportNotice(message: string, kind: 'success' | 'error') {
         v-model:open="toastOpen"
         :message="toastMessage"
         :kind="toastKind"
+        :notification-key="notificationKey"
       />
     </template>
   </PageWorkspace>

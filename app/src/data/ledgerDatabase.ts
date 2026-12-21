@@ -8,6 +8,8 @@ import { assertSchema, type SchemaObject } from './migrations/schema'
 import { defaultSeed, seedValues, type Seed } from './seed/defaults'
 
 export interface SqlSession {
+  /** 当前连接的目标结构版本，历史账本只能查询已引入的表。 */
+  readonly schemaVersion: number
   query(sql: string, values?: (string | number | null)[]): Promise<Record<string, unknown>[]>
   run(sql: string, values?: (string | number | null)[]): Promise<number>
 }
@@ -28,6 +30,7 @@ const owners = new Set<string>()
 export class LedgerDatabase {
   private readonly queue = new SerialQueue()
   private connection?: NativeDatabase
+  private reconciled = false
   private ready = false
   private existingOnly = false
   private claimed = false
@@ -146,6 +149,7 @@ export class LedgerDatabase {
       this.maintenanceRecovery = true
       // 关闭失败必须终止，不允许跨过仍活跃的句柄替换文件。
       await this.closeNativeConnection()
+      await this.releaseOrphanedConnection()
       const result = await task()
       await this.recoverMaintenance()
       return result
@@ -168,7 +172,17 @@ export class LedgerDatabase {
     return new LocalError('DATABASE_BUSY', '正在保护或切换账本，请稍后重试。', { retryable: true })
   }
 
+  /** WebContent 重载可能只丢失 JS 句柄。取得独占权后、执行任何文件恢复前，
+   * 仅释放正式库的遗留连接。插件对不存在的连接安全返回，失败则下次重试。 */
+  private async releaseOrphanedConnection() {
+    if (this.reconciled || this.name !== 'ledger') return
+    if ((await nativeSqlite.isConnection(this.name, false)).result) throw this.busy()
+    await nativeSqlite.closeConnection(this.name, false)
+    this.reconciled = true
+  }
+
   private async connect() {
+    await this.releaseOrphanedConnection()
     if (!this.chain.length || this.chain.some((m, i) => m.version !== i + 1)) this.refuse('迁移版本不连续。')
     await this.files.recover?.({ name: this.name })
     const availability = await this.files.assertAvailable?.({ name: this.name })
@@ -232,6 +246,7 @@ export class LedgerDatabase {
   private session(onRun?: (statement: string, changes: number) => void): SqlSession {
     const connection = this.connection!
     return {
+      schemaVersion: this.chain.length,
       query: async (sql, values = []) => (await connection.query(sql, values)).values ?? [],
       run: async (sql, values = []) => {
         const changes = (await connection.run(sql, values, false)).changes?.changes ?? 0

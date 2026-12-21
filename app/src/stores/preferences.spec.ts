@@ -14,6 +14,24 @@ beforeEach(() => {
   api.read.mockResolvedValue(response())
 })
 describe('本地偏好唯一状态源', () => {
+  it('默认值不重复保存或恢复，写入中拦截重置，恢复后再次禁用', async () => {
+    const store = usePreferencesStore()
+    await store.initialize('a')
+    expect(store.canReset).toBe(false)
+    await store.update({ themeMode: 'SYSTEM' })
+    await store.reset()
+    expect(api.save).not.toHaveBeenCalled()
+    expect(api.reset).not.toHaveBeenCalled()
+    api.save.mockResolvedValueOnce(response({ themeMode: 'LIGHT' }))
+    const saving = store.update({ themeMode: 'LIGHT' })
+    expect(store.canReset).toBe(false)
+    await saving
+    expect(store.canReset).toBe(true)
+    api.reset.mockResolvedValueOnce(response())
+    await Promise.all([store.reset(), store.reset()])
+    expect(api.reset).toHaveBeenCalledTimes(1)
+    expect(store.canReset).toBe(false)
+  })
   it('初始读取失败后保存其他字段，成功响应恢复尚未编辑的合法旧设置', async () => {
     api.read.mockRejectedValueOnce(new Error('暂时不可读'))
     const store = usePreferencesStore()

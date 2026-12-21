@@ -1,4 +1,5 @@
 import type { LedgerDatabase, SqlSession } from '../ledgerDatabase'
+import { assertDataset } from '../personal/datasetScope'
 import { LocalError } from '../../domain/localError'
 import {
   assertUniqueName, dictionaryFromSql, dictionaryOrderSql, fieldError, projectDictionary, referencedSql,
@@ -66,7 +67,7 @@ export class DictionaryService {
     return this.database.read(async sql => {
       const where = conditions.join(' AND ')
       const total = Number((await sql.query(`SELECT count(*) AS count ${dictionaryFromSql} WHERE ${where}`, values))[0].count)
-      const rows = await sql.query(`SELECT d.*, parent.name AS parent_name, ${referencedSql} AS referenced
+      const rows = await sql.query(`SELECT d.*, parent.name AS parent_name, ${referencedSql(sql)} AS referenced
         ${dictionaryFromSql} WHERE ${where} ORDER BY ${dictionaryOrderSql} LIMIT ? OFFSET ?`, [...values, size, page * size])
       return { items: rows.map(row => projectDictionary(type, row as DictionaryRow)), total, page, size }
     }, signal)
@@ -141,6 +142,21 @@ export class DictionaryService {
       await sql.run('UPDATE dictionary_item SET status=?,row_version=row_version+1 WHERE id=?', [status, id])
       await this.touchProduct(sql, type, id)
       return projectDictionary(type, await requireDictionary(sql, type, id))
+    })
+  }
+
+  /** 确认弹窗打开后引用和状态仍可能变化，写事务内重新核对，保留外键和触发器保护。 */
+  async remove(datasetId: string, type: DictionaryType, id: string, confirmedName: string): Promise<void> {
+    return this.database.write(async sql => {
+      await assertDataset(sql, datasetId)
+      const item = await requireDictionary(sql, type, id)
+      if (item.status !== 'INACTIVE' || item.name !== confirmedName) {
+        throw new LocalError('DICTIONARY_ITEM_CHANGED', '仅可删除已停用且名称未变的选项，请刷新后重试。')
+      }
+      if (item.referenced) {
+        throw new LocalError('DICTIONARY_ITEM_REFERENCED', '此项仍被引用，无法删除。')
+      }
+      await sql.run("DELETE FROM dictionary_item WHERE kind=? AND id=? AND status='INACTIVE'", [requireType(type), id])
     })
   }
 

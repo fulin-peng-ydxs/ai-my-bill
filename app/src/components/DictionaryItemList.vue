@@ -34,7 +34,7 @@ const emit = defineEmits<{ select: [item: DictionaryListItem], move: [move: Reor
       <div class="dictionary-item-copy">
         <strong>{{ item.name }}</strong>
         <span v-if="item.parentName">归属 {{ item.parentName }}</span>
-        <span v-if="historyHint && item.referenced">已被历史记录引用</span>
+        <span v-if="historyHint && item.referenced">已被引用</span>
       </div>
       <span
         class="status-badge"
@@ -45,7 +45,7 @@ const emit = defineEmits<{ select: [item: DictionaryListItem], move: [move: Reor
         class="icon-button"
         :aria-label="`管理${item.name}`"
         :disabled="busy"
-        @click="emit('select', item)"
+        @click="!busy && emit('select', item)"
       >
         <MoreHorizontal
           :size="20"

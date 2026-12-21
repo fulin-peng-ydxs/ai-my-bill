@@ -51,7 +51,7 @@ const statusOptions = [
       class="icon-button"
       :disabled="refreshing"
       :aria-label="`刷新${label}`"
-      @click="emit('refresh')"
+      @click="!refreshing && emit('refresh')"
     >
       <RefreshCw
         :size="18"

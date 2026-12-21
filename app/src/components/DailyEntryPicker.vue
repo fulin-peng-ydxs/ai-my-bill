@@ -14,7 +14,7 @@ import { isAccessDenied, normalizeRequestError, type RequestError } from '../api
 import { useLatestRequest } from '../composables/useLatestRequest'
 import EntryTypeSwitch from './EntryTypeSwitch.vue'
 
-const props = defineProps<{ entryType: DailyTemplateEntryType }>()
+const props = defineProps<{ disabled?: boolean, entryType: DailyTemplateEntryType }>()
 const emit = defineEmits<{ select: [selection: DailyTemplateSelection] }>()
 
 const open = ref(false)
@@ -50,8 +50,14 @@ async function load(): Promise<void> {
   await request.execute((signal) => listDailyTemplates(activeType.value, signal), { isEmpty: (page) => page.items.length === 0 })
 }
 
+const availableIds = computed(() => new Set(items.value.map(item => item.id)))
+function canUse(item: DailyTemplateSummary) {
+  return open.value && !props.disabled && !busyId.value && request.status.value === 'ready' &&
+    item.entryType === activeType.value && availableIds.value.has(item.id)
+}
+
 async function choose(item: DailyTemplateSummary): Promise<void> {
-  if (busyId.value) return
+  if (!canUse(item)) return
   busyId.value = item.id
   actionError.value = undefined
   const requestedGeneration = generation
@@ -68,7 +74,7 @@ async function choose(item: DailyTemplateSummary): Promise<void> {
 }
 
 async function remove(item: DailyTemplateSummary): Promise<void> {
-  if (busyId.value) return
+  if (!canUse(item)) return
   busyId.value = item.id
   actionError.value = undefined
   try {
@@ -87,7 +93,8 @@ async function remove(item: DailyTemplateSummary): Promise<void> {
   <button
     type="button"
     class="compact-action"
-    @click="open = true"
+    :disabled="disabled || Boolean(busyId)"
+    @click="!disabled && !busyId && (open = true)"
   >
     {{ entryType === 'EXPENSE' ? '日常支出' : '日常收入' }}
   </button>
@@ -129,7 +136,7 @@ async function remove(item: DailyTemplateSummary): Promise<void> {
             <button
               type="button"
               class="daily-template-choice"
-              :disabled="Boolean(busyId)"
+              :disabled="!canUse(item)"
               @click="choose(item)"
             >
               <strong>{{ item.displayName }}</strong>
@@ -141,8 +148,8 @@ async function remove(item: DailyTemplateSummary): Promise<void> {
             </button>
             <button
               type="button"
-              class="text-action daily-template-remove"
-              :disabled="Boolean(busyId)"
+              class="text-action danger-text daily-template-remove"
+              :disabled="!canUse(item)"
               :aria-label="`移除日常模板：${item.displayName}`"
               @click="remove(item)"
             >

@@ -1,49 +1,51 @@
 # 我的账单项目 AI 协作说明
 
-## 适用范围与事实源
+## 适用范围与查阅入口
 
-本文件约束整个仓库；子目录如新增 AGENTS.md，按就近且更具体规则执行。
+本文件约束整个仓库；子目录如新增 AGENTS.md，按就近且更具体规则执行
 
-- 业务以已确认需求及用户后续变更为准，不以当前实现缺失取消有效需求；依据及归档使用边界见[业务追溯入口](README.md#业务依据与历史追溯)。
-- UI 任务读取 [DESIGN.md](DESIGN.md) 的相关契约。本地数据契约由 [ledgerContracts.d.ts](app/src/domain/ledgerContracts.d.ts) 与真实服务共同维护。
-- 当前实现机制见[文档导航](README.md#代码入口与文档导航)，变量与加载规则见[环境架构](agent-works/architecture/environment-configuration.md)。
-- [README](README.md)维护使用入口与文档职责；CLAUDE 只链接本文件，不重复规则。
+- 判断功能范围先读[离线账本的业务范围](agent-works/architecture/architecture-decisions.md#离线账本的业务范围)
+- UI 任务读取 [DESIGN.md](DESIGN.md) 的相关契约。本地数据契约由 [ledgerContracts.d.ts](app/src/domain/ledgerContracts.d.ts) 与真实服务共同维护
+- 代码和文档入口见 [README](README.md#代码入口与文档导航)，变量与加载规则见[环境配置](agent-works/architecture/environment-configuration.md)
+- [CLAUDE](CLAUDE.md) 只链接本文件，不重复规则
 
 ## 代码与文档定位
 
-| 位置 | 职责/修改边界 |
-|---|---|
-| app/src、app/ios | 离线 iPhone 页面、本地业务/数据管理、原生 SQLite 与 Xcode 工程；当前机制见总体架构 |
-| app/native-tests、app/test-support、app/ios/App/NativeTests、app/ios/App/UITests | Node SQLite 辅助、共享数据场景、hosted XCTest 探针及外部 XCUITest；测试资源不进入生产 App |
-| scripts、config/ios-ci.json、.github/workflows | 本地工具、套件登记、常规检查与可信回执 |
-| agent-works | architecture 放当前技术事实，testing 放验证规范 |
-| .local、node_modules、app/dist、app/.native-test、app/ios/App/CapApp-SPM | 本机私密数据、依赖和生成产物，不提交；SPM 生成适配通过脚本维护，Package.resolved 提交锁定 |
+- `app/native-tests`、`app/test-support`、原生 NativeTests 和 UITests 的测试资源不进入生产 App
+- `.local`、`node_modules`、`app/dist`、`app/.native-test`、`app/ios/App/CapApp-SPM` 下的私密资料、依赖及生成物不提交。SPM 生成适配通过脚本维护，提交 Package.resolved 锁定依赖
 
-文档职责见 [README 导航](README.md#代码入口与文档导航)。
+未经用户明确要求，不新建或追加需求、计划、验收、自审或其他过程文档。改动涉及使用方式、架构、界面、验证步骤或本地数据契约时，同步更新对应说明
 
-未获用户明确要求，不新建或追加需求、计划、验收、自审或过程文档；这不影响 README、架构、DESIGN 和本地契约的事实维护。
+生成、借用或清理本地产物前，读取[本地产物保留](agent-works/testing/guide.md#本地产物保留与自动清理)。首次纳管、安装登记及续签收尾也按该专题执行
 
-生成、借用或清理本地产物前，读取[本地产物保留](agent-works/testing/guide.md#本地产物保留与自动清理)；历史纳管、安装登记及续签收尾也按该专题执行。
-
-本地运行资料按[环境配置](agent-works/architecture/environment-configuration.md)隔离：iOS 使用 `.local/ios/`，旧 `.local/web/` 与 `server/.local/web/` 只保留，不加载或清理；配置、数据库、日志、凭据及制品不得跨端共用，相对工作目录产生的 `.local` 同样分层。
+本地运行资料按[环境配置](agent-works/architecture/environment-configuration.md)隔离：iOS 使用 `.local/ios/`，旧 `.local/web/` 与 `server/.local/web/` 只保留，不加载或清理；配置、数据库、日志、凭据及制品不得跨端共用，相对工作目录产生的 `.local` 同样分层
 
 ## 工程与业务硬约束
 
-- Node.js 24 LTS、Vue 3、Vite、TypeScript、Pinia、Vue Router；Capacitor、原生 SQLite 与 Xcode。具体版本以仓库配置为准。
-- App 使用 Capacitor 与原生 SQLite，仅声明 iPhone、最低 iOS 27.0；随包运行，不配置远程入口，不用 Web/WASM/IndexedDB 替代原生账本。迁移保持原有页面布局、导航、组件与交互，围绕同一界面做必要 iPhone 适配。
-- 一期不引入 Redis、消息队列、微服务、地图服务、账户余额或转账能力。新增技术方案或未明确的业务规则先形成可评估选项。
-- 金额/数量用十进制精确类型，禁止二进制浮点处理业务金额；业务时间统一 Asia/Shanghai。
-- 本地错误包含 code、message、字段错误、traceId 与 retryable；页面不得展示 SQL、堆栈或凭据。数据/错误契约变更同步真实服务、类型及调用者。
-- App 后台任务必须幂等并明确作用域。
-- 页面变更按 DESIGN 维护页面、组件登记及响应式契约；导出、恢复与清空按[数据管理机制](agent-works/architecture/architecture-decisions.md#机制备份快照与数据集切换)保持文件补偿及数据集隔离。
-- secret、签名私钥、备份密码和真实数据不进入 Git、安装包或日志；生产包不得包含探针或测试写入口。
+- Node.js 24 LTS、Vue 3、Vite、TypeScript、Pinia、Vue Router；Capacitor、原生 SQLite 与 Xcode。具体版本以仓库配置为准
+- App 使用 Capacitor 与原生 SQLite，仅声明 iPhone、最低 iOS 27.0；随包运行，不配置远程入口，不用 Web/WASM/IndexedDB 替代原生账本。迁移保持原有页面布局、导航、组件与交互，围绕同一界面做必要 iPhone 适配
+- 一期不引入 Redis、消息队列、微服务、地图服务、账户余额或转账能力
+- 金额/数量用十进制精确类型，禁止二进制浮点处理业务金额；业务时间统一 Asia/Shanghai
+- 本地错误由 [LocalError](app/src/domain/localError.ts) 定义，包含 code、message、字段错误、traceId 与 retryable；页面通过[错误归一化](app/src/api/errors.ts)消费
+- 前后台任务的时钟保护、数据集及请求代次（generation）隔离见[生命周期机制](agent-works/architecture/architecture-decisions.md#机制调整回收站与前后台)
+- 页面变更同步维护[页面登记](DESIGN.md#9-页面登记索引)、[组件清单](DESIGN.md#42-核心目标组件清单)及[响应式契约](DESIGN.md#8-响应式行为)；导出、恢复与清空按[数据管理机制](agent-works/architecture/architecture-decisions.md#机制备份快照与数据集切换)保持文件补偿及数据集隔离
+- 表单、操作入口和反馈遵循[表单状态与校验时机](DESIGN.md#表单状态与校验时机)，按[交互状态验证矩阵](agent-works/testing/guide.md#交互状态验证矩阵)检查适用场景的可见结果、禁止出现的状态和写入副作用
+- 生产包不得包含探针或测试写入口；本机签名与私密材料的位置见[环境配置](agent-works/architecture/environment-configuration.md)
 
 ## 开发与验证
 
-运行、工具链及签名安装命令见 [README](README.md)。改动按[开发验证规范](agent-works/testing/guide.md)选择检查；任务时限、耗时告警和失败处置按其中的[分类判据](agent-works/testing/guide.md#原生局部调试与完整验收)执行。
+运行、工具链及签名安装命令见 [README](README.md)
 
-验证同时按改动风险与当前动作选择：开发先局部，PR 消费必需专项，维护发布使用 `release`，首次交付或明确的集中复核才用 `final`。归档只消费已合并 PR 的真实双门禁，不隐式构建、安装或重跑验收；本地相关新失败仍须以真实修复结果解除。结果复用与失败隔离按[统一验证入口](agent-works/testing/guide.md#统一套件按需-ci-与最终验收)执行。历史兼容、专项新增和范围调整统一遵守[验证机制维护约束](agent-works/testing/guide.md#验证机制维护约束)，机制变更须审查必要性及执行成本，不以测试绿灯替代判断。
+改动按[开发验证规范](agent-works/testing/guide.md)选择检查；任务时限与耗时告警按[任务时限与耗时分类](agent-works/testing/guide.md#任务时限与耗时分类)执行，失败处置与复验按[失败处理](agent-works/testing/guide.md#失败处理与复验资格)执行
 
-日常优先使用独立 iPhone 模拟器。生产改动推送前须取得对应候选的人工真机验收通过，由远端可信工作流核验；触发、豁免及结论复用统一按[设备选择](agent-works/testing/guide.md#离线-app-设备选择)执行。
+开发先做局部验证，PR 核验必需专项。涉及远端写入时先核对[操作范围与授权](agent-works/testing/guide.md#本地提交推送和合并)，失败或中断按[恢复步骤](agent-works/testing/guide.md#远端操作失败或中断)处理
 
-任何真机操作结束或交给用户业务验收前，执行[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)；AI 负责签名、安装与打开就绪，用户负责业务验收。
+维护发布默认用 `release`，`final` 的适用条件见[发布范围选择](agent-works/testing/guide.md#发布范围选择)。发布包归档前须核验已合并 PR 的真实双门禁，不隐式构建、安装或重跑验收
+
+按[补验材料](agent-works/testing/guide.md#结果复用与补验材料)和[发布消费](agent-works/testing/guide.md#结果汇总与发布消费)处理结果复用及相关新失败
+
+调整验证协议的兼容范围、新增专项或改变选测范围时，遵守[验证机制维护约束](agent-works/testing/guide.md#验证机制维护约束)
+
+日常优先使用独立 iPhone 模拟器。生产改动推送前须取得对应候选的人工真机验收通过，由远端可信工作流核验；触发、豁免及结论复用统一按[设备选择](agent-works/testing/guide.md#离线-app-设备选择)执行
+
+任何真机操作结束或交给用户业务验收前，执行[真机操作收尾](agent-works/testing/guide.md#真机操作收尾)；AI 负责签名、安装与打开就绪，用户负责业务验收

@@ -382,14 +382,14 @@ it('普通维度只传必要字段，价格精度与收入频次结果保持一�
   active = 'PRICE'
   const price = (await query.snapshot(dimensionFilters,undefined,undefined,'PRICE')).expense!.points[0]!
   expect(price.amount).toBe('12.35')
-  expect(price.detail).toContain('平均实际单位成本 12.00')
+  expect(price.detail).toMatch(/平均实际单位成本 12$/)
   expect(columns.PRICE).toEqual(expect.arrayContaining(['amount_text','price_text','quantity_text','unit_name_snapshot']))
   expect(columns.PRICE!.length).toBeLessThanOrEqual(12)
   active = 'INCOME_FREQUENCY'
   const frequency = (await query.snapshot({ ...dimensionFilters,scope:'INCOME' },undefined,undefined,'FREQUENCY')).income!.points[0]!
   expect(frequency.amount).toBe('1.00')
   expect(frequency.itemCount).toBe(1)
-  expect(frequency.detail).toContain('累计收入 ¥1000.00')
+  expect(frequency.detail).toContain('累计收入 ¥1,000 ·')
   expect(columns.INCOME_FREQUENCY).toContain('income_name')
   expect(columns.INCOME_FREQUENCY!.length).toBeLessThanOrEqual(8)
 })

@@ -42,7 +42,8 @@ export function markdownAnchors(text) {
 export function documentReferences(root, changed = []) {
   const tracked = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8' })
     .split('\0').filter(Boolean)
-  const maintained = file => /^[^/]+\.md$|^agent-works\/(?:architecture|testing)\/.*\.md$/i.test(file)
+  const maintained = file => file === 'agent-works/development-process/README.md' ||
+    /^[^/]+\.md$|^agent-works\/(?:architecture|testing)\/.*\.md$/i.test(file)
   const files = [...new Set([...tracked.filter(maintained),
     ...changed.filter(file => /\.md$/i.test(file))])].sort()
   let links = 0

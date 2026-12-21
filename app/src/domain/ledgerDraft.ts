@@ -23,7 +23,8 @@ export function sanitizeDraft(type: EntryType, value: unknown): Record<string, s
   const data: Record<string, string> = {}
   for (const [field, limit] of Object.entries(limits[type])) {
     const text = source[field]
-    if (text === undefined || text === '') {
+    // 显式清空数量或默认渠道必须跨重启保留，旧草稿缺省值仍按初始表单恢复。
+    if (text === undefined || text === '' && field !== 'quantity' && field !== 'fundingChannelId') {
       continue
     }
     if (typeof text !== 'string' || unicodeCodePointLength(text) > limit) {

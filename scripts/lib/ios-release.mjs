@@ -151,6 +151,15 @@ export function assertReleasePullRequest(pr, commit) {
 
 /** 发布前后可重复核验，不修改 manifest；重签也必须产生另一个 artifactId。 */
 export function verifyReleaseArchive(directory) {
+  return verifyArchive(directory, false)
+}
+
+/** 开发包共享逐文件核验，但正式安装、验收及归档入口均拒绝其身份。 */
+export function verifyDevelopmentBuild(directory) {
+  return verifyArchive(directory, true)
+}
+
+function verifyArchive(directory, development) {
   directory = path.resolve(directory)
   if (fs.realpathSync(directory) !== directory || !fs.lstatSync(directory).isDirectory())
     throw new Error('归档目录无效。')
@@ -181,6 +190,11 @@ export function verifyReleaseArchive(directory) {
     hashPaths(app, ['.']) !== manifest.artifactHash) throw new Error('归档 App 制品摘要不符。')
   const candidate = JSON.parse(fs.readFileSync(path.join(directory, 'candidate.json'), 'utf8'))
   const signature = JSON.parse(fs.readFileSync(path.join(directory, 'signature.json'), 'utf8'))
+  const worktree = manifest.stage === 'worktree'
+  if (development !== worktree || worktree !== (candidate.workingTree === true) ||
+      worktree !== (signature.workingTree === true) ||
+      (worktree && (manifest.productionInput !== undefined || candidate.productionInput !== undefined)))
+    throw new Error('开发包和发布制品不可混用。')
   if (!manifest.files.some(file => file.path === 'candidate.json') || !manifest.files.some(file => file.path === 'signature.json') ||
     candidate.version !== manifest.version || candidate.buildVersion !== String(manifest.build) || candidate.appId !== manifest.bundleId ||
     candidate.artifactHash !== manifest.artifactHash || signature.artifactHash !== candidate.artifactHash ||
