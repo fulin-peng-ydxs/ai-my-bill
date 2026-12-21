@@ -837,14 +837,18 @@ test('金额空值断言拒绝不可读值，调整输入保持无关用例范�
     const body=swift.slice(swift.indexOf('func '+name+'()'),swift.indexOf('func '+next+'()'))
     const check=source=>{
       assert.match(source,/guard let old = amount.value as\? String, old.isEmpty \|\| old == amount.placeholderValue else \{[\s\S]*XCTFail\([\s\S]*return/)
-      assert.match(source,/waitForExistence\(timeout: 3\)[\s\S]*amount.typeText\("[0-9]+"\)[\s\S]*XCTAssertLessThan\(app.frame.width, app.frame.height\)[\s\S]*app.coordinate\(withNormalizedOffset: CGVector\(dx: 0.92, dy: 0.965\)\).tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)[\s\S]*expectValue\(amount, "[0-9]+"\)/)
+      assert.match(source,/waitForExistence\(timeout: 3\)[\s\S]*amount\.typeText\("([0-9]+)"\)\s*XCTAssertLessThan\(app\.frame\.width, app\.frame\.height\)\s*dismissEntryKeyboard\(\)\s*expectValue\(amount, "\1"\)/)
+      assert.ok(source.includes('amount.typeText("'+value+'")'))
     }
     check(body)
     assert.throws(()=>check(body.replace('guard let old = amount.value as? String, old.isEmpty || old == amount.placeholderValue else {','if (amount.value as? String) != amount.placeholderValue {')))
     assert.throws(()=>check(body.replace('expectValue(amount, "'+value+'")','')))
-    const start=old.indexOf('        // 本套固定 14 Pro Max 竖屏',old.indexOf('func '+name+'()'))
-    const end=old.indexOf('        expectValue(amount, "'+value+'")',start)+('        expectValue(amount, "'+value+'")').length
-    old=old.slice(0,start)+'        replaceEntryField("adjustment-amount", "调整金额", "'+value+'")\n        dismissEntryKeyboard()'+old.slice(end)
+    assert.throws(()=>check(body.replace('dismissEntryKeyboard()', '')))
+    const start=body.indexOf('        let amount = entryField("adjustment-amount"')
+    const expected='        expectValue(amount, "'+value+'")'
+    const end=body.indexOf(expected,start)
+    assert.ok(start>=0 && end>start)
+    old=old.replace(body,body.slice(0,start)+'        replaceEntryField("adjustment-amount", "调整金额", "'+value+'")\n        dismissEntryKeyboard()'+body.slice(end+expected.length))
   }
   for(const name of ['test17ExpenseTemplateUpsert','test19DisableTemplateUnit','test21IncomeTemplateCycle',
     'test15ExpensePrepareSave','test16IncomeCFocusHandoff','test23SaveThemePreference','test37ReportTimeGrains'])

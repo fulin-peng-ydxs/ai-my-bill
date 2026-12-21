@@ -43,7 +43,7 @@ export function killOwnedGroup(pid, { signal = process.kill, snapshot = () =>
 
 export function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ios-ci-test-')))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
   const write = (name, value) => {
     const file = path.join(root, name)
     fs.mkdirSync(path.dirname(file), { recursive: true })
