@@ -1886,10 +1886,22 @@ final class DictionaryTouchTests: XCTestCase {
         let field = app.secureTextFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5),app.debugDescription)
         let expectLength = { (expected: Int) in
-            let start = ProcessInfo.processInfo.systemUptime
-            let observed = (field.value as? String ?? "").count
-            XCTAssertLessThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 3, "安全输入回读超出原窗口")
-            XCTAssertEqual(observed, expected, "安全输入尚未完整交付；仅记录长度，不输出口令")
+            // 安全输入的掩码可能晚于输入事件刷新。只重新读取长度，不重发输入或输出口令。
+            let deadline = ProcessInfo.processInfo.systemUptime + 3
+            var observed: Int?
+            let matches = NSPredicate { _, _ in
+                guard ProcessInfo.processInfo.systemUptime < deadline,
+                      let snapshot = try? self.app.secureTextFields.firstMatch.snapshot() else { return false }
+                let length = (snapshot.value as? String ?? "").count
+                guard ProcessInfo.processInfo.systemUptime <= deadline else { return false }
+                observed = length
+                return length == expected
+            }
+            if matches.evaluate(with: nil) { return }
+            let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+            let ready = XCTNSPredicateExpectation(predicate: matches, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: remaining), .completed,
+                           "安全输入回读超出原窗口，期望长度 \(expected)，实际长度 \(String(describing: observed))")
         }
         expectLength(0)
         field.tap()
@@ -1949,7 +1961,7 @@ final class DictionaryTouchTests: XCTestCase {
         let file = app.cells.matching(NSPredicate(format: "label CONTAINS %@",Self.dataFileStem)).firstMatch
         XCTAssertTrue(file.waitForExistence(timeout: 8),app.debugDescription)
         file.tap()
-        appears("校验备份")
+        XCTAssertTrue(app.buttons["校验备份"].waitForExistence(timeout: 10))
     }
     func test44DataCsv() {
         // 明细和我的都含同名导出入口；复用可见控件选择器，避免缓存页面的首个 AX 节点。
@@ -2053,7 +2065,7 @@ final class DictionaryTouchTests: XCTestCase {
         let file = app.cells.matching(NSPredicate(format: "label CONTAINS %@", Self.dataFileStem)).firstMatch
         XCTAssertTrue(file.waitForExistence(timeout: 8), app.debugDescription)
         file.tap()
-        appears("校验备份")
+        XCTAssertTrue(app.buttons["校验备份"].waitForExistence(timeout: 10))
         password("T12-safe-password")
         tap("校验备份")
         appears("确认恢复范围")

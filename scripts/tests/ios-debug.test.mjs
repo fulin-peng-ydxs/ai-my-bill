@@ -767,6 +767,21 @@ test('CSV 原生导出复用可见控件选择器，不绑定旧页面首个同�
   assert.throws(() => verify(swift.replace('appears("已导出", containing: true)', '')))
 })
 
+test('备份安全输入只在原窗口内重读掩码长度，选取文件后等待实际校验按钮', () => {
+  const source = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
+  const verify = value => {
+    const body = value.slice(value.indexOf('let expectLength = {'), value.indexOf('        expectLength(0)'))
+    assert.match(body, /systemUptime \+ 3[\s\S]*systemUptime < deadline[\s\S]*secureTextFields.firstMatch.snapshot\(\)[\s\S]*\.count\s*guard ProcessInfo.processInfo.systemUptime <= deadline else \{ return false \}\s*observed = length\s*return length == expected/)
+    assert.match(body, /matches.evaluate\(with: nil\)[\s\S]*max\(0, deadline - ProcessInfo.processInfo.systemUptime\)[\s\S]*XCTWaiter.wait\(for: \[ready\], timeout: remaining\)/)
+    assert.doesNotMatch(body, /typeText\(|\.tap\(|print\(|debugDescription|sleep\(/)
+    assert.equal(value.match(/file\.tap\(\)\s*XCTAssertTrue\(app.buttons\["校验备份"\].waitForExistence\(timeout: 10\)\)/g)?.length, 2)
+  }
+  verify(source)
+  assert.throws(() => verify(source.replace('observed = length', 'field.typeText(value)')))
+  assert.throws(() => verify(source.replace('return length == expected', 'return true')))
+  assert.throws(() => verify(source.replace('app.buttons["校验备份"]', 'app.buttons.firstMatch')))
+})
+
 test('原生收键盘有终态且重复调用无操作，输入窗口交接不重放保存或更改金额', () => {
   const swift = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
   const verify = source => {
