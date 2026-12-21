@@ -771,9 +771,10 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
   const swift = fs.readFileSync(new URL('../../app/ios/App/UITests/DictionaryTouchTests.swift', import.meta.url), 'utf8')
   const verify = source => {
     const native = source.slice(source.indexOf('private func dismissNativeKeyboard()'), source.indexOf('private func searchAndGoToLastPage('))
-    assert.match(native, /guard element.exists else \{ return false \}[\s\S]*let frame = element.frame[\s\S]*!frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&[\s\S]*frame.intersects\(self.app.frame\) && element.isHittable/)
-    assert.match(native, /if app.keyboards.firstMatch.exists \{[\s\S]*done\?\.tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
-    assert.doesNotMatch(native, /swipe|typeText|\}\s*else \{/)
+    assert.match(native, /guard app.keyboards.firstMatch.exists else \{ return \}[\s\S]*\["Done", "完成"\]/)
+    assert.match(native, /guard button.exists, let snapshot = try\? button.snapshot\(\), snapshot.isEnabled else \{ return nil \}\s*let frame = snapshot.frame\s*guard !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&\s*screen.contains\(frame\) else \{ return nil \}/)
+    assert.match(native, /guard let target else \{ return \}[\s\S]*withOffset\(CGVector\(dx: target.midX - screen.minX, dy: target.midY - screen.minY\)\).tap\(\)\s*disappears\(app.keyboards.firstMatch\)/)
+    assert.doesNotMatch(native, /swipe|typeText|\.isHittable|button\.tap\(|\}\s*else \{/)
     for (const name of ['dismissSearchKeyboard','dismissEntryKeyboard'])
       assert.match(source, new RegExp('private func '+name+'\\(\\) \\{\\s*dismissNativeKeyboard\\(\\)\\s*\\}'))
     const handoff = source.slice(source.indexOf('func test16IncomeCFocusHandoff()'), source.indexOf('func test16IncomeContinueEdit()'))
@@ -784,8 +785,8 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
     assert.match(edit, /note.typeText\("T6 edited"\)[\s\S]*expectValue\(note, "T6 edited"\)[\s\S]*dismissEntryKeyboard\(\)[\s\S]*expectValue\(note, "T6 edited"\)[\s\S]*tap\("保存修改"\)/)
   }
   verify(swift)
-  for (const check of ['guard element.exists else { return false }', '!frame.isNull && ', '!frame.isInfinite && ',
-    'frame.width > 0 && ', 'frame.height > 0 &&', 'frame.intersects(self.app.frame) && ', ' && element.isHittable'])
+  for (const check of ['button.exists, ', 'snapshot.isEnabled', '!frame.isNull && ', '!frame.isInfinite && ',
+    'frame.width > 0 && ', 'frame.height > 0 &&', 'screen.contains(frame)', 'target.midX - screen.minX'])
     assert.throws(() => {
       const start = swift.indexOf('private func dismissNativeKeyboard()')
       verify(swift.slice(0, start) + swift.slice(start).replace(check, ''))
@@ -797,7 +798,7 @@ test('原生收键盘有终态且重复调用无操作，输入窗口交接不�
     assert.ok(body.includes(before), '负例必须实际改动目标收键盘函数')
     return swift.slice(0, start) + body.replace(before, after) + swift.slice(end)
   }
-  assert.throws(() => verify(mutateDismissal('if app.keyboards.firstMatch.exists {', 'if true {')))
+  assert.throws(() => verify(mutateDismissal('guard app.keyboards.firstMatch.exists', 'guard true')))
   assert.throws(() => verify(mutateDismissal('disappears(app.keyboards.firstMatch)', 'app.webViews.firstMatch.swipeUp()')))
   assert.throws(() => verify(swift.replace('expectValue(amount, original)', 'expectValue(amount, "")')))
   const target = swift.indexOf('func test16IncomeContinueEdit()')
@@ -963,8 +964,8 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
     const search = source.slice(source.indexOf('private func searchDictionary('), source.indexOf('private func dismissSearchKeyboard('))
     assert.match(search, /field.tap\(\)[\s\S]*XCTAssertTrue\(app.keyboards.firstMatch.waitForExistence\(timeout: 3\)\)[\s\S]*field.typeText\(text\)[\s\S]*dismissSearchKeyboard\(\)[\s\S]*expectValue\(field, text\)/)
     const dismissal = source.slice(source.indexOf('private func dismissNativeKeyboard()'), source.indexOf('private func dismissEntryKeyboard('))
-    assert.match(dismissal, /let first = buttons.firstMatch[\s\S]*if tappable\(first\) \{[\s\S]*done = first[\s\S]*return true[\s\S]*done = buttons.allElementsBoundByIndex.last\(where: tappable\)/)
-    assert.match(dismissal, /XCTWaiter.wait\(for: \[ready\], timeout: 3\)[\s\S]*done\?\.tap\(\)[\s\S]*disappears\(app.keyboards.firstMatch\)/)
+    assert.match(dismissal, /target = usableFrame\(buttons.firstMatch\)\s*if target == nil \{\s*target = buttons.allElementsBoundByIndex.reversed\(\).lazy.compactMap\(usableFrame\).first/)
+    assert.match(dismissal, /XCTWaiter.wait\(for: \[ready\], timeout: 3\)[\s\S]*\.tap\(\)\s*disappears\(app.keyboards.firstMatch\)/)
   }
   assertKeyboard(swift)
   assert.throws(() => assertKeyboard(swift.replace('expectEmptySearch("键盘准备改变了搜索")', 'field.typeText("probe")\n        expectEmptySearch("键盘准备改变了搜索")')), '聚焦不豁免额外输入')
@@ -983,8 +984,8 @@ test('T7 单位停用在长列表中先搜索，夹具保留首屏外目标且�
   assert.throws(() => assertKeyboard(swift.replace('contains("Speed up your typing")', 'contains("typing")')))
   assert.throws(() => assertKeyboard(swift.replace(' && $0.boundingBox.maxY < title.boundingBox.minY', '')))
   assert.throws(() => assertKeyboard(swift.replace('!self.keyboardIntroductionOnScreen().visible', 'true')))
-  assert.throws(() => assertKeyboard(swift.replace('if tappable(first) {', 'if first.exists {')))
-  assert.throws(() => assertKeyboard(swift.replace('done = buttons.allElementsBoundByIndex.last(where: tappable)', 'done = first')))
+  assert.throws(() => assertKeyboard(swift.replace('target = usableFrame(buttons.firstMatch)', 'target = buttons.firstMatch.frame')))
+  assert.throws(() => assertKeyboard(swift.replace('buttons.allElementsBoundByIndex.reversed().lazy.compactMap(usableFrame).first', 'nil')))
   assert.throws(() => assertKeyboard(swift.replace('let value = snapshot.value as? String else { return false }', 'let value = snapshot.value as? String ?? ""')))
   const save = swift.slice(swift.indexOf('func test15ExpensePrepareSave()'), swift.indexOf('func test15ExpenseRestart()'))
   assert.match(save, /tap\("保存支出"\)[\s\S]*expectSavedSummary\("测试苹果 · −¥15", "测试水果 · 测试现金"\)[\s\S]*app.terminate\(\)/)

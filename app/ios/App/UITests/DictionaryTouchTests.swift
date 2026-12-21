@@ -735,32 +735,32 @@ final class DictionaryTouchTests: XCTestCase {
     }
 
     private func dismissNativeKeyboard() {
-        if app.keyboards.firstMatch.exists {
-            let buttons = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"]))
-            var done: XCUIElement?
-            let tappable: (XCUIElement) -> Bool = { element in
-                guard element.exists else { return false }
-                let frame = element.frame
-                // 旧 AX 节点可能仍 exists，但没有有效激活点；先校验几何再询问 hittability。
-                return !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&
-                    frame.intersects(self.app.frame) && element.isHittable
+        guard app.keyboards.firstMatch.exists else { return }
+        let buttons = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "完成"]))
+        var target: CGRect?
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let screen = self.app.frame
+            // UIKit 可能返回有效边界却缺少激活点，查询 isHittable 本身就会导致 XCTest 失败。
+            // 从同一快照核对按钮可用性与屏内范围，首项是旧节点时再查其他候选。
+            let usableFrame: (XCUIElement) -> CGRect? = { button in
+                guard button.exists, let snapshot = try? button.snapshot(), snapshot.isEnabled else { return nil }
+                let frame = snapshot.frame
+                guard !frame.isNull && !frame.isInfinite && frame.width > 0 && frame.height > 0 &&
+                    screen.contains(frame) else { return nil }
+                return frame
             }
-            // WebKit 可保留上一编辑器的同名 AX 节点；必须命中当前可触摸的键盘控件。
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                // 正常键盘优先取首个匹配，避免全量 AX 枚举耗尽条件等待。
-                // 首项若是不可触摸的旧节点，仍筛选全部候选，不放宽可触摸判据。
-                let first = buttons.firstMatch
-                if tappable(first) {
-                    done = first
-                    return true
-                }
-                done = buttons.allElementsBoundByIndex.last(where: tappable)
-                return done != nil
-            }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "原生键盘缺少可触摸的完成按钮")
-            done?.tap()
-            disappears(app.keyboards.firstMatch)
-        }
+            target = usableFrame(buttons.firstMatch)
+            if target == nil {
+                target = buttons.allElementsBoundByIndex.reversed().lazy.compactMap(usableFrame).first
+            }
+            return target != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed, "原生键盘缺少屏内可用的完成按钮")
+        guard let target else { return }
+        let screen = app.frame
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: target.midX - screen.minX, dy: target.midY - screen.minY)).tap()
+        disappears(app.keyboards.firstMatch)
     }
 
     private func searchAndGoToLastPage(kind: String, prefix: String) {
