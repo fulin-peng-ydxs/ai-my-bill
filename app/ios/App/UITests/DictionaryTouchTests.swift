@@ -196,16 +196,31 @@ final class DictionaryTouchTests: XCTestCase {
         XCTAssertGreaterThan(keyboard.keys.count, 0, "仅输入辅助栏不能作为完整键盘就绪")
         XCTAssertTrue(field.waitForExistence(timeout: 3), "键盘就绪后搜索控件仍不可读取")
         // 前置只负责输入会话，输入/退格/Unicode/防抖由对应业务用例验证，避免重复提交搜索。
-        let empty = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard let value = field.value as? String else { return false }
-            return value.isEmpty || value == field.placeholderValue
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [empty], timeout: 3), .completed, "键盘准备改变了搜索：\(String(describing: field.value))")
+        expectEmptySearch("键盘准备改变了搜索")
         // 冷启动时滑行输入引导可能晚于按键树出现，收起前再核对一次，不重复聚焦或输入。
         completeKeyboardIntroductionIfPresent()
         dismissNavigationSearchKeyboard()
         tap("记一笔")
         print("DEBUG_NATIVE_KEYBOARD_READY")
+    }
+
+    private func expectEmptySearch(_ message: String) {
+        // 键盘切换时 WebKit 可能替换搜索节点。每轮只取一次新快照，值与占位符必须属于同一帧。
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        var observed = "窗口内未取得有效快照"
+        let matches = NSPredicate { _, _ in
+            guard ProcessInfo.processInfo.systemUptime < deadline,
+                  let snapshot = try? self.app.searchFields.firstMatch.snapshot(),
+                  let value = snapshot.value as? String else { return false }
+            let empty = value.isEmpty || value == snapshot.placeholderValue
+            guard ProcessInfo.processInfo.systemUptime <= deadline else { return false }
+            observed = value
+            return empty
+        }
+        if matches.evaluate(with: nil) { return }
+        let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        let ready = XCTNSPredicateExpectation(predicate: matches, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: remaining), .completed, "\(message)：\(observed)")
     }
 
     private func completeKeyboardIntroductionIfPresent() {
@@ -319,13 +334,7 @@ final class DictionaryTouchTests: XCTestCase {
             if orientation == .portrait {
                 expectValue(search,"中文输入")
             } else {
-                var observed = "尚未读取"
-                let empty = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-                    guard let value = search.value as? String else { return false }
-                    observed = value
-                    return value.isEmpty || value == search.placeholderValue
-                },object:nil)
-                XCTAssertEqual(XCTWaiter.wait(for:[empty],timeout:3),.completed,"横屏退格后搜索未清空：\(observed)")
+                expectEmptySearch("横屏退格后搜索未清空")
             }
             tap("记一笔")
             if orientation == .portrait {
